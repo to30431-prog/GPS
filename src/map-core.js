@@ -3410,7 +3410,7 @@ function openAlertPopupCard(route, ev, eventIdx, pinEl) {
         photoBtn.onclick = (e) => {
             e.stopPropagation();
             if (typeof window.openPhotoLightbox === 'function') {
-                window.openPhotoLightbox(ev.photo);
+                window.openPhotoLightbox(ev.photo, ev.motionBox || null);
             }
         };
         card.appendChild(photoBtn);

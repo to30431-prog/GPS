@@ -76,7 +76,7 @@ if (recordCautionBtn) {
                 initialPhoto: '',
                 lockedCoord: [lockedLng, lockedLat],
                 lockedTime,
-                onSave: ({ note, photo }) => {
+                onSave: ({ note, photo, motionBox }) => {
                     const newAlertEv = {
                         type: 'alert',
                         note,
@@ -87,6 +87,7 @@ if (recordCautionBtn) {
                         createdAt: lockedTime
                     };
                     if (photo) newAlertEv.photo = photo;
+                    if (photo && motionBox) newAlertEv.motionBox = motionBox;
                     musicEvents.push(newAlertEv);
                     addPinMarker([lockedLng, lockedLat], `<div class="music-marker bg-amber-500 border-2 border-white shadow-lg text-white font-black"><i class="fa-solid fa-triangle-exclamation"></i> ${note.slice(0, 6)}</div>`);
                     vibrate([40, 25, 40]);
@@ -7264,18 +7265,33 @@ function resetAlertPhotoInputs() {
     if (alertGalleryInput) alertGalleryInput.value = '';
 }
 
-window.openPhotoLightbox = function(src) {
+let currentViewAlertMotionBox = null;
+
+window.openPhotoLightbox = function(src, motionBox = null) {
     if (!src) return;
+    if (window.PhotoMotionBox && typeof window.PhotoMotionBox.unmountLightboxPlayer === 'function') {
+        window.PhotoMotionBox.unmountLightboxPlayer();
+    }
     photoLightboxImg.src = src;
     photoLightboxModal.classList.remove('hidden');
+    if (motionBox && window.PhotoMotionBox && typeof window.PhotoMotionBox.mountLightboxPlayer === 'function') {
+        const stageEl = document.getElementById('photoLightboxStage') || photoLightboxImg.parentElement;
+        window.PhotoMotionBox.mountLightboxPlayer(stageEl, photoLightboxImg, motionBox);
+    }
 };
 
 photoLightboxModal.onclick = () => {
+    if (window.PhotoMotionBox && typeof window.PhotoMotionBox.unmountLightboxPlayer === 'function') {
+        window.PhotoMotionBox.unmountLightboxPlayer();
+    }
     photoLightboxModal.classList.add('hidden');
     photoLightboxImg.src = '';
 };
 document.getElementById('closePhotoLightboxBtn').onclick = (e) => {
     e.stopPropagation();
+    if (window.PhotoMotionBox && typeof window.PhotoMotionBox.unmountLightboxPlayer === 'function') {
+        window.PhotoMotionBox.unmountLightboxPlayer();
+    }
     photoLightboxModal.classList.add('hidden');
     photoLightboxImg.src = '';
 };
@@ -7284,11 +7300,12 @@ alertPhotoPreviewImg.onclick = () => {
     if (currentAlertPhotoBase64) window.openPhotoLightbox(currentAlertPhotoBase64);
 };
 viewAlertPhotoImg.onclick = () => {
-    if (viewAlertPhotoImg.src) window.openPhotoLightbox(viewAlertPhotoImg.src);
+    if (viewAlertPhotoImg.src) window.openPhotoLightbox(viewAlertPhotoImg.src, currentViewAlertMotionBox);
 };
 
 function openViewAlertModal(ev) {
     if (!ev) return;
+    currentViewAlertMotionBox = ev.motionBox || null;
     viewAlertNoteText.innerText = ev.note || '注意路況';
     if (ev.photo) {
         viewAlertPhotoImg.src = ev.photo;
@@ -7714,7 +7731,7 @@ function openAlertModalForCreate(route, ptIndex) {
                 const clean = String(liveVal || '').trim() || '注意路段';
                 updateLockedRoutePointPreviewLabel(`⚠️ 提醒鎖定點 (#${ptIndex + 1})：${clean}`);
             },
-            onSave: ({ note, photo, lockedTime }) => {
+            onSave: ({ note, photo, motionBox, lockedTime }) => {
                 if (isEditingMode && typeof pushEditUndoSnapshot === 'function') {
                     pushEditUndoSnapshot(route);
                 }
@@ -7730,6 +7747,7 @@ function openAlertModalForCreate(route, ptIndex) {
                     createdAt: lockedTime
                 };
                 if (photo) newEv.photo = photo;
+                if (photo && motionBox) newEv.motionBox = motionBox;
                 route.events.push(newEv);
                 finishAlertModalCleanup(route);
             },
@@ -7802,6 +7820,7 @@ function openAlertModalForEdit(route, eventIdx) {
             title: '編輯黃色提醒事項',
             initialNote: ev.note || '注意路段',
             initialPhoto: ev.photo || '',
+            initialMotionBox: ev.motionBox || null,
             lockedCoord: [lockedLng, lockedLat],
             lockedBadgeText: `🎯 已鎖定提醒位置${ptLabel}（上方地圖閃爍準星處）`,
             lockedTime: ev.createdAt || Date.now(),
@@ -7809,15 +7828,21 @@ function openAlertModalForEdit(route, eventIdx) {
                 const clean = String(liveVal || '').trim() || '注意路段';
                 updateLockedRoutePointPreviewLabel(`⚠️ 編輯提醒鎖定點${ptLabel}：${clean}`);
             },
-            onSave: ({ note, photo }) => {
+            onSave: ({ note, photo, motionBox }) => {
                 if (isEditingMode && typeof pushEditUndoSnapshot === 'function') {
                     pushEditUndoSnapshot(route);
                 }
                 ev.note = note;
                 if (photo) {
                     ev.photo = photo;
+                    if (motionBox) {
+                        ev.motionBox = motionBox;
+                    } else {
+                        delete ev.motionBox;
+                    }
                 } else {
                     delete ev.photo;
+                    delete ev.motionBox;
                 }
                 finishAlertModalCleanup(route);
             },

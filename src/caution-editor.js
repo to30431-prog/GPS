@@ -37,9 +37,10 @@
     const EXPORT_MAX_BYTES = 150 * 1024;
 
     // 共用表單狀態（絕不影響背景 GPS 錄製）
-    let activeFormSession = null; // { mode, title, initialNote, initialPhoto, lockedCoord, lockedTime, onSave, onDelete, onCancel }
+    let activeFormSession = null; // { mode, title, initialNote, initialPhoto, initialMotionBox, lockedCoord, lockedTime, onSave, onDelete, onCancel }
     let currentPhotoDataUrl = '';
     let originalUnannotatedPhotoUrl = '';
+    let currentMotionBox = null;
     const trackedObjectUrls = new Set();
 
     // 相片標記編輯器狀態
@@ -649,6 +650,24 @@
             removeBtn.parentNode.insertBefore(actionsRow, removeBtn);
             actionsRow.appendChild(annotateBtn);
             actionsRow.appendChild(removeBtn);
+
+            if (!document.getElementById('btnEditAlertMotionBox')) {
+                const motionBtn = document.createElement('button');
+                motionBtn.type = 'button';
+                motionBtn.id = 'btnEditAlertMotionBox';
+                motionBtn.className = 'hidden w-full bg-indigo-600 hover:bg-indigo-700 text-white font-black py-2 rounded-xl text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition-all';
+                motionBtn.innerHTML = '<span>🧊 3D 動線編輯</span>';
+                motionBtn.addEventListener('click', () => {
+                    if (!currentPhotoDataUrl) return;
+                    if (window.PhotoMotionBox && typeof window.PhotoMotionBox.openEditorModal === 'function') {
+                        window.PhotoMotionBox.openEditorModal(currentPhotoDataUrl, currentMotionBox, (savedMb) => {
+                            currentMotionBox = savedMb || null;
+                            syncMotionBoxButtonUI();
+                        });
+                    }
+                });
+                actionsRow.parentNode.insertBefore(motionBtn, actionsRow.nextSibling);
+            }
         }
 
         // 3. 統一照片選取（使用 ObjectURL + 立即釋放記憶體，避免中斷背景 GPS）
@@ -682,6 +701,7 @@
                 if (camInput) camInput.value = '';
                 if (galInput) galInput.value = '';
                 originalUnannotatedPhotoUrl = '';
+                currentMotionBox = null;
                 setFormPhotoPreview('', '', true);
             };
         }
@@ -690,9 +710,29 @@
         if (previewImg) {
             previewImg.onclick = () => {
                 if (currentPhotoDataUrl && typeof window.openPhotoLightbox === 'function') {
-                    window.openPhotoLightbox(currentPhotoDataUrl);
+                    window.openPhotoLightbox(currentPhotoDataUrl, currentMotionBox);
                 }
             };
+        }
+    }
+
+    function syncMotionBoxButtonUI() {
+        const motionBtn = document.getElementById('btnEditAlertMotionBox');
+        if (!motionBtn) return;
+        const canEdit = Boolean(window.PhotoMotionBox && typeof window.PhotoMotionBox.canEdit === 'function' && window.PhotoMotionBox.canEdit());
+        if (!canEdit || !currentPhotoDataUrl) {
+            motionBtn.classList.add('hidden');
+            return;
+        }
+        motionBtn.classList.remove('hidden');
+        const hasValid = Boolean(window.PhotoMotionBox && typeof window.PhotoMotionBox.isValid === 'function' && window.PhotoMotionBox.isValid(currentMotionBox));
+        if (hasValid) {
+            const ptsCount = Array.isArray(currentMotionBox.points) ? currentMotionBox.points.length : 0;
+            motionBtn.innerHTML = `<span>🧊 3D 動線編輯（已設 ${ptsCount} 點）</span>`;
+            motionBtn.className = 'w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black py-2 rounded-xl text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition-all';
+        } else {
+            motionBtn.innerHTML = '<span>🧊 3D 動線編輯</span>';
+            motionBtn.className = 'w-full bg-indigo-600 hover:bg-indigo-700 text-white font-black py-2 rounded-xl text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition-all';
         }
     }
 
@@ -730,10 +770,14 @@
                 statusEl.classList.add('hidden');
             }
         }
+        syncMotionBoxButtonUI();
     }
 
     function closeCautionFormModal() {
         closePhotoAnnotatorModal();
+        if (window.PhotoMotionBox && typeof window.PhotoMotionBox.closeEditorModal === 'function') {
+            window.PhotoMotionBox.closeEditorModal();
+        }
         revokeAllTrackedObjectUrls();
         document.getElementById('editAlertModal')?.classList.add('hidden');
         activeFormSession = null;
@@ -772,6 +816,9 @@
         if (camInput) camInput.value = '';
         if (galInput) galInput.value = '';
 
+        currentMotionBox = (window.PhotoMotionBox && typeof window.PhotoMotionBox.clone === 'function')
+            ? window.PhotoMotionBox.clone(options?.initialMotionBox)
+            : null;
         setFormPhotoPreview(options?.initialPhoto || '', '', true);
 
         if (delBtn) {
@@ -796,6 +843,7 @@
             const payload = {
                 note,
                 photo: currentPhotoDataUrl || '',
+                motionBox: currentPhotoDataUrl ? currentMotionBox : null,
                 lockedCoord: options?.lockedCoord || null,
                 lockedTime: options?.lockedTime || Date.now()
             };

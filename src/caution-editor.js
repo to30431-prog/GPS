@@ -727,8 +727,10 @@
         motionBtn.classList.remove('hidden');
         const hasValid = Boolean(window.PhotoMotionBox && typeof window.PhotoMotionBox.isValid === 'function' && window.PhotoMotionBox.isValid(currentMotionBox));
         if (hasValid) {
-            const ptsCount = Array.isArray(currentMotionBox.points) ? currentMotionBox.points.length : 0;
-            motionBtn.innerHTML = `<span>🧊 3D 動線編輯（已設 ${ptsCount} 點）</span>`;
+            const summary = (typeof window.PhotoMotionBox.getSummaryText === 'function')
+                ? window.PhotoMotionBox.getSummaryText(currentMotionBox)
+                : '已設定';
+            motionBtn.innerHTML = `<span>🧊 3D 動線編輯（${summary}）</span>`;
             motionBtn.className = 'w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black py-2 rounded-xl text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition-all';
         } else {
             motionBtn.innerHTML = '<span>🧊 3D 動線編輯</span>';

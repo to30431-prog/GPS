@@ -1,7 +1,8 @@
 // ==========================================
 // [Module] src/photo-motion-box.js
 // 獨立模組：黃色提醒照片 3D 半透明方塊轉向／倒車路徑動畫（純前端 Canvas + 輕量 motionBox 資料）
-// - 職責：motionBox 資料正規化、3D 透視長方體與地面虛線軌跡繪製、Lightbox 循環播放與 rAF 生命週期管理、開發者 3D 動線編輯器
+// - 職責：motionBox 單／雙車資料正規化、每車獨立色彩之 3D 透視長方體與地面虛線軌跡繪製、
+//         Lightbox 雙車同步循環播放與 rAF 生命週期管理、開發者 3D 動線編輯器
 // ==========================================
 
 (function initPhotoMotionBoxModule() {
@@ -13,11 +14,22 @@
     const MIN_SCALE = 0.35;
     const MAX_SCALE = 2.2;
     const MAX_NODES = 24;
+    const MAX_VEHICLES = 2;
     const END_PAUSE_SEC = 0.55;
     const BASE_TRAVEL_UNITS_PER_SEC = 0.28; // 相對座標每秒移動速度
 
+    const DEFAULT_VEHICLE_COLORS = ['#3b82f6', '#eab308']; // 車 1 預設藍、車 2 預設黃
+    const COLOR_PRESETS = [
+        { name: '藍', hex: '#3b82f6' },
+        { name: '黃', hex: '#eab308' },
+        { name: '綠', hex: '#22c55e' },
+        { name: '紫', hex: '#a855f7' },
+        { name: '粉', hex: '#ec4899' },
+        { name: '青', hex: '#06b6d4' }
+    ];
+
     // ==========================================
-    // 1. 權限檢查與資料正規化（向下相容無 motionBox 之舊資料）
+    // 1. 權限檢查、色彩工具與單／雙車資料正規化（向下相容舊資料）
     // ==========================================
     function canEditMotionBox() {
         const isDev = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
@@ -38,12 +50,43 @@
         return Math.round(a);
     }
 
-    function normalizeMotionBox(raw) {
-        if (!raw || typeof raw !== 'object' || !Array.isArray(raw.nodes)) return null;
-        const pitch = Math.round(clamp(raw.pitch, MIN_PITCH, MAX_PITCH, DEFAULT_PITCH));
+    function normalizeHexColor(raw, fallback = DEFAULT_VEHICLE_COLORS[0]) {
+        if (typeof raw !== 'string') return fallback;
+        const s = raw.trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+        if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+            return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+        }
+        return fallback;
+    }
+
+    function hexToRgb(hex) {
+        const clean = normalizeHexColor(hex, DEFAULT_VEHICLE_COLORS[0]).slice(1);
+        return {
+            r: parseInt(clean.slice(0, 2), 16),
+            g: parseInt(clean.slice(2, 4), 16),
+            b: parseInt(clean.slice(4, 6), 16)
+        };
+    }
+
+    function mixRgb(rgb, targetR, targetG, targetB, ratio) {
+        const t = clamp(ratio, 0, 1, 0);
+        return {
+            r: Math.round(rgb.r + (targetR - rgb.r) * t),
+            g: Math.round(rgb.g + (targetG - rgb.g) * t),
+            b: Math.round(rgb.b + (targetB - rgb.b) * t)
+        };
+    }
+
+    function rgbaStr(rgb, alpha) {
+        return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${Number(clamp(alpha, 0, 1, 1).toFixed(3))})`;
+    }
+
+    function normalizeNodesArray(rawNodes) {
+        if (!Array.isArray(rawNodes)) return [];
         const nodes = [];
-        for (let i = 0; i < raw.nodes.length && nodes.length < MAX_NODES; i++) {
-            const n = raw.nodes[i];
+        for (let i = 0; i < rawNodes.length && nodes.length < MAX_NODES; i++) {
+            const n = rawNodes[i];
             if (!n || typeof n !== 'object') continue;
             const x = clamp(n.x, 0.02, 0.98, NaN);
             const y = clamp(n.y, 0.02, 0.98, NaN);
@@ -56,8 +99,47 @@
                 reverse: Boolean(n.reverse)
             });
         }
-        if (nodes.length < 2) return null;
-        return { pitch, nodes };
+        return nodes;
+    }
+
+    function normalizeMotionBox(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        const pitch = Math.round(clamp(raw.pitch, MIN_PITCH, MAX_PITCH, DEFAULT_PITCH));
+        const validVehicles = [];
+
+        if (Array.isArray(raw.vehicles) && raw.vehicles.length > 0) {
+            for (let i = 0; i < raw.vehicles.length && validVehicles.length < MAX_VEHICLES; i++) {
+                const v = raw.vehicles[i];
+                if (!v || typeof v !== 'object') continue;
+                const nodes = normalizeNodesArray(v.nodes);
+                if (nodes.length < 2) continue;
+                const slotIdx = validVehicles.length;
+                validVehicles.push({
+                    id: (typeof v.id === 'string' && v.id.trim()) ? v.id.trim().slice(0, 16) : `v${slotIdx + 1}`,
+                    label: (typeof v.label === 'string' && v.label.trim()) ? v.label.trim().slice(0, 12) : `車 ${slotIdx + 1}`,
+                    color: normalizeHexColor(v.color, DEFAULT_VEHICLE_COLORS[slotIdx] || DEFAULT_VEHICLE_COLORS[0]),
+                    nodes
+                });
+            }
+        } else if (Array.isArray(raw.nodes)) {
+            // 向下相容舊版單車結構（僅有 pitch + nodes）
+            const nodes = normalizeNodesArray(raw.nodes);
+            if (nodes.length >= 2) {
+                validVehicles.push({
+                    id: 'v1',
+                    label: '車 1',
+                    color: normalizeHexColor(raw.color, DEFAULT_VEHICLE_COLORS[0]),
+                    nodes
+                });
+            }
+        }
+
+        if (validVehicles.length === 0) return null;
+        return {
+            pitch,
+            nodes: validVehicles[0].nodes, // 保留頂層 nodes 供舊讀取端向下相容
+            vehicles: validVehicles
+        };
     }
 
     function isValidMotionBox(raw) {
@@ -67,14 +149,29 @@
     function cloneMotionBox(raw) {
         const norm = normalizeMotionBox(raw);
         if (!norm) return null;
+        const vehicles = norm.vehicles.map(v => ({
+            id: v.id,
+            label: v.label,
+            color: v.color,
+            nodes: v.nodes.map(n => ({ ...n }))
+        }));
         return {
             pitch: norm.pitch,
-            nodes: norm.nodes.map(n => ({ ...n }))
+            nodes: vehicles[0].nodes,
+            vehicles
         };
     }
 
+    function getSummaryText(raw) {
+        const norm = normalizeMotionBox(raw);
+        if (!norm) return '';
+        const vehCount = norm.vehicles.length;
+        const totalNodes = norm.vehicles.reduce((sum, v) => sum + v.nodes.length, 0);
+        return `已設 ${vehCount} 車・${totalNodes} 點`;
+    }
+
     // ==========================================
-    // 2. 3D 透視方塊與地面虛線軌跡 Canvas 繪製引擎
+    // 2. 3D 透視方塊與地面虛線軌跡 Canvas 繪製引擎（支援雙車同步與獨立配色）
     // ==========================================
     function lerpAngleDeg(a, b, t) {
         let diff = ((b - a + 180) % 360 + 360) % 360 - 180;
@@ -95,14 +192,21 @@
         return { segLengths, totalLen, travelSec, cycleSec: travelSec + END_PAUSE_SEC };
     }
 
-    function sampleMotionStateAtTime(motionBox, elapsedSec) {
-        const nodes = motionBox.nodes;
-        const timeline = computePathTimeline(nodes);
-        const tInCycle = elapsedSec % timeline.cycleSec;
-        const progress = Math.min(1, tInCycle / timeline.travelSec);
+    function computeSharedCycleDuration(vehicles) {
+        let maxTravelSec = 1.8;
+        for (let i = 0; i < vehicles.length; i++) {
+            const v = vehicles[i];
+            if (!v || !Array.isArray(v.nodes) || v.nodes.length < 2) continue;
+            const tl = computePathTimeline(v.nodes);
+            if (tl.travelSec > maxTravelSec) maxTravelSec = tl.travelSec;
+        }
+        return { travelSec: maxTravelSec, cycleSec: maxTravelSec + END_PAUSE_SEC };
+    }
 
-        // 平滑緩入緩出（起訖柔和，中段等速感）
-        const targetDist = progress * timeline.totalLen;
+    function sampleVehicleStateAtProgress(nodes, progress) {
+        const timeline = computePathTimeline(nodes);
+        const clampedProgress = Math.min(1, Math.max(0, progress));
+        const targetDist = clampedProgress * timeline.totalLen;
         let accum = 0;
         let segIdx = timeline.segLengths.length - 1;
         let localT = 1;
@@ -125,13 +229,33 @@
             scale: n0.scale + (n1.scale - n0.scale) * localT,
             reverse: Boolean(n1.reverse),
             segIdx,
-            progress
+            progress: clampedProgress
         };
     }
 
-    // 繪製地面虛線軌跡（前進段藍色、倒車段橘色）
-    function drawGroundTrajectory(ctx, w, h, nodes) {
+    function sampleVehiclesAtTime(vehicles, elapsedSec) {
+        const playable = (vehicles || []).filter(v => v && Array.isArray(v.nodes) && v.nodes.length >= 2);
+        if (playable.length === 0) return [];
+        const shared = computeSharedCycleDuration(playable);
+        const tInCycle = elapsedSec % shared.cycleSec;
+        const progress = Math.min(1, tInCycle / shared.travelSec);
+        return playable.map((v, idx) => ({
+            vehicle: v,
+            vehicleIdx: idx,
+            sample: sampleVehicleStateAtProgress(v.nodes, progress)
+        }));
+    }
+
+    // 繪製地面虛線軌跡（前進段使用該車設定色、倒車段使用橘色警示）
+    function drawGroundTrajectory(ctx, w, h, nodes, vehicleColor = DEFAULT_VEHICLE_COLORS[0], alphaScale = 1) {
         if (!Array.isArray(nodes) || nodes.length < 2) return;
+        const rgb = hexToRgb(vehicleColor);
+        const lightRgb = mixRgb(rgb, 255, 255, 255, 0.22);
+        const fwdStroke = rgbaStr(lightRgb, 0.95 * alphaScale);
+        const revStroke = rgbaStr({ r: 251, g: 146, b: 60 }, 0.95 * alphaScale);
+        const fwdArrow = rgbaStr(lightRgb, 0.98 * alphaScale);
+        const revArrow = rgbaStr({ r: 251, g: 146, b: 60 }, 0.98 * alphaScale);
+
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -148,7 +272,7 @@
             ctx.beginPath();
             ctx.setLineDash([dashLen, dashLen * 0.75]);
             ctx.lineWidth = Math.max(4, Math.min(w, h) * 0.014);
-            ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+            ctx.strokeStyle = `rgba(15, 23, 42, ${(0.55 * alphaScale).toFixed(3)})`;
             ctx.moveTo(ax, ay);
             ctx.lineTo(bx, by);
             ctx.stroke();
@@ -156,7 +280,7 @@
             ctx.beginPath();
             ctx.setLineDash([dashLen, dashLen * 0.75]);
             ctx.lineWidth = Math.max(2.5, Math.min(w, h) * 0.0085);
-            ctx.strokeStyle = isRev ? 'rgba(251, 146, 60, 0.95)' : 'rgba(96, 165, 250, 0.95)';
+            ctx.strokeStyle = isRev ? revStroke : fwdStroke;
             ctx.moveTo(ax, ay);
             ctx.lineTo(bx, by);
             ctx.stroke();
@@ -175,9 +299,9 @@
             ctx.lineTo(-arrowSz * 0.45, -arrowSz * 0.45);
             ctx.lineTo(-arrowSz * 0.45, arrowSz * 0.45);
             ctx.closePath();
-            ctx.fillStyle = isRev ? '#fb923c' : '#60a5fa';
+            ctx.fillStyle = isRev ? revArrow : fwdArrow;
             ctx.fill();
-            ctx.strokeStyle = 'rgba(15, 23, 42, 0.75)';
+            ctx.strokeStyle = `rgba(15, 23, 42, ${(0.75 * alphaScale).toFixed(3)})`;
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.restore();
@@ -189,26 +313,30 @@
         const startPt = nodes[0];
         ctx.beginPath();
         ctx.arc(startPt.x * w, startPt.y * h, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = '#38bdf8';
+        ctx.fillStyle = rgbaStr(rgb, 0.96 * alphaScale);
         ctx.fill();
-        ctx.strokeStyle = '#ffffff';
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * alphaScale).toFixed(3)})`;
         ctx.lineWidth = 2;
         ctx.stroke();
 
         const endPt = nodes[nodes.length - 1];
         ctx.beginPath();
         ctx.arc(endPt.x * w, endPt.y * h, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = endPt.reverse ? '#f97316' : '#22c55e';
+        ctx.fillStyle = endPt.reverse
+            ? rgbaStr({ r: 249, g: 115, b: 22 }, 0.96 * alphaScale)
+            : rgbaStr({ r: 34, g: 197, b: 94 }, 0.96 * alphaScale);
         ctx.fill();
-        ctx.strokeStyle = '#ffffff';
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * alphaScale).toFixed(3)})`;
         ctx.lineWidth = 2;
         ctx.stroke();
 
         ctx.restore();
     }
 
-    // 繪製 3D 透視半透明長方體（含半透明面、邊框、醒目車頭方向標示）
-    function drawPerspective3DBox(ctx, w, h, state, pitchDeg) {
+    // 繪製 3D 透視半透明長方體（依各車顏色著色，倒車時保留明顯警示邊框與標籤）
+    function drawPerspective3DBox(ctx, w, h, state, pitchDeg, vehicleColor = DEFAULT_VEHICLE_COLORS[0], options = {}) {
+        const alphaScale = clamp(options.alphaScale, 0.1, 1, 1);
+        const showLabel = typeof options.label === 'string' && options.label.length > 0;
         const cx = state.x * w;
         const cy = state.y * h;
         const baseUnit = Math.min(w, h) * 0.14 * state.scale;
@@ -238,31 +366,41 @@
         ];
 
         const perspFocal = Math.max(w, h) * 1.15;
-        const projected = localVerts.map(([lx, ly, lz]) => {
-            // 繞 Z 軸旋轉（Yaw）
+        const projectLocal = (lx, ly, lz) => {
             const rx = lx * cosY - ly * sinY;
             const ry = lx * sinY + ly * cosY;
-            // 俯視角投影（Pitch）：地面壓縮 sinP，高度抬升 cosP
             const depth = ry * cosP - lz * sinP;
             const persp = perspFocal / Math.max(perspFocal * 0.35, perspFocal - depth);
-            const sx = cx + rx * persp;
-            const sy = cy + (ry * sinP - lz * cosP) * persp;
-            return { x: sx, y: sy, depth };
-        });
+            return {
+                x: cx + rx * persp,
+                y: cy + (ry * sinP - lz * cosP) * persp,
+                depth
+            };
+        };
+
+        const projected = localVerts.map(([lx, ly, lz]) => projectLocal(lx, ly, lz));
 
         const isRev = Boolean(state.reverse);
-        const faceFill = isRev ? 'rgba(249, 115, 22, 0.34)' : 'rgba(59, 130, 246, 0.32)';
-        const roofFill = isRev ? 'rgba(251, 146, 60, 0.42)' : 'rgba(96, 165, 250, 0.40)';
-        const frontFill = isRev ? 'rgba(253, 224, 71, 0.56)' : 'rgba(125, 211, 252, 0.58)';
-        const edgeStroke = isRev ? 'rgba(254, 215, 170, 0.96)' : 'rgba(191, 219, 254, 0.96)';
+        const baseRgb = hexToRgb(vehicleColor);
+        const roofRgb = mixRgb(baseRgb, 255, 255, 255, 0.24);
+        const frontRgb = isRev ? { r: 253, g: 224, b: 71 } : mixRgb(baseRgb, 255, 255, 255, 0.45);
+        const edgeRgb = isRev ? { r: 251, g: 146, b: 60 } : mixRgb(baseRgb, 255, 255, 255, 0.65);
+        const darkRgb = mixRgb(baseRgb, 15, 23, 42, 0.65);
+
+        // 倒車時保留車輛本體色以便辨識哪一台車，同時融入強烈橘黃警示邊框與車頭高亮
+        const bodyRgb = isRev ? mixRgb(baseRgb, 249, 115, 22, 0.35) : baseRgb;
+        const faceFill = rgbaStr(bodyRgb, 0.35 * alphaScale);
+        const roofFill = rgbaStr(isRev ? mixRgb(roofRgb, 251, 146, 60, 0.35) : roofRgb, 0.44 * alphaScale);
+        const frontFill = rgbaStr(frontRgb, 0.58 * alphaScale);
+        const edgeStroke = rgbaStr(edgeRgb, 0.96 * alphaScale);
 
         const faces = [
-            { idx: [0, 1, 2, 3], color: 'rgba(15, 23, 42, 0.24)', isFront: false }, // 底面陰影
-            { idx: [2, 3, 7, 6], color: faceFill, isFront: false },                // 後面
-            { idx: [0, 3, 7, 4], color: faceFill, isFront: false },                // 左側面
-            { idx: [1, 2, 6, 5], color: faceFill, isFront: false },                // 右側面
-            { idx: [0, 1, 5, 4], color: frontFill, isFront: true },                // 車頭前面（高亮）
-            { idx: [4, 5, 6, 7], color: roofFill, isFront: false }                 // 頂面
+            { idx: [0, 1, 2, 3], color: `rgba(15, 23, 42, ${(0.24 * alphaScale).toFixed(3)})`, isFront: false }, // 底面陰影
+            { idx: [2, 3, 7, 6], color: faceFill, isFront: false },  // 後面
+            { idx: [0, 3, 7, 4], color: faceFill, isFront: false },  // 左側面
+            { idx: [1, 2, 6, 5], color: faceFill, isFront: false },  // 右側面
+            { idx: [0, 1, 5, 4], color: frontFill, isFront: true },  // 車頭前面（高亮）
+            { idx: [4, 5, 6, 7], color: roofFill, isFront: false }   // 頂面
         ];
 
         // 依深度由遠到近繪製（Painter's Algorithm）
@@ -287,22 +425,11 @@
             ctx.fillStyle = f.color;
             ctx.fill();
             ctx.strokeStyle = edgeStroke;
-            ctx.lineWidth = f.isFront ? 2.2 : 1.5;
+            ctx.lineWidth = f.isFront ? 2.4 : (isRev ? 2.0 : 1.5);
             ctx.stroke();
         });
 
-        // 在頂面與車頭前方繪製醒目「車頭方向箭頭」
-        const projectLocal = (lx, ly, lz) => {
-            const rx = lx * cosY - ly * sinY;
-            const ry = lx * sinY + ly * cosY;
-            const depth = ry * cosP - lz * sinP;
-            const persp = perspFocal / Math.max(perspFocal * 0.35, perspFocal - depth);
-            return {
-                x: cx + rx * persp,
-                y: cy + (ry * sinP - lz * cosP) * persp
-            };
-        };
-
+        // 頂面車頭方向箭頭
         const tipTop = projectLocal(0, -halfL * 0.78, boxH + 1);
         const leftWing = projectLocal(-halfW * 0.56, -halfL * 0.15, boxH + 1);
         const rightWing = projectLocal(halfW * 0.56, -halfL * 0.15, boxH + 1);
@@ -313,9 +440,9 @@
         ctx.lineTo(leftWing.x, leftWing.y);
         ctx.lineTo(rightWing.x, rightWing.y);
         ctx.closePath();
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = `rgba(255, 255, 255, ${(0.96 * alphaScale).toFixed(3)})`;
         ctx.fill();
-        ctx.strokeStyle = isRev ? '#9a3412' : '#1e3a8a';
+        ctx.strokeStyle = isRev ? rgbaStr({ r: 154, g: 52, b: 18 }, alphaScale) : rgbaStr(darkRgb, alphaScale);
         ctx.lineWidth = 1.4;
         ctx.stroke();
 
@@ -323,7 +450,7 @@
         ctx.beginPath();
         ctx.moveTo(tailMid.x, tailMid.y);
         ctx.lineTo((leftWing.x + rightWing.x) * 0.5, (leftWing.y + rightWing.y) * 0.5);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.85 * alphaScale).toFixed(3)})`;
         ctx.lineWidth = 2;
         ctx.stroke();
 
@@ -333,15 +460,70 @@
         ctx.beginPath();
         ctx.moveTo(noseBase.x, noseBase.y);
         ctx.lineTo(noseTip.x, noseTip.y);
-        ctx.strokeStyle = isRev ? '#fde047' : '#ffffff';
+        ctx.strokeStyle = isRev
+            ? `rgba(253, 224, 71, ${(0.96 * alphaScale).toFixed(3)})`
+            : `rgba(255, 255, 255, ${(0.95 * alphaScale).toFixed(3)})`;
         ctx.lineWidth = 2.6;
         ctx.stroke();
+
+        // 車輛識別標籤（雙車同時顯示或倒車時浮標提醒）
+        if (showLabel) {
+            const topAnchor = projectLocal(0, 0, boxH * 1.38);
+            const tagText = isRev ? `${options.label} ↺倒車` : options.label;
+            ctx.font = 'bold 11px sans-serif';
+            const textW = ctx.measureText(tagText).width;
+            const padX = 6;
+            const pillW = textW + padX * 2;
+            const pillH = 18;
+            const rx = topAnchor.x - pillW * 0.5;
+            const ry = topAnchor.y - pillH - 4;
+
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') {
+                ctx.roundRect(rx, ry, pillW, pillH, 9);
+            } else {
+                ctx.rect(rx, ry, pillW, pillH);
+            }
+            ctx.fillStyle = isRev
+                ? `rgba(234, 88, 12, ${(0.92 * alphaScale).toFixed(3)})`
+                : rgbaStr(mixRgb(baseRgb, 15, 23, 42, 0.35), 0.9 * alphaScale);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.85 * alphaScale).toFixed(3)})`;
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.98 * alphaScale).toFixed(3)})`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(tagText, topAnchor.x, ry + pillH * 0.5 + 0.5);
+        }
 
         ctx.restore();
     }
 
+    // 繪製一幀多車同步動畫（先繪地面軌跡，再依 Y 軸深度由遠到近繪製各台 3D 車輛）
+    function renderMultiVehicleFrame(ctx, w, h, vehicles, pitchDeg, elapsedSec) {
+        const samples = sampleVehiclesAtTime(vehicles, elapsedSec);
+        if (samples.length === 0) return [];
+
+        samples.forEach(({ vehicle }) => {
+            drawGroundTrajectory(ctx, w, h, vehicle.nodes, vehicle.color, 1);
+        });
+
+        const sortedForDepth = samples.slice().sort((a, b) => a.sample.y - b.sample.y);
+        const showTags = samples.length > 1;
+        sortedForDepth.forEach(({ vehicle, sample }) => {
+            drawPerspective3DBox(ctx, w, h, sample, pitchDeg, vehicle.color, {
+                alphaScale: 1,
+                label: (showTags || sample.reverse) ? vehicle.label : ''
+            });
+        });
+
+        return samples;
+    }
+
     // ==========================================
-    // 3. Lightbox 播放模式（自動循環播放、切背景／關閉即釋放 rAF）
+    // 3. Lightbox 播放模式（支援 1~2 台車同步循環播放、切背景／關閉即釋放 rAF）
     // ==========================================
     let lightboxState = null;
 
@@ -361,6 +543,31 @@
         canvas.style.width = `${w}px`;
         canvas.style.height = `${h}px`;
         return { w, h, dpr };
+    }
+
+    function updateLightboxBadge(st, samples) {
+        if (!st || !st.badgeEl || !Array.isArray(samples) || samples.length === 0) return;
+        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.reverse ? 'R' : 'F'}`).join('|');
+        if (st.lastBadgeSig === sig) return;
+        st.lastBadgeSig = sig;
+
+        if (samples.length === 1) {
+            const { vehicle, sample } = samples[0];
+            const rgb = hexToRgb(vehicle.color);
+            st.badgeEl.style.background = sample.reverse
+                ? 'rgba(234, 88, 12, 0.92)'
+                : rgbaStr(mixRgb(rgb, 15, 23, 42, 0.2), 0.9);
+            st.badgeEl.innerHTML = sample.reverse
+                ? '<span>🟠 倒車方向</span>'
+                : `<span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span>前進轉向</span>`;
+        } else {
+            st.badgeEl.style.background = 'rgba(15, 23, 42, 0.84)';
+            st.badgeEl.innerHTML = samples.map(({ vehicle, sample }) => {
+                const dirText = sample.reverse ? '↺倒車' : '前進';
+                const dirColor = sample.reverse ? '#fb923c' : '#e2e8f0';
+                return `<span class="inline-flex items-center gap-1"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span><span>${vehicle.label}</span><span style="color:${dirColor};">${dirText}</span></span>`;
+            }).join('<span class="mx-1.5 opacity-40">|</span>');
+        }
     }
 
     function unmountLightboxPlayer() {
@@ -399,10 +606,9 @@
 
         const badgeEl = document.createElement('div');
         badgeEl.id = 'photoLightboxMotionBadge';
-        badgeEl.className = 'absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-xs font-black text-white shadow-lg border border-white/40 pointer-events-none select-none';
+        badgeEl.className = 'absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-xs font-black text-white shadow-lg border border-white/40 pointer-events-none select-none flex items-center';
         badgeEl.style.zIndex = '3';
         badgeEl.style.background = 'rgba(37, 99, 235, 0.88)';
-        badgeEl.textContent = '🔵 前進轉向';
         stageEl.appendChild(badgeEl);
 
         const st = {
@@ -414,10 +620,11 @@
             badgeEl,
             rafId: null,
             startTs: performance.now(),
-            lastReverse: null,
+            lastBadgeSig: '',
             resizeObserver: null,
             onResize: null,
-            onImgLoad: null
+            onImgLoad: null,
+            renderFrame: null
         };
         lightboxState = st;
 
@@ -433,23 +640,14 @@
                 ctx.save();
                 ctx.setTransform(dims.dpr, 0, 0, dims.dpr, 0, 0);
                 ctx.clearRect(0, 0, dims.w, dims.h);
-
-                drawGroundTrajectory(ctx, dims.w, dims.h, st.motionBox.nodes);
                 const elapsedSec = Math.max(0, (nowTs - st.startTs) / 1000);
-                const sample = sampleMotionStateAtTime(st.motionBox, elapsedSec);
-                drawPerspective3DBox(ctx, dims.w, dims.h, sample, st.motionBox.pitch);
+                const samples = renderMultiVehicleFrame(ctx, dims.w, dims.h, st.motionBox.vehicles, st.motionBox.pitch, elapsedSec);
                 ctx.restore();
-
-                if (st.lastReverse !== sample.reverse) {
-                    st.lastReverse = sample.reverse;
-                    st.badgeEl.style.background = sample.reverse
-                        ? 'rgba(234, 88, 12, 0.92)'
-                        : 'rgba(37, 99, 235, 0.88)';
-                    st.badgeEl.textContent = sample.reverse ? '🟠 倒車方向' : '🔵 前進轉向';
-                }
+                updateLightboxBadge(st, samples);
             }
             st.rafId = requestAnimationFrame(renderFrame);
         };
+        st.renderFrame = renderFrame;
 
         const ensureRunning = () => {
             if (lightboxState === st && st.rafId === null && document.visibilityState !== 'hidden') {
@@ -481,30 +679,14 @@
                 cancelAnimationFrame(lightboxState.rafId);
                 lightboxState.rafId = null;
             }
-        } else if (lightboxState.rafId === null) {
+        } else if (lightboxState.rafId === null && typeof lightboxState.renderFrame === 'function') {
             lightboxState.startTs = performance.now();
-            const st = lightboxState;
-            const tick = (ts) => {
-                if (lightboxState !== st || document.visibilityState === 'hidden') return;
-                const dims = syncCanvasToImageRect(st.canvas, st.imgEl);
-                if (dims.w > 0 && dims.h > 0 && st.ctx) {
-                    const ctx = st.ctx;
-                    ctx.save();
-                    ctx.setTransform(dims.dpr, 0, 0, dims.dpr, 0, 0);
-                    ctx.clearRect(0, 0, dims.w, dims.h);
-                    drawGroundTrajectory(ctx, dims.w, dims.h, st.motionBox.nodes);
-                    const sample = sampleMotionStateAtTime(st.motionBox, Math.max(0, (ts - st.startTs) / 1000));
-                    drawPerspective3DBox(ctx, dims.w, dims.h, sample, st.motionBox.pitch);
-                    ctx.restore();
-                }
-                st.rafId = requestAnimationFrame(tick);
-            };
-            st.rafId = requestAnimationFrame(tick);
+            lightboxState.rafId = requestAnimationFrame(lightboxState.renderFrame);
         }
     });
 
     // ==========================================
-    // 4. 開發者／管理權限專屬：3D 動線編輯器彈窗（支援點擊加點、防捲動拖曳節點、滑桿微調與即時預覽）
+    // 4. 開發者／管理權限專屬：3D 動線編輯器彈窗（支援雙車切換、獨立選色、防捲動拖曳與雙車同步預覽）
     // ==========================================
     let editorModalEl = null;
     let editorState = null;
@@ -535,7 +717,9 @@
 
         const initNorm = cloneMotionBox(initialMotionBox);
         const pitchInit = initNorm ? initNorm.pitch : DEFAULT_PITCH;
-        const nodesInit = initNorm ? initNorm.nodes : [];
+        const vehiclesInit = initNorm
+            ? initNorm.vehicles
+            : [{ id: 'v1', label: '車 1', color: DEFAULT_VEHICLE_COLORS[0], nodes: [] }];
 
         if (!editorModalEl) {
             editorModalEl = document.createElement('div');
@@ -548,7 +732,7 @@
                         <h3 class="text-sm sm:text-base font-black text-white flex items-center gap-1.5">
                             <span>🧊</span> 3D 動線編輯器
                         </h3>
-                        <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">點擊照片加點，按住節點拖曳微調（至少 2 點即可播放）</p>
+                        <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">點擊照片加點，按住節點拖曳微調（支援最多 2 台車同時移動）</p>
                     </div>
                     <div class="flex items-center gap-1.5 flex-shrink-0">
                         <button type="button" id="mbBtnPreviewToggle" class="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95">▶ 預覽</button>
@@ -558,21 +742,44 @@
 
                 <div class="flex-1 min-h-0 flex items-center justify-center overflow-hidden">
                     <div id="mbEditorStage" class="relative inline-flex items-center justify-center max-w-full max-h-full" style="touch-action: none;">
-                        <img id="mbEditorImg" src="" alt="3D 動線底圖" class="max-w-full max-h-[52vh] sm:max-h-[58vh] object-contain rounded-xl border border-white/25 pointer-events-none select-none" draggable="false">
+                        <img id="mbEditorImg" src="" alt="3D 動線底圖" class="max-w-full max-h-[46vh] sm:max-h-[54vh] object-contain rounded-xl border border-white/25 pointer-events-none select-none" draggable="false">
                         <canvas id="mbEditorCanvas" class="absolute inset-0 rounded-xl cursor-crosshair" style="touch-action: none; z-index: 2;"></canvas>
                     </div>
                 </div>
 
-                <div class="mt-2 bg-slate-900 border border-slate-700 rounded-2xl p-3 flex flex-col gap-2 flex-shrink-0 text-white">
+                <div class="mt-2 bg-slate-900 border border-slate-700 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2 flex-shrink-0 text-white">
+                    <!-- 車輛切換列（最多 2 台車） -->
+                    <div class="flex items-center justify-between gap-1.5 flex-wrap">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <button type="button" id="mbBtnVeh1" class="px-2.5 py-1 rounded-xl text-xs font-black border flex items-center gap-1.5 active:scale-95"></button>
+                            <button type="button" id="mbBtnVeh2" class="hidden px-2.5 py-1 rounded-xl text-xs font-black border flex items-center gap-1.5 active:scale-95"></button>
+                            <button type="button" id="mbBtnAddVeh2" class="px-2.5 py-1 rounded-xl text-xs font-black border border-dashed border-amber-400/70 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 active:scale-95">＋ 第 2 台車</button>
+                        </div>
+                        <button type="button" id="mbBtnRemoveVeh2" class="hidden px-2 py-1 rounded-lg text-[11px] font-bold bg-rose-950/70 hover:bg-rose-900 border border-rose-700/70 text-rose-200 active:scale-95">✕ 移除車 2</button>
+                    </div>
+
+                    <!-- 目前選中車輛顏色選擇列 -->
+                    <div class="flex items-center justify-between gap-2 bg-slate-800/70 rounded-xl px-2.5 py-1.5 border border-slate-700/80">
+                        <span id="mbColorLabel" class="text-[11px] font-black text-slate-200 flex-shrink-0">🎨 車 1 顏色</span>
+                        <div id="mbColorSwatches" class="flex items-center gap-1.5 flex-wrap justify-end">
+                            ${COLOR_PRESETS.map(p => `<button type="button" data-mb-color="${p.hex}" title="${p.name}" class="w-6 h-6 rounded-full border-2 border-white/40 active:scale-90 transition-transform" style="background:${p.hex};"></button>`).join('')}
+                            <label class="w-6 h-6 rounded-full border-2 border-white/60 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-700 relative" title="自訂顏色">
+                                <input id="mbColorInput" type="color" value="#3b82f6" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer">
+                                <span class="text-[10px] leading-none pointer-events-none">🎨</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- 節點方向與微調滑桿 -->
                     <div class="flex items-center justify-between gap-2">
-                        <span id="mbSelectedNodeBadge" class="text-xs font-black text-amber-300">尚未選取節點</span>
-                        <div class="flex items-center gap-1">
+                        <span id="mbSelectedNodeBadge" class="text-xs font-black text-amber-300 truncate">尚未選取節點</span>
+                        <div class="flex items-center gap-1 flex-shrink-0">
                             <button type="button" id="mbBtnDirForward" class="px-2.5 py-1 rounded-lg text-[11px] font-black border bg-blue-600 text-white border-blue-400 active:scale-95">🔵 前進</button>
                             <button type="button" id="mbBtnDirReverse" class="px-2.5 py-1 rounded-lg text-[11px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95">🟠 倒車</button>
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-bold">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 text-[11px] font-bold">
                         <label class="flex items-center gap-2">
                             <span class="w-16 flex-shrink-0 text-slate-300">車頭 <span id="mbYawVal" class="text-sky-300 font-black">0°</span></span>
                             <input id="mbYawSlider" type="range" min="-180" max="180" step="5" value="0" class="flex-1 accent-sky-500">
@@ -589,7 +796,7 @@
 
                     <div class="grid grid-cols-3 gap-2 pt-0.5">
                         <button type="button" id="mbBtnUndoNode" class="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-extrabold active:scale-95">↩️ 復原一點</button>
-                        <button type="button" id="mbBtnClearNodes" class="py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-700 text-rose-200 text-xs font-extrabold active:scale-95">🗑️ 清除</button>
+                        <button type="button" id="mbBtnClearNodes" class="py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-700 text-rose-200 text-xs font-extrabold active:scale-95">🗑️ 清除本車</button>
                         <button type="button" id="mbBtnSave" class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-md active:scale-95">✅ 套用動線</button>
                     </div>
                 </div>
@@ -600,6 +807,13 @@
         const imgEl = editorModalEl.querySelector('#mbEditorImg');
         const canvas = editorModalEl.querySelector('#mbEditorCanvas');
         const ctx = canvas.getContext('2d');
+        const btnVeh1 = editorModalEl.querySelector('#mbBtnVeh1');
+        const btnVeh2 = editorModalEl.querySelector('#mbBtnVeh2');
+        const btnAddVeh2 = editorModalEl.querySelector('#mbBtnAddVeh2');
+        const btnRemoveVeh2 = editorModalEl.querySelector('#mbBtnRemoveVeh2');
+        const colorLabelEl = editorModalEl.querySelector('#mbColorLabel');
+        const colorSwatchesWrap = editorModalEl.querySelector('#mbColorSwatches');
+        const colorInput = editorModalEl.querySelector('#mbColorInput');
         const yawSlider = editorModalEl.querySelector('#mbYawSlider');
         const scaleSlider = editorModalEl.querySelector('#mbScaleSlider');
         const pitchSlider = editorModalEl.querySelector('#mbPitchSlider');
@@ -613,8 +827,9 @@
 
         const st = {
             pitch: pitchInit,
-            nodes: nodesInit,
-            selectedIdx: nodesInit.length > 0 ? nodesInit.length - 1 : -1,
+            vehicles: vehiclesInit,
+            activeVehicleIdx: 0,
+            selectedIdxByVeh: vehiclesInit.map(v => (v.nodes.length > 0 ? v.nodes.length - 1 : -1)),
             draggingIdx: -1,
             activePointerId: null,
             isPreviewing: false,
@@ -628,20 +843,71 @@
         };
         editorState = st;
 
+        const getActiveVehicle = () => st.vehicles[st.activeVehicleIdx] || st.vehicles[0];
+        const getActiveSelectedIdx = () => {
+            const v = getActiveVehicle();
+            let idx = st.selectedIdxByVeh[st.activeVehicleIdx];
+            if (typeof idx !== 'number' || idx >= v.nodes.length) {
+                idx = v.nodes.length - 1;
+                st.selectedIdxByVeh[st.activeVehicleIdx] = idx;
+            }
+            return idx;
+        };
+        const setActiveSelectedIdx = (idx) => {
+            st.selectedIdxByVeh[st.activeVehicleIdx] = idx;
+        };
+
         const syncControlsUI = () => {
             pitchSlider.value = String(st.pitch);
             pitchValEl.textContent = `${st.pitch}°`;
-            const node = (st.selectedIdx >= 0 && st.selectedIdx < st.nodes.length) ? st.nodes[st.selectedIdx] : null;
+
+            // 1. 車輛切換按鈕
+            const v1 = st.vehicles[0];
+            const v2 = st.vehicles[1] || null;
+            const isV1Active = st.activeVehicleIdx === 0;
+            btnVeh1.innerHTML = `<span style="display:inline-block;width:10px;height:10px;border-radius:9999px;background:${v1.color};border:1.5px solid #fff;"></span><span>🚗 車 1 (${v1.nodes.length}點)</span>`;
+            btnVeh1.className = isV1Active
+                ? 'px-2.5 py-1 rounded-xl text-xs font-black border-2 border-white bg-slate-700 text-white shadow flex items-center gap-1.5 active:scale-95'
+                : 'px-2.5 py-1 rounded-xl text-xs font-bold border border-slate-600 bg-slate-800/80 text-slate-300 flex items-center gap-1.5 active:scale-95';
+
+            if (v2) {
+                btnVeh2.classList.remove('hidden');
+                btnAddVeh2.classList.add('hidden');
+                btnRemoveVeh2.classList.remove('hidden');
+                btnVeh2.innerHTML = `<span style="display:inline-block;width:10px;height:10px;border-radius:9999px;background:${v2.color};border:1.5px solid #fff;"></span><span>🚙 車 2 (${v2.nodes.length}點)</span>`;
+                btnVeh2.className = !isV1Active
+                    ? 'px-2.5 py-1 rounded-xl text-xs font-black border-2 border-white bg-slate-700 text-white shadow flex items-center gap-1.5 active:scale-95'
+                    : 'px-2.5 py-1 rounded-xl text-xs font-bold border border-slate-600 bg-slate-800/80 text-slate-300 flex items-center gap-1.5 active:scale-95';
+            } else {
+                btnVeh2.classList.add('hidden');
+                btnAddVeh2.classList.remove('hidden');
+                btnRemoveVeh2.classList.add('hidden');
+            }
+
+            // 2. 顏色選擇列
+            const activeVeh = getActiveVehicle();
+            colorLabelEl.textContent = `🎨 ${activeVeh.label} 顏色`;
+            colorInput.value = activeVeh.color;
+            colorSwatchesWrap.querySelectorAll('[data-mb-color]').forEach(btn => {
+                const isSelected = btn.getAttribute('data-mb-color') === activeVeh.color;
+                btn.style.outline = isSelected ? '2px solid #ffffff' : 'none';
+                btn.style.outlineOffset = isSelected ? '2px' : '0';
+                btn.style.transform = isSelected ? 'scale(1.12)' : 'scale(1)';
+            });
+
+            // 3. 節點微調列
+            const selIdx = getActiveSelectedIdx();
+            const node = (selIdx >= 0 && selIdx < activeVeh.nodes.length) ? activeVeh.nodes[selIdx] : null;
             if (!node) {
-                badgeEl.textContent = st.nodes.length === 0
-                    ? '點擊照片建立第 1 個節點'
-                    : `共 ${st.nodes.length} 個節點（點擊可選取）`;
+                badgeEl.textContent = activeVeh.nodes.length === 0
+                    ? `【${activeVeh.label}】點擊照片建立第 1 個節點`
+                    : `【${activeVeh.label}】共 ${activeVeh.nodes.length} 個節點（點擊可選取）`;
                 yawSlider.disabled = true;
                 scaleSlider.disabled = true;
                 btnFwd.disabled = true;
                 btnRev.disabled = true;
             } else {
-                badgeEl.textContent = `節點 #${st.selectedIdx + 1} / ${st.nodes.length}${node.reverse ? '（倒車）' : '（前進）'}`;
+                badgeEl.textContent = `【${activeVeh.label}】節點 #${selIdx + 1} / ${activeVeh.nodes.length}${node.reverse ? '（倒車）' : '（前進）'}`;
                 yawSlider.disabled = false;
                 scaleSlider.disabled = false;
                 btnFwd.disabled = false;
@@ -657,13 +923,14 @@
                     ? 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-orange-600 text-white border-orange-400 active:scale-95'
                     : 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
             }
+
             btnPreview.textContent = st.isPreviewing ? '⏹ 停止預覽' : '▶ 預覽';
             btnPreview.className = st.isPreviewing
                 ? 'px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black active:scale-95'
                 : 'px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95';
         };
 
-        const renderEditorCanvas = (previewSample = null) => {
+        const renderEditorCanvas = (previewElapsedSec = null) => {
             if (editorState !== st) return;
             const dims = syncCanvasToImageRect(canvas, imgEl);
             if (dims.w <= 0 || dims.h <= 0 || !ctx) return;
@@ -672,37 +939,78 @@
             ctx.setTransform(dims.dpr, 0, 0, dims.dpr, 0, 0);
             ctx.clearRect(0, 0, dims.w, dims.h);
 
-            if (st.nodes.length >= 2) {
-                drawGroundTrajectory(ctx, dims.w, dims.h, st.nodes);
+            if (typeof previewElapsedSec === 'number') {
+                // 預覽模式：所有有效車輛（>= 2 點）同步循環移動
+                renderMultiVehicleFrame(ctx, dims.w, dims.h, st.vehicles, st.pitch, previewElapsedSec);
+                ctx.restore();
+                return;
             }
 
-            if (previewSample) {
-                drawPerspective3DBox(ctx, dims.w, dims.h, previewSample, st.pitch);
-            } else if (st.selectedIdx >= 0 && st.selectedIdx < st.nodes.length) {
-                drawPerspective3DBox(ctx, dims.w, dims.h, st.nodes[st.selectedIdx], st.pitch);
-            }
-
-            // 編輯模式下繪製節點控制把手（預覽時隱藏以便檢視乾淨動畫）
-            if (!previewSample) {
-                st.nodes.forEach((n, idx) => {
+            // 編輯模式：先半透明繪製「非目前編輯中」的其他車輛供會車對位參考
+            st.vehicles.forEach((veh, vIdx) => {
+                if (vIdx === st.activeVehicleIdx) return;
+                if (veh.nodes.length >= 2) {
+                    drawGroundTrajectory(ctx, dims.w, dims.h, veh.nodes, veh.color, 0.38);
+                }
+                const refIdx = (typeof st.selectedIdxByVeh[vIdx] === 'number' && st.selectedIdxByVeh[vIdx] >= 0 && st.selectedIdxByVeh[vIdx] < veh.nodes.length)
+                    ? st.selectedIdxByVeh[vIdx]
+                    : (veh.nodes.length - 1);
+                if (refIdx >= 0 && veh.nodes[refIdx]) {
+                    drawPerspective3DBox(ctx, dims.w, dims.h, veh.nodes[refIdx], st.pitch, veh.color, {
+                        alphaScale: 0.42,
+                        label: veh.label
+                    });
+                }
+                veh.nodes.forEach((n, idx) => {
                     const px = n.x * dims.w;
                     const py = n.y * dims.h;
-                    const isSel = idx === st.selectedIdx;
                     ctx.beginPath();
-                    ctx.arc(px, py, isSel ? 12 : 9, 0, Math.PI * 2);
-                    ctx.fillStyle = n.reverse ? '#ea580c' : '#2563eb';
+                    ctx.arc(px, py, 7, 0, Math.PI * 2);
+                    ctx.fillStyle = rgbaStr(hexToRgb(veh.color), 0.45);
                     ctx.fill();
-                    ctx.lineWidth = isSel ? 3 : 2;
-                    ctx.strokeStyle = isSel ? '#fde047' : '#ffffff';
+                    ctx.lineWidth = 1.5;
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
                     ctx.stroke();
-
-                    ctx.fillStyle = '#ffffff';
-                    ctx.font = 'bold 10px sans-serif';
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+                    ctx.font = 'bold 9px sans-serif';
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
                     ctx.fillText(String(idx + 1), px, py + 0.5);
                 });
+            });
+
+            // 再完整繪製目前正在編輯的車輛軌跡、3D 方塊與可拖曳節點把手
+            const activeVeh = getActiveVehicle();
+            const selIdx = getActiveSelectedIdx();
+            if (activeVeh.nodes.length >= 2) {
+                drawGroundTrajectory(ctx, dims.w, dims.h, activeVeh.nodes, activeVeh.color, 1);
             }
+            if (selIdx >= 0 && selIdx < activeVeh.nodes.length) {
+                drawPerspective3DBox(ctx, dims.w, dims.h, activeVeh.nodes[selIdx], st.pitch, activeVeh.color, {
+                    alphaScale: 1,
+                    label: st.vehicles.length > 1 ? activeVeh.label : ''
+                });
+            }
+
+            activeVeh.nodes.forEach((n, idx) => {
+                const px = n.x * dims.w;
+                const py = n.y * dims.h;
+                const isSel = idx === selIdx;
+                ctx.beginPath();
+                ctx.arc(px, py, isSel ? 12 : 9, 0, Math.PI * 2);
+                ctx.fillStyle = n.reverse ? '#ea580c' : activeVeh.color;
+                ctx.fill();
+                ctx.lineWidth = isSel ? 3 : 2;
+                ctx.strokeStyle = isSel ? '#fde047' : '#ffffff';
+                ctx.stroke();
+
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 10px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(String(idx + 1), px, py + 0.5);
+            });
+
             ctx.restore();
         };
 
@@ -717,18 +1025,17 @@
         };
 
         const startPreview = () => {
-            if (st.nodes.length < 2) {
-                alert('請先在照片上點擊建立至少 2 個節點才能預覽動畫！');
+            const hasPlayable = st.vehicles.some(v => v.nodes.length >= 2);
+            if (!hasPlayable) {
+                alert('請先為至少一台車在照片上點擊建立至少 2 個節點才能預覽動畫！');
                 return;
             }
             st.isPreviewing = true;
             st.previewStartTs = performance.now();
             syncControlsUI();
-            const mb = { pitch: st.pitch, nodes: st.nodes };
             const loop = (ts) => {
                 if (editorState !== st || !st.isPreviewing) return;
-                const sample = sampleMotionStateAtTime(mb, Math.max(0, (ts - st.previewStartTs) / 1000));
-                renderEditorCanvas(sample);
+                renderEditorCanvas(Math.max(0, (ts - st.previewStartTs) / 1000));
                 st.previewRafId = requestAnimationFrame(loop);
             };
             st.previewRafId = requestAnimationFrame(loop);
@@ -747,12 +1054,13 @@
         };
 
         const findHitNodeIndex = (rx, ry, rectW, rectH) => {
+            const activeVeh = getActiveVehicle();
             const px = rx * rectW;
             const py = ry * rectH;
             let bestIdx = -1;
             let bestDist = 26; // 手指友善 26px 命中半徑
-            for (let i = st.nodes.length - 1; i >= 0; i--) {
-                const d = Math.hypot(st.nodes[i].x * rectW - px, st.nodes[i].y * rectH - py);
+            for (let i = activeVeh.nodes.length - 1; i >= 0; i--) {
+                const d = Math.hypot(activeVeh.nodes[i].x * rectW - px, activeVeh.nodes[i].y * rectH - py);
                 if (d < bestDist) {
                     bestDist = d;
                     bestIdx = i;
@@ -773,17 +1081,17 @@
 
             const pos = getRelativeCoords(e.clientX, e.clientY);
             if (!pos) return;
+            const activeVeh = getActiveVehicle();
             const hitIdx = findHitNodeIndex(pos.x, pos.y, pos.rectW, pos.rectH);
             if (hitIdx >= 0) {
-                st.selectedIdx = hitIdx;
+                setActiveSelectedIdx(hitIdx);
                 st.draggingIdx = hitIdx;
-            } else if (st.nodes.length < MAX_NODES) {
-                const prev = st.nodes.length > 0 ? st.nodes[st.nodes.length - 1] : null;
+            } else if (activeVeh.nodes.length < MAX_NODES) {
+                const prev = activeVeh.nodes.length > 0 ? activeVeh.nodes[activeVeh.nodes.length - 1] : null;
                 let autoYaw = 0;
                 if (prev) {
                     const dx = (pos.x - prev.x) * pos.rectW;
                     const dy = (pos.y - prev.y) * pos.rectH;
-                    // 車頭朝向 -Y 為 0°
                     autoYaw = normalizeAngleDeg((Math.atan2(dx, -dy) * 180) / Math.PI);
                 }
                 const newNode = {
@@ -793,9 +1101,10 @@
                     scale: prev ? prev.scale : 1.0,
                     reverse: prev ? prev.reverse : false
                 };
-                st.nodes.push(newNode);
-                st.selectedIdx = st.nodes.length - 1;
-                st.draggingIdx = st.selectedIdx;
+                activeVeh.nodes.push(newNode);
+                const nextIdx = activeVeh.nodes.length - 1;
+                setActiveSelectedIdx(nextIdx);
+                st.draggingIdx = nextIdx;
             }
             st.activePointerId = e.pointerId;
             try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -809,7 +1118,8 @@
             e.stopPropagation();
             const pos = getRelativeCoords(e.clientX, e.clientY);
             if (!pos) return;
-            const node = st.nodes[st.draggingIdx];
+            const activeVeh = getActiveVehicle();
+            const node = activeVeh.nodes[st.draggingIdx];
             if (!node) return;
             node.x = Number(pos.x.toFixed(4));
             node.y = Number(pos.y.toFixed(4));
@@ -825,18 +1135,77 @@
         canvas.onpointerup = endDrag;
         canvas.onpointercancel = endDrag;
 
-        yawSlider.oninput = () => {
-            if (editorState !== st || st.selectedIdx < 0) return;
+        // 車輛切換與增減（上限 2 台）
+        btnVeh1.onclick = () => {
+            if (editorState !== st) return;
             if (st.isPreviewing) stopPreview();
-            st.nodes[st.selectedIdx].yaw = normalizeAngleDeg(yawSlider.value);
-            yawValEl.textContent = `${st.nodes[st.selectedIdx].yaw}°`;
+            st.activeVehicleIdx = 0;
+            syncControlsUI();
+            renderEditorCanvas(null);
+        };
+        btnVeh2.onclick = () => {
+            if (editorState !== st || st.vehicles.length < 2) return;
+            if (st.isPreviewing) stopPreview();
+            st.activeVehicleIdx = 1;
+            syncControlsUI();
+            renderEditorCanvas(null);
+        };
+        btnAddVeh2.onclick = () => {
+            if (editorState !== st || st.vehicles.length >= MAX_VEHICLES) return;
+            if (st.isPreviewing) stopPreview();
+            const v1Color = st.vehicles[0]?.color || DEFAULT_VEHICLE_COLORS[0];
+            const v2Color = (v1Color === DEFAULT_VEHICLE_COLORS[1]) ? '#22c55e' : DEFAULT_VEHICLE_COLORS[1];
+            st.vehicles.push({ id: 'v2', label: '車 2', color: v2Color, nodes: [] });
+            st.selectedIdxByVeh[1] = -1;
+            st.activeVehicleIdx = 1;
+            syncControlsUI();
+            renderEditorCanvas(null);
+        };
+        btnRemoveVeh2.onclick = () => {
+            if (editorState !== st || st.vehicles.length < 2) return;
+            if (st.isPreviewing) stopPreview();
+            st.vehicles.splice(1, 1);
+            st.selectedIdxByVeh.splice(1, 1);
+            st.activeVehicleIdx = 0;
+            syncControlsUI();
+            renderEditorCanvas(null);
+        };
+
+        // 顏色快速色票與自訂色碼
+        colorSwatchesWrap.querySelectorAll('[data-mb-color]').forEach(btn => {
+            btn.onclick = () => {
+                if (editorState !== st) return;
+                const hex = normalizeHexColor(btn.getAttribute('data-mb-color'), DEFAULT_VEHICLE_COLORS[st.activeVehicleIdx]);
+                getActiveVehicle().color = hex;
+                syncControlsUI();
+                if (!st.isPreviewing) renderEditorCanvas(null);
+            };
+        });
+        colorInput.oninput = () => {
+            if (editorState !== st) return;
+            getActiveVehicle().color = normalizeHexColor(colorInput.value, DEFAULT_VEHICLE_COLORS[st.activeVehicleIdx]);
+            syncControlsUI();
+            if (!st.isPreviewing) renderEditorCanvas(null);
+        };
+
+        yawSlider.oninput = () => {
+            if (editorState !== st) return;
+            const activeVeh = getActiveVehicle();
+            const selIdx = getActiveSelectedIdx();
+            if (selIdx < 0) return;
+            if (st.isPreviewing) stopPreview();
+            activeVeh.nodes[selIdx].yaw = normalizeAngleDeg(yawSlider.value);
+            yawValEl.textContent = `${activeVeh.nodes[selIdx].yaw}°`;
             renderEditorCanvas(null);
         };
         scaleSlider.oninput = () => {
-            if (editorState !== st || st.selectedIdx < 0) return;
+            if (editorState !== st) return;
+            const activeVeh = getActiveVehicle();
+            const selIdx = getActiveSelectedIdx();
+            if (selIdx < 0) return;
             if (st.isPreviewing) stopPreview();
-            st.nodes[st.selectedIdx].scale = Number(clamp(scaleSlider.value, MIN_SCALE, MAX_SCALE, 1.0).toFixed(2));
-            scaleValEl.textContent = `${st.nodes[st.selectedIdx].scale.toFixed(2)}x`;
+            activeVeh.nodes[selIdx].scale = Number(clamp(scaleSlider.value, MIN_SCALE, MAX_SCALE, 1.0).toFixed(2));
+            scaleValEl.textContent = `${activeVeh.nodes[selIdx].scale.toFixed(2)}x`;
             renderEditorCanvas(null);
         };
         pitchSlider.oninput = () => {
@@ -848,16 +1217,22 @@
         };
 
         btnFwd.onclick = () => {
-            if (editorState !== st || st.selectedIdx < 0) return;
+            if (editorState !== st) return;
+            const activeVeh = getActiveVehicle();
+            const selIdx = getActiveSelectedIdx();
+            if (selIdx < 0) return;
             if (st.isPreviewing) stopPreview();
-            st.nodes[st.selectedIdx].reverse = false;
+            activeVeh.nodes[selIdx].reverse = false;
             syncControlsUI();
             renderEditorCanvas(null);
         };
         btnRev.onclick = () => {
-            if (editorState !== st || st.selectedIdx < 0) return;
+            if (editorState !== st) return;
+            const activeVeh = getActiveVehicle();
+            const selIdx = getActiveSelectedIdx();
+            if (selIdx < 0) return;
             if (st.isPreviewing) stopPreview();
-            st.nodes[st.selectedIdx].reverse = true;
+            activeVeh.nodes[selIdx].reverse = true;
             syncControlsUI();
             renderEditorCanvas(null);
         };
@@ -869,23 +1244,25 @@
         editorModalEl.querySelector('#mbBtnClose').onclick = () => closeEditorModal();
         editorModalEl.querySelector('#mbBtnUndoNode').onclick = () => {
             if (st.isPreviewing) stopPreview();
-            if (st.nodes.length > 0) {
-                st.nodes.pop();
-                st.selectedIdx = st.nodes.length - 1;
+            const activeVeh = getActiveVehicle();
+            if (activeVeh.nodes.length > 0) {
+                activeVeh.nodes.pop();
+                setActiveSelectedIdx(activeVeh.nodes.length - 1);
                 syncControlsUI();
                 renderEditorCanvas(null);
             }
         };
         editorModalEl.querySelector('#mbBtnClearNodes').onclick = () => {
             if (st.isPreviewing) stopPreview();
-            st.nodes = [];
-            st.selectedIdx = -1;
+            const activeVeh = getActiveVehicle();
+            activeVeh.nodes = [];
+            setActiveSelectedIdx(-1);
             syncControlsUI();
             renderEditorCanvas(null);
         };
         editorModalEl.querySelector('#mbBtnSave').onclick = () => {
             const cb = st.onSave;
-            const result = normalizeMotionBox({ pitch: st.pitch, nodes: st.nodes });
+            const result = normalizeMotionBox({ pitch: st.pitch, vehicles: st.vehicles });
             closeEditorModal();
             if (typeof cb === 'function') cb(result);
         };
@@ -909,6 +1286,7 @@
         normalize: normalizeMotionBox,
         isValid: isValidMotionBox,
         clone: cloneMotionBox,
+        getSummaryText,
         mountLightboxPlayer,
         unmountLightboxPlayer,
         openEditorModal,

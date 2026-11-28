@@ -693,6 +693,10 @@
 
     function closeEditorModal() {
         if (editorState) {
+            if (editorState.autoPlayTimerId !== null) {
+                clearTimeout(editorState.autoPlayTimerId);
+                editorState.autoPlayTimerId = null;
+            }
             if (editorState.previewRafId !== null) {
                 cancelAnimationFrame(editorState.previewRafId);
                 editorState.previewRafId = null;
@@ -735,6 +739,7 @@
                         <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">點擊照片加點，按住節點拖曳微調（支援最多 2 台車同時移動）</p>
                     </div>
                     <div class="flex items-center gap-1.5 flex-shrink-0">
+                        <button type="button" id="mbBtnAutoPlay" class="px-2 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border border-emerald-400/70 active:scale-95">⚡ 自動播放</button>
                         <button type="button" id="mbBtnPreviewToggle" class="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95">▶ 預覽</button>
                         <button type="button" id="mbBtnClose" class="w-8 h-8 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90"><i class="fa-solid fa-xmark"></i></button>
                     </div>
@@ -823,6 +828,7 @@
         const badgeEl = editorModalEl.querySelector('#mbSelectedNodeBadge');
         const btnFwd = editorModalEl.querySelector('#mbBtnDirForward');
         const btnRev = editorModalEl.querySelector('#mbBtnDirReverse');
+        const btnAutoPlay = editorModalEl.querySelector('#mbBtnAutoPlay');
         const btnPreview = editorModalEl.querySelector('#mbBtnPreviewToggle');
 
         const st = {
@@ -831,7 +837,10 @@
             activeVehicleIdx: 0,
             selectedIdxByVeh: vehiclesInit.map(v => (v.nodes.length > 0 ? v.nodes.length - 1 : -1)),
             draggingIdx: -1,
+            didEditOnPointer: false,
             activePointerId: null,
+            autoPlay: true,
+            autoPlayTimerId: null,
             isPreviewing: false,
             previewRafId: null,
             previewStartTs: 0,
@@ -924,6 +933,13 @@
                     : 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
             }
 
+            if (btnAutoPlay) {
+                btnAutoPlay.textContent = st.autoPlay ? '⚡ 自動播放' : '⚡ 自動播放：關';
+                btnAutoPlay.className = st.autoPlay
+                    ? 'px-2 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border border-emerald-400/70 active:scale-95'
+                    : 'px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-black border border-slate-600 active:scale-95';
+            }
+
             btnPreview.textContent = st.isPreviewing ? '⏹ 停止預覽' : '▶ 預覽';
             btnPreview.className = st.isPreviewing
                 ? 'px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black active:scale-95'
@@ -1014,7 +1030,15 @@
             ctx.restore();
         };
 
+        const clearAutoPlayTimer = () => {
+            if (st.autoPlayTimerId !== null) {
+                clearTimeout(st.autoPlayTimerId);
+                st.autoPlayTimerId = null;
+            }
+        };
+
         const stopPreview = () => {
+            clearAutoPlayTimer();
             st.isPreviewing = false;
             if (st.previewRafId !== null) {
                 cancelAnimationFrame(st.previewRafId);
@@ -1024,21 +1048,45 @@
             renderEditorCanvas(null);
         };
 
-        const startPreview = () => {
+        const startPreview = (silent = false) => {
+            clearAutoPlayTimer();
             const hasPlayable = st.vehicles.some(v => v.nodes.length >= 2);
             if (!hasPlayable) {
-                alert('請先為至少一台車在照片上點擊建立至少 2 個節點才能預覽動畫！');
+                if (!silent) alert('請先為至少一台車在照片上點擊建立至少 2 個節點才能預覽動畫！');
                 return;
             }
             st.isPreviewing = true;
             st.previewStartTs = performance.now();
             syncControlsUI();
+            if (st.previewRafId !== null) {
+                cancelAnimationFrame(st.previewRafId);
+                st.previewRafId = null;
+            }
             const loop = (ts) => {
                 if (editorState !== st || !st.isPreviewing) return;
                 renderEditorCanvas(Math.max(0, (ts - st.previewStartTs) / 1000));
                 st.previewRafId = requestAnimationFrame(loop);
             };
             st.previewRafId = requestAnimationFrame(loop);
+        };
+
+        const triggerAutoPlayIfReady = () => {
+            clearAutoPlayTimer();
+            if (editorState !== st || !st.autoPlay || st.draggingIdx >= 0) return;
+            const activeVeh = getActiveVehicle();
+            if (!activeVeh || activeVeh.nodes.length < 2) return;
+            startPreview(true);
+        };
+
+        const scheduleAutoPlayAfterSlider = () => {
+            clearAutoPlayTimer();
+            if (editorState !== st || !st.autoPlay || st.draggingIdx >= 0) return;
+            const activeVeh = getActiveVehicle();
+            if (!activeVeh || activeVeh.nodes.length < 2) return;
+            st.autoPlayTimerId = setTimeout(() => {
+                st.autoPlayTimerId = null;
+                triggerAutoPlayIfReady();
+            }, 260);
         };
 
         // 指標／觸控事件（touch-action: none + preventDefault，避免手機拖曳節點時捲動彈窗或背景頁）
@@ -1083,6 +1131,7 @@
             if (!pos) return;
             const activeVeh = getActiveVehicle();
             const hitIdx = findHitNodeIndex(pos.x, pos.y, pos.rectW, pos.rectH);
+            st.didEditOnPointer = false;
             if (hitIdx >= 0) {
                 setActiveSelectedIdx(hitIdx);
                 st.draggingIdx = hitIdx;
@@ -1105,6 +1154,7 @@
                 const nextIdx = activeVeh.nodes.length - 1;
                 setActiveSelectedIdx(nextIdx);
                 st.draggingIdx = nextIdx;
+                st.didEditOnPointer = true;
             }
             st.activePointerId = e.pointerId;
             try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1123,17 +1173,28 @@
             if (!node) return;
             node.x = Number(pos.x.toFixed(4));
             node.y = Number(pos.y.toFixed(4));
+            st.didEditOnPointer = true;
             renderEditorCanvas(null);
         };
 
         const endDrag = (e) => {
             if (editorState !== st) return;
-            if (e && st.activePointerId !== null && e.pointerId !== st.activePointerId) return;
+            if (e && e.pointerId !== undefined && st.activePointerId !== null && e.pointerId !== st.activePointerId) return;
+            const shouldAutoPlay = (st.draggingIdx >= 0 || st.didEditOnPointer);
             st.draggingIdx = -1;
             st.activePointerId = null;
+            st.didEditOnPointer = false;
+            if (shouldAutoPlay) {
+                triggerAutoPlayIfReady();
+            }
         };
         canvas.onpointerup = endDrag;
         canvas.onpointercancel = endDrag;
+        canvas.ontouchend = () => {
+            if (editorState === st && st.draggingIdx >= 0) {
+                endDrag(null);
+            }
+        };
 
         // 車輛切換與增減（上限 2 台）
         btnVeh1.onclick = () => {
@@ -1197,7 +1258,10 @@
             activeVeh.nodes[selIdx].yaw = normalizeAngleDeg(yawSlider.value);
             yawValEl.textContent = `${activeVeh.nodes[selIdx].yaw}°`;
             renderEditorCanvas(null);
+            scheduleAutoPlayAfterSlider();
         };
+        yawSlider.onchange = () => triggerAutoPlayIfReady();
+
         scaleSlider.oninput = () => {
             if (editorState !== st) return;
             const activeVeh = getActiveVehicle();
@@ -1207,14 +1271,19 @@
             activeVeh.nodes[selIdx].scale = Number(clamp(scaleSlider.value, MIN_SCALE, MAX_SCALE, 1.0).toFixed(2));
             scaleValEl.textContent = `${activeVeh.nodes[selIdx].scale.toFixed(2)}x`;
             renderEditorCanvas(null);
+            scheduleAutoPlayAfterSlider();
         };
+        scaleSlider.onchange = () => triggerAutoPlayIfReady();
+
         pitchSlider.oninput = () => {
             if (editorState !== st) return;
             if (st.isPreviewing) stopPreview();
             st.pitch = Math.round(clamp(pitchSlider.value, MIN_PITCH, MAX_PITCH, DEFAULT_PITCH));
             pitchValEl.textContent = `${st.pitch}°`;
             renderEditorCanvas(null);
+            scheduleAutoPlayAfterSlider();
         };
+        pitchSlider.onchange = () => triggerAutoPlayIfReady();
 
         btnFwd.onclick = () => {
             if (editorState !== st) return;
@@ -1225,6 +1294,7 @@
             activeVeh.nodes[selIdx].reverse = false;
             syncControlsUI();
             renderEditorCanvas(null);
+            triggerAutoPlayIfReady();
         };
         btnRev.onclick = () => {
             if (editorState !== st) return;
@@ -1235,11 +1305,25 @@
             activeVeh.nodes[selIdx].reverse = true;
             syncControlsUI();
             renderEditorCanvas(null);
+            triggerAutoPlayIfReady();
         };
+
+        if (btnAutoPlay) {
+            btnAutoPlay.onclick = () => {
+                if (editorState !== st) return;
+                st.autoPlay = !st.autoPlay;
+                if (!st.autoPlay) {
+                    stopPreview();
+                } else {
+                    syncControlsUI();
+                    triggerAutoPlayIfReady();
+                }
+            };
+        }
 
         btnPreview.onclick = () => {
             if (st.isPreviewing) stopPreview();
-            else startPreview();
+            else startPreview(false);
         };
         editorModalEl.querySelector('#mbBtnClose').onclick = () => closeEditorModal();
         editorModalEl.querySelector('#mbBtnUndoNode').onclick = () => {

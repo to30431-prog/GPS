@@ -13,10 +13,19 @@
     const MAX_PITCH = 75;
     const MIN_SCALE = 0.35;
     const MAX_SCALE = 2.2;
+    const MIN_START_DELAY = 0;
+    const MAX_START_DELAY = 0.8;
     const MAX_NODES = 24;
     const MAX_VEHICLES = 2;
     const END_PAUSE_SEC = 0.55;
     const BASE_TRAVEL_UNITS_PER_SEC = 0.28; // 相對座標每秒移動速度
+
+    const START_DELAY_PRESETS = [
+        { label: '不等', val: 0 },
+        { label: '25%', val: 0.25 },
+        { label: '50%', val: 0.5 },
+        { label: '70%', val: 0.7 }
+    ];
 
     const DEFAULT_VEHICLE_COLORS = ['#3b82f6', '#eab308']; // 車 1 預設藍、車 2 預設黃
     const COLOR_PRESETS = [
@@ -48,6 +57,10 @@
         if (!Number.isFinite(a)) return 0;
         a = ((a + 180) % 360 + 360) % 360 - 180;
         return Math.round(a);
+    }
+
+    function normalizeStartDelay(val) {
+        return Number(clamp(val, MIN_START_DELAY, MAX_START_DELAY, 0).toFixed(2));
     }
 
     function normalizeHexColor(raw, fallback = DEFAULT_VEHICLE_COLORS[0]) {
@@ -118,6 +131,7 @@
                     id: (typeof v.id === 'string' && v.id.trim()) ? v.id.trim().slice(0, 16) : `v${slotIdx + 1}`,
                     label: (typeof v.label === 'string' && v.label.trim()) ? v.label.trim().slice(0, 12) : `車 ${slotIdx + 1}`,
                     color: normalizeHexColor(v.color, DEFAULT_VEHICLE_COLORS[slotIdx] || DEFAULT_VEHICLE_COLORS[0]),
+                    startDelay: normalizeStartDelay(v.startDelay !== undefined ? v.startDelay : v.waitRatio),
                     nodes
                 });
             }
@@ -129,6 +143,7 @@
                     id: 'v1',
                     label: '車 1',
                     color: normalizeHexColor(raw.color, DEFAULT_VEHICLE_COLORS[0]),
+                    startDelay: normalizeStartDelay(raw.startDelay !== undefined ? raw.startDelay : raw.waitRatio),
                     nodes
                 });
             }
@@ -153,6 +168,7 @@
             id: v.id,
             label: v.label,
             color: v.color,
+            startDelay: normalizeStartDelay(v.startDelay),
             nodes: v.nodes.map(n => ({ ...n }))
         }));
         return {
@@ -198,7 +214,11 @@
             const v = vehicles[i];
             if (!v || !Array.isArray(v.nodes) || v.nodes.length < 2) continue;
             const tl = computePathTimeline(v.nodes);
-            if (tl.travelSec > maxTravelSec) maxTravelSec = tl.travelSec;
+            const delay = normalizeStartDelay(v.startDelay);
+            const effectiveTravelSec = delay > 0
+                ? Math.min(10.5, tl.travelSec / Math.max(0.35, 1 - delay))
+                : tl.travelSec;
+            if (effectiveTravelSec > maxTravelSec) maxTravelSec = effectiveTravelSec;
         }
         return { travelSec: maxTravelSec, cycleSec: maxTravelSec + END_PAUSE_SEC };
     }
@@ -228,6 +248,7 @@
             yaw: lerpAngleDeg(n0.yaw, n1.yaw, localT),
             scale: n0.scale + (n1.scale - n0.scale) * localT,
             reverse: Boolean(n1.reverse),
+            waiting: false,
             segIdx,
             progress: clampedProgress
         };
@@ -238,12 +259,34 @@
         if (playable.length === 0) return [];
         const shared = computeSharedCycleDuration(playable);
         const tInCycle = elapsedSec % shared.cycleSec;
-        const progress = Math.min(1, tInCycle / shared.travelSec);
-        return playable.map((v, idx) => ({
-            vehicle: v,
-            vehicleIdx: idx,
-            sample: sampleVehicleStateAtProgress(v.nodes, progress)
-        }));
+        const t = Math.min(1, tInCycle / shared.travelSec);
+        return playable.map((v, idx) => {
+            const startDelay = normalizeStartDelay(v.startDelay);
+            let sample;
+            if (startDelay > 0 && t < startDelay) {
+                const startNode = v.nodes[0];
+                sample = {
+                    x: startNode.x,
+                    y: startNode.y,
+                    yaw: startNode.yaw,
+                    scale: startNode.scale,
+                    reverse: Boolean(startNode.reverse),
+                    waiting: true,
+                    segIdx: 0,
+                    progress: 0
+                };
+            } else {
+                const activeProgress = startDelay > 0
+                    ? Math.min(1, Math.max(0, (t - startDelay) / (1 - startDelay)))
+                    : t;
+                sample = sampleVehicleStateAtProgress(v.nodes, activeProgress);
+            }
+            return {
+                vehicle: v,
+                vehicleIdx: idx,
+                sample
+            };
+        });
     }
 
     // 繪製地面虛線軌跡（前進段使用該車設定色、倒車段使用橘色警示）
@@ -466,10 +509,13 @@
         ctx.lineWidth = 2.6;
         ctx.stroke();
 
-        // 車輛識別標籤（雙車同時顯示或倒車時浮標提醒）
+        // 車輛識別標籤（雙車同時顯示、等待禮讓中或倒車時浮標提醒）
         if (showLabel) {
+            const isWaiting = Boolean(state.waiting);
             const topAnchor = projectLocal(0, 0, boxH * 1.38);
-            const tagText = isRev ? `${options.label} ↺倒車` : options.label;
+            const tagText = isWaiting
+                ? `${options.label} ⏳等待中`
+                : (isRev ? `${options.label} ↺倒車` : options.label);
             ctx.font = 'bold 11px sans-serif';
             const textW = ctx.measureText(tagText).width;
             const padX = 6;
@@ -484,11 +530,15 @@
             } else {
                 ctx.rect(rx, ry, pillW, pillH);
             }
-            ctx.fillStyle = isRev
-                ? `rgba(234, 88, 12, ${(0.92 * alphaScale).toFixed(3)})`
-                : rgbaStr(mixRgb(baseRgb, 15, 23, 42, 0.35), 0.9 * alphaScale);
+            ctx.fillStyle = isWaiting
+                ? `rgba(180, 83, 9, ${(0.94 * alphaScale).toFixed(3)})`
+                : (isRev
+                    ? `rgba(234, 88, 12, ${(0.92 * alphaScale).toFixed(3)})`
+                    : rgbaStr(mixRgb(baseRgb, 15, 23, 42, 0.35), 0.9 * alphaScale));
             ctx.fill();
-            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.85 * alphaScale).toFixed(3)})`;
+            ctx.strokeStyle = isWaiting
+                ? `rgba(253, 230, 138, ${(0.95 * alphaScale).toFixed(3)})`
+                : `rgba(255, 255, 255, ${(0.85 * alphaScale).toFixed(3)})`;
             ctx.lineWidth = 1.2;
             ctx.stroke();
 
@@ -515,7 +565,7 @@
         sortedForDepth.forEach(({ vehicle, sample }) => {
             drawPerspective3DBox(ctx, w, h, sample, pitchDeg, vehicle.color, {
                 alphaScale: 1,
-                label: (showTags || sample.reverse) ? vehicle.label : ''
+                label: (showTags || sample.reverse || sample.waiting) ? vehicle.label : ''
             });
         });
 
@@ -547,24 +597,29 @@
 
     function updateLightboxBadge(st, samples) {
         if (!st || !st.badgeEl || !Array.isArray(samples) || samples.length === 0) return;
-        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.reverse ? 'R' : 'F'}`).join('|');
+        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.waiting ? 'W' : (s.sample.reverse ? 'R' : 'F')}`).join('|');
         if (st.lastBadgeSig === sig) return;
         st.lastBadgeSig = sig;
 
         if (samples.length === 1) {
             const { vehicle, sample } = samples[0];
             const rgb = hexToRgb(vehicle.color);
-            st.badgeEl.style.background = sample.reverse
-                ? 'rgba(234, 88, 12, 0.92)'
-                : rgbaStr(mixRgb(rgb, 15, 23, 42, 0.2), 0.9);
-            st.badgeEl.innerHTML = sample.reverse
-                ? '<span>🟠 倒車方向</span>'
-                : `<span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span>前進轉向</span>`;
+            if (sample.waiting) {
+                st.badgeEl.style.background = 'rgba(180, 83, 9, 0.92)';
+                st.badgeEl.innerHTML = '<span>⏳ 等待禮讓中</span>';
+            } else {
+                st.badgeEl.style.background = sample.reverse
+                    ? 'rgba(234, 88, 12, 0.92)'
+                    : rgbaStr(mixRgb(rgb, 15, 23, 42, 0.2), 0.9);
+                st.badgeEl.innerHTML = sample.reverse
+                    ? '<span>🟠 倒車方向</span>'
+                    : `<span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span>前進轉向</span>`;
+            }
         } else {
             st.badgeEl.style.background = 'rgba(15, 23, 42, 0.84)';
             st.badgeEl.innerHTML = samples.map(({ vehicle, sample }) => {
-                const dirText = sample.reverse ? '↺倒車' : '前進';
-                const dirColor = sample.reverse ? '#fb923c' : '#e2e8f0';
+                const dirText = sample.waiting ? '⏳等待中' : (sample.reverse ? '↺倒車' : '前進');
+                const dirColor = sample.waiting ? '#fcd34d' : (sample.reverse ? '#fb923c' : '#e2e8f0');
                 return `<span class="inline-flex items-center gap-1"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span><span>${vehicle.label}</span><span style="color:${dirColor};">${dirText}</span></span>`;
             }).join('<span class="mx-1.5 opacity-40">|</span>');
         }
@@ -723,7 +778,7 @@
         const pitchInit = initNorm ? initNorm.pitch : DEFAULT_PITCH;
         const vehiclesInit = initNorm
             ? initNorm.vehicles
-            : [{ id: 'v1', label: '車 1', color: DEFAULT_VEHICLE_COLORS[0], nodes: [] }];
+            : [{ id: 'v1', label: '車 1', color: DEFAULT_VEHICLE_COLORS[0], startDelay: 0, nodes: [] }];
 
         if (!editorModalEl) {
             editorModalEl = document.createElement('div');
@@ -775,6 +830,20 @@
                         </div>
                     </div>
 
+                    <!-- 目前選中車輛先等再動（起步延遲）設定列 -->
+                    <div class="flex flex-col gap-1.5 bg-slate-800/70 rounded-xl px-2.5 py-1.5 border border-slate-700/80">
+                        <div class="flex items-center justify-between gap-1.5 flex-wrap">
+                            <span class="text-[11px] font-black text-slate-200 flex-shrink-0">
+                                <span id="mbDelayLabel">⏳ 車 1 先等再動</span>
+                                <span id="mbDelayVal" class="ml-1 text-amber-300 font-black">0%</span>
+                            </span>
+                            <div id="mbDelayPresets" class="flex items-center gap-1 flex-wrap justify-end">
+                                ${START_DELAY_PRESETS.map(p => `<button type="button" data-mb-delay="${p.val}" class="px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 active:scale-95">${p.label}</button>`).join('')}
+                            </div>
+                        </div>
+                        <input id="mbDelaySlider" type="range" min="0" max="0.8" step="0.05" value="0" class="w-full accent-amber-400">
+                    </div>
+
                     <!-- 節點方向與微調滑桿 -->
                     <div class="flex items-center justify-between gap-2">
                         <span id="mbSelectedNodeBadge" class="text-xs font-black text-amber-300 truncate">尚未選取節點</span>
@@ -819,6 +888,10 @@
         const colorLabelEl = editorModalEl.querySelector('#mbColorLabel');
         const colorSwatchesWrap = editorModalEl.querySelector('#mbColorSwatches');
         const colorInput = editorModalEl.querySelector('#mbColorInput');
+        const delayLabelEl = editorModalEl.querySelector('#mbDelayLabel');
+        const delayValEl = editorModalEl.querySelector('#mbDelayVal');
+        const delayPresetsWrap = editorModalEl.querySelector('#mbDelayPresets');
+        const delaySlider = editorModalEl.querySelector('#mbDelaySlider');
         const yawSlider = editorModalEl.querySelector('#mbYawSlider');
         const scaleSlider = editorModalEl.querySelector('#mbScaleSlider');
         const pitchSlider = editorModalEl.querySelector('#mbPitchSlider');
@@ -874,16 +947,18 @@
             const v1 = st.vehicles[0];
             const v2 = st.vehicles[1] || null;
             const isV1Active = st.activeVehicleIdx === 0;
-            btnVeh1.innerHTML = `<span style="display:inline-block;width:10px;height:10px;border-radius:9999px;background:${v1.color};border:1.5px solid #fff;"></span><span>🚗 車 1 (${v1.nodes.length}點)</span>`;
+            const v1DelayPct = Math.round(normalizeStartDelay(v1.startDelay) * 100);
+            btnVeh1.innerHTML = `<span style="display:inline-block;width:10px;height:10px;border-radius:9999px;background:${v1.color};border:1.5px solid #fff;"></span><span>🚗 車 1 (${v1.nodes.length}點${v1DelayPct > 0 ? `・等${v1DelayPct}%` : ''})</span>`;
             btnVeh1.className = isV1Active
                 ? 'px-2.5 py-1 rounded-xl text-xs font-black border-2 border-white bg-slate-700 text-white shadow flex items-center gap-1.5 active:scale-95'
                 : 'px-2.5 py-1 rounded-xl text-xs font-bold border border-slate-600 bg-slate-800/80 text-slate-300 flex items-center gap-1.5 active:scale-95';
 
             if (v2) {
+                const v2DelayPct = Math.round(normalizeStartDelay(v2.startDelay) * 100);
                 btnVeh2.classList.remove('hidden');
                 btnAddVeh2.classList.add('hidden');
                 btnRemoveVeh2.classList.remove('hidden');
-                btnVeh2.innerHTML = `<span style="display:inline-block;width:10px;height:10px;border-radius:9999px;background:${v2.color};border:1.5px solid #fff;"></span><span>🚙 車 2 (${v2.nodes.length}點)</span>`;
+                btnVeh2.innerHTML = `<span style="display:inline-block;width:10px;height:10px;border-radius:9999px;background:${v2.color};border:1.5px solid #fff;"></span><span>🚙 車 2 (${v2.nodes.length}點${v2DelayPct > 0 ? `・等${v2DelayPct}%` : ''})</span>`;
                 btnVeh2.className = !isV1Active
                     ? 'px-2.5 py-1 rounded-xl text-xs font-black border-2 border-white bg-slate-700 text-white shadow flex items-center gap-1.5 active:scale-95'
                     : 'px-2.5 py-1 rounded-xl text-xs font-bold border border-slate-600 bg-slate-800/80 text-slate-300 flex items-center gap-1.5 active:scale-95';
@@ -893,7 +968,7 @@
                 btnRemoveVeh2.classList.add('hidden');
             }
 
-            // 2. 顏色選擇列
+            // 2. 顏色與先等再動（起步延遲）選擇列
             const activeVeh = getActiveVehicle();
             colorLabelEl.textContent = `🎨 ${activeVeh.label} 顏色`;
             colorInput.value = activeVeh.color;
@@ -903,6 +978,21 @@
                 btn.style.outlineOffset = isSelected ? '2px' : '0';
                 btn.style.transform = isSelected ? 'scale(1.12)' : 'scale(1)';
             });
+
+            const activeDelay = normalizeStartDelay(activeVeh.startDelay);
+            const activeDelayPct = Math.round(activeDelay * 100);
+            if (delayLabelEl) delayLabelEl.textContent = `⏳ ${activeVeh.label} 先等再動`;
+            if (delayValEl) delayValEl.textContent = activeDelayPct > 0 ? `等 ${activeDelayPct}%` : '不等待 (0%)';
+            if (delaySlider) delaySlider.value = String(activeDelay);
+            if (delayPresetsWrap) {
+                delayPresetsWrap.querySelectorAll('[data-mb-delay]').forEach(btn => {
+                    const presetVal = normalizeStartDelay(btn.getAttribute('data-mb-delay'));
+                    const isSelected = Math.abs(presetVal - activeDelay) < 0.005;
+                    btn.className = isSelected
+                        ? 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-amber-300 bg-amber-500 text-slate-950 shadow active:scale-95'
+                        : 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 hover:bg-slate-800 active:scale-95';
+                });
+            }
 
             // 3. 節點微調列
             const selIdx = getActiveSelectedIdx();
@@ -1070,22 +1160,28 @@
             st.previewRafId = requestAnimationFrame(loop);
         };
 
-        const triggerAutoPlayIfReady = () => {
+        const triggerAutoPlayIfReady = (allowAnyVehicle = false) => {
             clearAutoPlayTimer();
             if (editorState !== st || !st.autoPlay || st.draggingIdx >= 0) return;
             const activeVeh = getActiveVehicle();
-            if (!activeVeh || activeVeh.nodes.length < 2) return;
+            const hasPlayable = allowAnyVehicle
+                ? st.vehicles.some(v => v.nodes.length >= 2)
+                : Boolean(activeVeh && activeVeh.nodes.length >= 2);
+            if (!hasPlayable) return;
             startPreview(true);
         };
 
-        const scheduleAutoPlayAfterSlider = () => {
+        const scheduleAutoPlayAfterSlider = (allowAnyVehicle = false) => {
             clearAutoPlayTimer();
             if (editorState !== st || !st.autoPlay || st.draggingIdx >= 0) return;
             const activeVeh = getActiveVehicle();
-            if (!activeVeh || activeVeh.nodes.length < 2) return;
+            const hasPlayable = allowAnyVehicle
+                ? st.vehicles.some(v => v.nodes.length >= 2)
+                : Boolean(activeVeh && activeVeh.nodes.length >= 2);
+            if (!hasPlayable) return;
             st.autoPlayTimerId = setTimeout(() => {
                 st.autoPlayTimerId = null;
-                triggerAutoPlayIfReady();
+                triggerAutoPlayIfReady(allowAnyVehicle);
             }, 260);
         };
 
@@ -1216,7 +1312,7 @@
             if (st.isPreviewing) stopPreview();
             const v1Color = st.vehicles[0]?.color || DEFAULT_VEHICLE_COLORS[0];
             const v2Color = (v1Color === DEFAULT_VEHICLE_COLORS[1]) ? '#22c55e' : DEFAULT_VEHICLE_COLORS[1];
-            st.vehicles.push({ id: 'v2', label: '車 2', color: v2Color, nodes: [] });
+            st.vehicles.push({ id: 'v2', label: '車 2', color: v2Color, startDelay: 0, nodes: [] });
             st.selectedIdxByVeh[1] = -1;
             st.activeVehicleIdx = 1;
             syncControlsUI();
@@ -1248,6 +1344,31 @@
             syncControlsUI();
             if (!st.isPreviewing) renderEditorCanvas(null);
         };
+
+        // 先等再動（起步延遲）快速按鈕與滑桿
+        if (delayPresetsWrap) {
+            delayPresetsWrap.querySelectorAll('[data-mb-delay]').forEach(btn => {
+                btn.onclick = () => {
+                    if (editorState !== st) return;
+                    if (st.isPreviewing) stopPreview();
+                    getActiveVehicle().startDelay = normalizeStartDelay(btn.getAttribute('data-mb-delay'));
+                    syncControlsUI();
+                    renderEditorCanvas(null);
+                    triggerAutoPlayIfReady(true);
+                };
+            });
+        }
+        if (delaySlider) {
+            delaySlider.oninput = () => {
+                if (editorState !== st) return;
+                if (st.isPreviewing) stopPreview();
+                getActiveVehicle().startDelay = normalizeStartDelay(delaySlider.value);
+                syncControlsUI();
+                renderEditorCanvas(null);
+                scheduleAutoPlayAfterSlider(true);
+            };
+            delaySlider.onchange = () => triggerAutoPlayIfReady(true);
+        }
 
         yawSlider.oninput = () => {
             if (editorState !== st) return;

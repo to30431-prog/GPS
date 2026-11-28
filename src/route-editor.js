@@ -5527,6 +5527,7 @@ let manualDrawActionSeq = 0;
 let isManualFreehandStrokeActive = false;
 let manualFreehandStrokeCoords = [];
 let manualFreehandSnappedToPrevEnd = false;
+let manualFreehandHasBridgePrefix = false;
 let manualFreehandPrevTailCoords = [];
 let manualFreehandIncomingUnitVec = null;
 
@@ -5585,7 +5586,7 @@ function updateManualToolModeUI() {
         document.getElementById('appStatusTitle').innerText = isFreehand ? '✏️ 手繪自由路線' : '📍 點到點拉線';
         if (manualDrawPromptText) {
             manualDrawPromptText.textContent = isFreehand
-                ? '✏️ 手指按住拖曳自由畫橘色線，放開即轉為軌跡（雙指可縮放）'
+                ? '✏️ 手指按住拖曳自由畫橘色線，續畫會自動銜接上一筆終點（雙指可縮放移動）'
                 : (manualP2pAutoSnapRoad
                     ? '📍 依序點擊地圖起點與轉彎路口（已開啟自動馬路貼齊）'
                     : '📍 依序點擊地圖起點與轉彎路口（直線連接模式）');
@@ -5764,8 +5765,6 @@ function buildManualRouteFromSteps() {
             : (step.clickLngLat ? [step.clickLngLat] : []);
         if (segCoords.length === 0) continue;
 
-        const isFreehandIndependentStep = (step.sourceMode === 'freehand');
-
         if (points.length === 0) {
             const [lng0, lat0] = segCoords[0];
             points.push({
@@ -5807,25 +5806,6 @@ function buildManualRouteFromSteps() {
         for (let cIdx = startIdx; cIdx < segCoords.length; cIdx++) {
             const [lng, lat] = segCoords[cIdx];
             const prevPt = points[points.length - 1];
-
-            // 若為手繪模式的獨立筆畫起點 (cIdx === 0 且 sIdx > 0)，標記 isSegmentStart: true，不與前筆畫尾端自動接線或累加跨段距離
-            if (isFreehandIndependentStep && cIdx === 0 && sIdx > 0) {
-                curTime += 400;
-                const firstBearing = (segCoords.length >= 2)
-                    ? getBearing(lng, lat, segCoords[1][0], segCoords[1][1])
-                    : (prevPt.bearing || 0);
-                points.push({
-                    lng,
-                    lat,
-                    time: curTime,
-                    musicActive: segMusic,
-                    music: segMusic,
-                    bearing: firstBearing,
-                    isKeyNode: true,
-                    isSegmentStart: true
-                });
-                continue;
-            }
 
             const dKm = getDistanceKm(prevPt.lng, prevPt.lat, lng, lat);
             if (dKm * 1000 < 0.05) continue;
@@ -6079,6 +6059,7 @@ function cancelActiveManualFreehandStroke() {
     isManualFreehandStrokeActive = false;
     manualFreehandStrokeCoords = [];
     manualFreehandSnappedToPrevEnd = false;
+    manualFreehandHasBridgePrefix = false;
     manualFreehandPrevTailCoords = [];
     manualFreehandIncomingUnitVec = null;
     updateFreehandTempLayer([]);
@@ -6092,10 +6073,12 @@ function cancelActiveManualFreehandStroke() {
 
 function commitManualFreehandStroke() {
     const rawCoords = manualFreehandStrokeCoords.slice();
+    const hadBridgePrefix = Boolean(manualFreehandHasBridgePrefix);
 
     isManualFreehandStrokeActive = false;
     manualFreehandStrokeCoords = [];
     manualFreehandSnappedToPrevEnd = false;
+    manualFreehandHasBridgePrefix = false;
     manualFreehandPrevTailCoords = [];
     manualFreehandIncomingUnitVec = null;
     updateFreehandTempLayer([]);
@@ -6108,22 +6091,31 @@ function commitManualFreehandStroke() {
 
     if (!isManualDrawingMode || rawCoords.length < 2) return;
 
-    // 單筆手繪基礎防抖抽稀：過濾距離小於約 4.2 公尺（3~5m）的微小抖動點，保留起點、終點與明顯轉折點
-    const finalFreehandCoords = simplifyFreehandStrokeCoords(rawCoords, 4.2, 12, 18);
-    if (finalFreehandCoords.length < 2) return;
+    // 單筆手繪基礎防抖抽稀：過濾距離小於約 4.2 公尺（3~5m）的微小抖動點，保留起點、終點與明顯轉折點；
+    // 若本筆係自動銜接上一筆終點（hadBridgePrefix），僅針對使用者實際新繪筆畫部分抽稀並驗證最小有效長度，
+    // 再將上一筆終點置於最前端，確保與前筆連續銜接無斷點且不因遠處誤觸產生雜線
+    const userDrawnRaw = hadBridgePrefix ? rawCoords.slice(1) : rawCoords;
+    if (userDrawnRaw.length < 2) return;
+    const simplifiedDrawn = simplifyFreehandStrokeCoords(userDrawnRaw, 4.2, 12, 18);
+    if (simplifiedDrawn.length < 2) return;
 
     // 最小有效筆畫門檻（< 8m 視為誤觸或純折返抖動自動取消）
     let strokeMeters = 0;
-    for (let i = 1; i < finalFreehandCoords.length; i++) {
+    for (let i = 1; i < simplifiedDrawn.length; i++) {
         strokeMeters += getDistanceKm(
-            finalFreehandCoords[i - 1][0], finalFreehandCoords[i - 1][1],
-            finalFreehandCoords[i][0], finalFreehandCoords[i][1]
+            simplifiedDrawn[i - 1][0], simplifiedDrawn[i - 1][1],
+            simplifiedDrawn[i][0], simplifiedDrawn[i][1]
         ) * 1000;
     }
     if (strokeMeters < MANUAL_FREEHAND_MIN_STROKE_METERS) return;
 
-    // 手繪自由畫路線存檔保護：
-    // 嚴禁呼叫 OSRM、道路吸附（Snap）或自動接頭尾，整筆畫視為獨立一段，可直接按「復原」撤銷
+    const finalFreehandCoords = hadBridgePrefix
+        ? [rawCoords[0], ...simplifiedDrawn]
+        : simplifiedDrawn;
+
+    // 手繪自由路線存檔保護：
+    // 嚴禁呼叫 OSRM 或道路吸附（Snap），保留原始手繪座標並自動與上一筆終點首尾相連成單一連續軌跡，
+    // 同時保留單筆紀錄於 manualDrawSteps 供「復原」按鈕撤銷最後一筆
     const endCoord = finalFreehandCoords[finalFreehandCoords.length - 1];
     manualDrawSteps.push({
         clickLngLat: endCoord,
@@ -6135,7 +6127,9 @@ function commitManualFreehandStroke() {
 
     vibrate(30);
     if (manualDrawPromptText) {
-        manualDrawPromptText.textContent = `✅ 已新增獨立手繪線段（保留 ${finalFreehandCoords.length} 個關鍵點）！可繼續補畫、按「復原」撤銷上一筆，或直接儲存`;
+        manualDrawPromptText.textContent = manualDrawSteps.length === 1
+            ? `✅ 已繪製第 1 筆手繪軌跡（保留 ${finalFreehandCoords.length} 個關鍵點）！雙指移動地圖後再畫將自動銜接終點`
+            : `✅ 已自動銜接上一筆終點（累計 ${manualDrawSteps.length} 筆連續軌跡）！可繼續補畫、按「復原」撤銷上一筆，或直接儲存`;
     }
     renderManualDrawPreview();
 }
@@ -6240,8 +6234,8 @@ if (btnManualUndo) {
                     : '↩️ 已復原上一步，請繼續點擊下一個路口';
             } else {
                 manualDrawPromptText.textContent = manualDrawSteps.length === 0
-                    ? '✏️ 手指按住拖曳自由畫橘色線，放開即轉為軌跡（雙指可縮放）'
-                    : '↩️ 已復原上一筆，可繼續拖曳補畫';
+                    ? '✏️ 手指按住拖曳自由畫橘色線，續畫會自動銜接上一筆終點（雙指可縮放移動）'
+                    : '↩️ 已復原上一筆，繼續拖曳補畫將自動從目前終點連續銜接';
             }
         }
         renderManualDrawPreview();
@@ -6396,11 +6390,25 @@ if (btnManualSave) {
         if (!rawStartCoord) return false;
         isManualFreehandStrokeActive = true;
         manualFreehandSnappedToPrevEnd = false;
+        manualFreehandHasBridgePrefix = false;
         manualFreehandPrevTailCoords = [];
         manualFreehandIncomingUnitVec = null;
 
-        // 停用自動磁吸接點：直接以使用者實際落筆座標作為起點，不強制吸附改寫座標
-        manualFreehandStrokeCoords = [rawStartCoord];
+        // 若已有前一筆未儲存的手繪軌跡點，自動從上一筆終點連向新筆畫起點，形成連續無斷點軌跡
+        const prevEnd = getLastManualDrawEndpoint();
+        if (prevEnd) {
+            manualFreehandSnappedToPrevEnd = true;
+            const bridgeMeters = getDistanceKm(prevEnd[0], prevEnd[1], rawStartCoord[0], rawStartCoord[1]) * 1000;
+            if (bridgeMeters >= 0.5) {
+                manualFreehandHasBridgePrefix = true;
+                manualFreehandStrokeCoords = [prevEnd, rawStartCoord];
+                updateFreehandTempLayer(manualFreehandStrokeCoords);
+            } else {
+                manualFreehandStrokeCoords = [prevEnd];
+            }
+        } else {
+            manualFreehandStrokeCoords = [rawStartCoord];
+        }
         return true;
     }
 
@@ -6440,6 +6448,7 @@ if (btnManualSave) {
         isManualFreehandStrokeActive = false;
         manualFreehandStrokeCoords = [];
         manualFreehandSnappedToPrevEnd = false;
+        manualFreehandHasBridgePrefix = false;
         manualFreehandPrevTailCoords = [];
         manualFreehandIncomingUnitVec = null;
         updateFreehandTempLayer([]);

@@ -2824,13 +2824,20 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
     const NAV_AHEAD_HIGHLIGHT_MAX_NODES = 35;
     let aheadSplitIdx = remainingPoints.length - 1;
     let accumAheadM = 0;
+    let activeAheadNodes = 0;
     for (let k = 1; k < remainingPoints.length; k++) {
+        // 今日免進（非當日執行）支線維持暗淡虛線，且不計入前方高亮距離／節點額度，
+        // 繼續往後累計直到補滿實際要行駛的有效主線路段
+        if (remainingInactiveMask && remainingInactiveMask[k] === 1) {
+            continue;
+        }
         const prevP = remainingPoints[k - 1];
         const currP = remainingPoints[k];
+        activeAheadNodes++;
         if (!currP.isSegmentStart) {
             accumAheadM += getDistanceKm(prevP.lng, prevP.lat, currP.lng, currP.lat) * 1000;
         }
-        if (accumAheadM >= NAV_AHEAD_HIGHLIGHT_METERS || (k >= NAV_AHEAD_HIGHLIGHT_MAX_NODES && accumAheadM >= NAV_AHEAD_HIGHLIGHT_MIN_METERS)) {
+        if (accumAheadM >= NAV_AHEAD_HIGHLIGHT_METERS || (activeAheadNodes >= NAV_AHEAD_HIGHLIGHT_MAX_NODES && accumAheadM >= NAV_AHEAD_HIGHLIGHT_MIN_METERS)) {
             aheadSplitIdx = k;
             break;
         }

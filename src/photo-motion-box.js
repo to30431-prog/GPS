@@ -15,16 +15,27 @@
     const MAX_SCALE = 2.2;
     const MIN_START_DELAY = 0;
     const MAX_START_DELAY = 0.8;
+    const MIN_NODE_WAIT_SEC = 0;
+    const MAX_NODE_WAIT_SEC = 5;
     const MAX_NODES = 24;
     const MAX_VEHICLES = 2;
     const END_PAUSE_SEC = 0.55;
     const BASE_TRAVEL_UNITS_PER_SEC = 0.28; // 相對座標每秒移動速度
+    const ARRIVAL_AUTOPLAY_STORAGE_KEY = 'yingge_motion_box_arrival_autoplay_v1';
 
     const START_DELAY_PRESETS = [
         { label: '不等', val: 0 },
         { label: '25%', val: 0.25 },
         { label: '50%', val: 0.5 },
         { label: '70%', val: 0.7 }
+    ];
+
+    const NODE_WAIT_PRESETS = [
+        { label: '0秒', val: 0 },
+        { label: '0.5秒', val: 0.5 },
+        { label: '1秒', val: 1 },
+        { label: '1.5秒', val: 1.5 },
+        { label: '2秒', val: 2 }
     ];
 
     const DEFAULT_VEHICLE_COLORS = ['#3b82f6', '#eab308']; // 車 1 預設藍、車 2 預設黃
@@ -61,6 +72,36 @@
 
     function normalizeStartDelay(val) {
         return Number(clamp(val, MIN_START_DELAY, MAX_START_DELAY, 0).toFixed(2));
+    }
+
+    function normalizeWaitSec(val) {
+        return Number(clamp(val, MIN_NODE_WAIT_SEC, MAX_NODE_WAIT_SEC, 0).toFixed(1));
+    }
+
+    function isArrivalAutoPlayEnabled() {
+        try {
+            return localStorage.getItem(ARRIVAL_AUTOPLAY_STORAGE_KEY) !== 'false';
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function setArrivalAutoPlayEnabled(enabled) {
+        const nextVal = Boolean(enabled);
+        try {
+            localStorage.setItem(ARRIVAL_AUTOPLAY_STORAGE_KEY, nextVal ? 'true' : 'false');
+        } catch (_) {}
+        if (!nextVal) {
+            closeArrivalAutoPlay();
+        }
+        if (typeof renderMapLayerMenuOptions === 'function') {
+            renderMapLayerMenuOptions();
+        }
+        return nextVal;
+    }
+
+    function toggleArrivalAutoPlay() {
+        return setArrivalAutoPlayEnabled(!isArrivalAutoPlayEnabled());
     }
 
     function normalizeHexColor(raw, fallback = DEFAULT_VEHICLE_COLORS[0]) {
@@ -109,7 +150,9 @@
                 y: Number(y.toFixed(4)),
                 yaw: normalizeAngleDeg(n.yaw),
                 scale: Number(clamp(n.scale, MIN_SCALE, MAX_SCALE, 1.0).toFixed(2)),
-                reverse: Boolean(n.reverse)
+                reverse: Boolean(n.reverse),
+                waitSec: normalizeWaitSec(n.waitSec !== undefined ? n.waitSec : n.wait),
+                hidden: Boolean(n.hidden)
             });
         }
         return nodes;
@@ -204,8 +247,22 @@
             segLengths.push(d);
             totalLen += d;
         }
-        const travelSec = Math.max(1.8, Math.min(8.5, totalLen / BASE_TRAVEL_UNITS_PER_SEC));
-        return { segLengths, totalLen, travelSec, cycleSec: travelSec + END_PAUSE_SEC };
+        const moveSec = Math.max(1.8, Math.min(8.5, totalLen / BASE_TRAVEL_UNITS_PER_SEC));
+        const phases = [];
+        let totalWaitSec = 0;
+        for (let k = 0; k < nodes.length; k++) {
+            const waitSec = normalizeWaitSec(nodes[k]?.waitSec);
+            if (waitSec > 0) {
+                phases.push({ type: 'wait', nodeIdx: k, duration: waitSec });
+                totalWaitSec += waitSec;
+            }
+            if (k < nodes.length - 1) {
+                const segDur = totalLen > 0 ? moveSec * (segLengths[k] / totalLen) : (moveSec / Math.max(1, nodes.length - 1));
+                phases.push({ type: 'move', segIdx: k, duration: segDur });
+            }
+        }
+        const activeSec = moveSec + totalWaitSec;
+        return { segLengths, totalLen, moveSec, totalWaitSec, travelSec: activeSec, activeSec, phases, cycleSec: activeSec + END_PAUSE_SEC };
     }
 
     function computeSharedCycleDuration(vehicles) {
@@ -216,8 +273,8 @@
             const tl = computePathTimeline(v.nodes);
             const delay = normalizeStartDelay(v.startDelay);
             const effectiveTravelSec = delay > 0
-                ? Math.min(10.5, tl.travelSec / Math.max(0.35, 1 - delay))
-                : tl.travelSec;
+                ? Math.min(18.0, tl.activeSec / Math.max(0.25, 1 - delay))
+                : tl.activeSec;
             if (effectiveTravelSec > maxTravelSec) maxTravelSec = effectiveTravelSec;
         }
         return { travelSec: maxTravelSec, cycleSec: maxTravelSec + END_PAUSE_SEC };
@@ -226,31 +283,64 @@
     function sampleVehicleStateAtProgress(nodes, progress) {
         const timeline = computePathTimeline(nodes);
         const clampedProgress = Math.min(1, Math.max(0, progress));
-        const targetDist = clampedProgress * timeline.totalLen;
+        const targetTime = clampedProgress * timeline.activeSec;
+
         let accum = 0;
-        let segIdx = timeline.segLengths.length - 1;
-        let localT = 1;
-        for (let i = 0; i < timeline.segLengths.length; i++) {
-            const len = timeline.segLengths[i];
-            if (accum + len >= targetDist || i === timeline.segLengths.length - 1) {
-                segIdx = i;
-                localT = len > 0 ? Math.min(1, Math.max(0, (targetDist - accum) / len)) : 1;
-                break;
+        for (let i = 0; i < timeline.phases.length; i++) {
+            const ph = timeline.phases[i];
+            const phaseEnd = accum + ph.duration;
+            const isLastPhase = (i === timeline.phases.length - 1);
+            if (targetTime <= phaseEnd || isLastPhase) {
+                if (ph.type === 'wait') {
+                    const node = nodes[ph.nodeIdx];
+                    return {
+                        x: node.x,
+                        y: node.y,
+                        yaw: node.yaw,
+                        scale: node.scale,
+                        reverse: Boolean(node.reverse),
+                        waiting: true,
+                        hidden: Boolean(node.hidden),
+                        waitRemainSec: Math.max(0, phaseEnd - targetTime),
+                        segIdx: Math.min(nodes.length - 2, ph.nodeIdx),
+                        nodeIdx: ph.nodeIdx,
+                        progress: clampedProgress
+                    };
+                }
+                const localT = ph.duration > 0 ? Math.min(1, Math.max(0, (targetTime - accum) / ph.duration)) : 1;
+                const n0 = nodes[ph.segIdx];
+                const n1 = nodes[Math.min(nodes.length - 1, ph.segIdx + 1)];
+                const isHidden = Boolean(n0.hidden) || (Boolean(n1.hidden) && localT >= 0.98);
+                return {
+                    x: n0.x + (n1.x - n0.x) * localT,
+                    y: n0.y + (n1.y - n0.y) * localT,
+                    yaw: lerpAngleDeg(n0.yaw, n1.yaw, localT),
+                    scale: n0.scale + (n1.scale - n0.scale) * localT,
+                    reverse: Boolean(n1.reverse),
+                    waiting: false,
+                    hidden: isHidden,
+                    waitRemainSec: 0,
+                    segIdx: ph.segIdx,
+                    nodeIdx: localT >= 0.5 ? Math.min(nodes.length - 1, ph.segIdx + 1) : ph.segIdx,
+                    progress: clampedProgress
+                };
             }
-            accum += len;
+            accum = phaseEnd;
         }
 
-        const n0 = nodes[segIdx];
-        const n1 = nodes[Math.min(nodes.length - 1, segIdx + 1)];
+        const lastNode = nodes[nodes.length - 1];
         return {
-            x: n0.x + (n1.x - n0.x) * localT,
-            y: n0.y + (n1.y - n0.y) * localT,
-            yaw: lerpAngleDeg(n0.yaw, n1.yaw, localT),
-            scale: n0.scale + (n1.scale - n0.scale) * localT,
-            reverse: Boolean(n1.reverse),
+            x: lastNode.x,
+            y: lastNode.y,
+            yaw: lastNode.yaw,
+            scale: lastNode.scale,
+            reverse: Boolean(lastNode.reverse),
             waiting: false,
-            segIdx,
-            progress: clampedProgress
+            hidden: Boolean(lastNode.hidden),
+            waitRemainSec: 0,
+            segIdx: Math.max(0, nodes.length - 2),
+            nodeIdx: nodes.length - 1,
+            progress: 1
         };
     }
 
@@ -272,7 +362,10 @@
                     scale: startNode.scale,
                     reverse: Boolean(startNode.reverse),
                     waiting: true,
+                    hidden: Boolean(startNode.hidden),
+                    waitRemainSec: Math.max(0, (startDelay - t) * shared.travelSec),
                     segIdx: 0,
+                    nodeIdx: 0,
                     progress: 0
                 };
             } else {
@@ -289,15 +382,12 @@
         });
     }
 
-    // 繪製地面虛線軌跡（前進段使用該車設定色、倒車段使用橘色警示）
-    function drawGroundTrajectory(ctx, w, h, nodes, vehicleColor = DEFAULT_VEHICLE_COLORS[0], alphaScale = 1) {
+    // 繪製地面虛線軌跡（前進段使用該車設定色、倒車段使用橘色警示；隱藏段在播放時不繪製，編輯時以淡化虛線呈現）
+    function drawGroundTrajectory(ctx, w, h, nodes, vehicleColor = DEFAULT_VEHICLE_COLORS[0], alphaScale = 1, options = {}) {
         if (!Array.isArray(nodes) || nodes.length < 2) return;
+        const isEditMode = Boolean(options && options.isEditMode);
         const rgb = hexToRgb(vehicleColor);
         const lightRgb = mixRgb(rgb, 255, 255, 255, 0.22);
-        const fwdStroke = rgbaStr(lightRgb, 0.95 * alphaScale);
-        const revStroke = rgbaStr({ r: 251, g: 146, b: 60 }, 0.95 * alphaScale);
-        const fwdArrow = rgbaStr(lightRgb, 0.98 * alphaScale);
-        const revArrow = rgbaStr({ r: 251, g: 146, b: 60 }, 0.98 * alphaScale);
 
         ctx.save();
         ctx.lineCap = 'round';
@@ -307,21 +397,31 @@
         for (let i = 0; i < nodes.length - 1; i++) {
             const a = nodes[i];
             const b = nodes[i + 1];
+            const isHiddenSeg = Boolean(a.hidden);
+            if (isHiddenSeg && !isEditMode) continue;
+
+            const segAlpha = isHiddenSeg ? (alphaScale * 0.35) : alphaScale;
+            const fwdStroke = rgbaStr(lightRgb, 0.95 * segAlpha);
+            const revStroke = rgbaStr({ r: 251, g: 146, b: 60 }, 0.95 * segAlpha);
+            const fwdArrow = rgbaStr(lightRgb, 0.98 * segAlpha);
+            const revArrow = rgbaStr({ r: 251, g: 146, b: 60 }, 0.98 * segAlpha);
+            const dashPattern = isHiddenSeg ? [3, 6] : [dashLen, dashLen * 0.75];
+
             const ax = a.x * w, ay = a.y * h;
             const bx = b.x * w, by = b.y * h;
             const isRev = Boolean(b.reverse);
 
             // 深色描邊提升在亮色路面上的辨識度
             ctx.beginPath();
-            ctx.setLineDash([dashLen, dashLen * 0.75]);
+            ctx.setLineDash(dashPattern);
             ctx.lineWidth = Math.max(4, Math.min(w, h) * 0.014);
-            ctx.strokeStyle = `rgba(15, 23, 42, ${(0.55 * alphaScale).toFixed(3)})`;
+            ctx.strokeStyle = `rgba(15, 23, 42, ${(0.55 * segAlpha).toFixed(3)})`;
             ctx.moveTo(ax, ay);
             ctx.lineTo(bx, by);
             ctx.stroke();
 
             ctx.beginPath();
-            ctx.setLineDash([dashLen, dashLen * 0.75]);
+            ctx.setLineDash(dashPattern);
             ctx.lineWidth = Math.max(2.5, Math.min(w, h) * 0.0085);
             ctx.strokeStyle = isRev ? revStroke : fwdStroke;
             ctx.moveTo(ax, ay);
@@ -344,34 +444,40 @@
             ctx.closePath();
             ctx.fillStyle = isRev ? revArrow : fwdArrow;
             ctx.fill();
-            ctx.strokeStyle = `rgba(15, 23, 42, ${(0.75 * alphaScale).toFixed(3)})`;
+            ctx.strokeStyle = `rgba(15, 23, 42, ${(0.75 * segAlpha).toFixed(3)})`;
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.restore();
         }
 
-        // 起點與終點小圓點
+        // 起點與終點小圓點（播放模式若起點／終點為隱藏點則不繪製）
         ctx.setLineDash([]);
         const dotR = Math.max(4, Math.min(w, h) * 0.011);
         const startPt = nodes[0];
-        ctx.beginPath();
-        ctx.arc(startPt.x * w, startPt.y * h, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = rgbaStr(rgb, 0.96 * alphaScale);
-        ctx.fill();
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        if (!startPt.hidden || isEditMode) {
+            const dotAlpha = startPt.hidden ? alphaScale * 0.35 : alphaScale;
+            ctx.beginPath();
+            ctx.arc(startPt.x * w, startPt.y * h, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = rgbaStr(rgb, 0.96 * dotAlpha);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * dotAlpha).toFixed(3)})`;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
 
         const endPt = nodes[nodes.length - 1];
-        ctx.beginPath();
-        ctx.arc(endPt.x * w, endPt.y * h, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = endPt.reverse
-            ? rgbaStr({ r: 249, g: 115, b: 22 }, 0.96 * alphaScale)
-            : rgbaStr({ r: 34, g: 197, b: 94 }, 0.96 * alphaScale);
-        ctx.fill();
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * alphaScale).toFixed(3)})`;
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        if (!endPt.hidden || isEditMode) {
+            const dotAlpha = endPt.hidden ? alphaScale * 0.35 : alphaScale;
+            ctx.beginPath();
+            ctx.arc(endPt.x * w, endPt.y * h, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = endPt.reverse
+                ? rgbaStr({ r: 249, g: 115, b: 22 }, 0.96 * dotAlpha)
+                : rgbaStr({ r: 34, g: 197, b: 94 }, 0.96 * dotAlpha);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * dotAlpha).toFixed(3)})`;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
 
         ctx.restore();
     }
@@ -551,18 +657,19 @@
         ctx.restore();
     }
 
-    // 繪製一幀多車同步動畫（先繪地面軌跡，再依 Y 軸深度由遠到近繪製各台 3D 車輛）
+    // 繪製一幀多車同步動畫（先繪地面軌跡，再依 Y 軸深度由遠到近繪製各台 3D 車輛；隱藏中的車輛不繪製）
     function renderMultiVehicleFrame(ctx, w, h, vehicles, pitchDeg, elapsedSec) {
         const samples = sampleVehiclesAtTime(vehicles, elapsedSec);
         if (samples.length === 0) return [];
 
         samples.forEach(({ vehicle }) => {
-            drawGroundTrajectory(ctx, w, h, vehicle.nodes, vehicle.color, 1);
+            drawGroundTrajectory(ctx, w, h, vehicle.nodes, vehicle.color, 1, { isEditMode: false });
         });
 
         const sortedForDepth = samples.slice().sort((a, b) => a.sample.y - b.sample.y);
         const showTags = samples.length > 1;
         sortedForDepth.forEach(({ vehicle, sample }) => {
+            if (sample.hidden) return;
             drawPerspective3DBox(ctx, w, h, sample, pitchDeg, vehicle.color, {
                 alphaScale: 1,
                 label: (showTags || sample.reverse || sample.waiting) ? vehicle.label : ''
@@ -597,14 +704,17 @@
 
     function updateLightboxBadge(st, samples) {
         if (!st || !st.badgeEl || !Array.isArray(samples) || samples.length === 0) return;
-        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.waiting ? 'W' : (s.sample.reverse ? 'R' : 'F')}`).join('|');
+        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.hidden ? 'H' : (s.sample.waiting ? 'W' : (s.sample.reverse ? 'R' : 'F'))}`).join('|');
         if (st.lastBadgeSig === sig) return;
         st.lastBadgeSig = sig;
 
         if (samples.length === 1) {
             const { vehicle, sample } = samples[0];
             const rgb = hexToRgb(vehicle.color);
-            if (sample.waiting) {
+            if (sample.hidden) {
+                st.badgeEl.style.background = 'rgba(71, 85, 105, 0.88)';
+                st.badgeEl.innerHTML = '<span>👻 隱藏中</span>';
+            } else if (sample.waiting) {
                 st.badgeEl.style.background = 'rgba(180, 83, 9, 0.92)';
                 st.badgeEl.innerHTML = '<span>⏳ 等待禮讓中</span>';
             } else {
@@ -618,8 +728,8 @@
         } else {
             st.badgeEl.style.background = 'rgba(15, 23, 42, 0.84)';
             st.badgeEl.innerHTML = samples.map(({ vehicle, sample }) => {
-                const dirText = sample.waiting ? '⏳等待中' : (sample.reverse ? '↺倒車' : '前進');
-                const dirColor = sample.waiting ? '#fcd34d' : (sample.reverse ? '#fb923c' : '#e2e8f0');
+                const dirText = sample.hidden ? '👻隱藏' : (sample.waiting ? '⏳等待中' : (sample.reverse ? '↺倒車' : '前進'));
+                const dirColor = sample.hidden ? '#94a3b8' : (sample.waiting ? '#fcd34d' : (sample.reverse ? '#fb923c' : '#e2e8f0'));
                 return `<span class="inline-flex items-center gap-1"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span><span>${vehicle.label}</span><span style="color:${dirColor};">${dirText}</span></span>`;
             }).join('<span class="mx-1.5 opacity-40">|</span>');
         }
@@ -728,17 +838,231 @@
     }
 
     document.addEventListener('visibilitychange', () => {
-        if (!lightboxState) return;
         if (document.visibilityState === 'hidden') {
-            if (lightboxState.rafId !== null) {
+            if (lightboxState && lightboxState.rafId !== null) {
                 cancelAnimationFrame(lightboxState.rafId);
                 lightboxState.rafId = null;
             }
-        } else if (lightboxState.rafId === null && typeof lightboxState.renderFrame === 'function') {
-            lightboxState.startTs = performance.now();
-            lightboxState.rafId = requestAnimationFrame(lightboxState.renderFrame);
+            if (arrivalState && arrivalState.rafId !== null) {
+                cancelAnimationFrame(arrivalState.rafId);
+                arrivalState.rafId = null;
+            }
+        } else {
+            if (lightboxState && lightboxState.rafId === null && typeof lightboxState.renderFrame === 'function') {
+                lightboxState.startTs = performance.now();
+                lightboxState.rafId = requestAnimationFrame(lightboxState.renderFrame);
+            }
+            if (arrivalState && arrivalState.rafId === null && typeof arrivalState.renderFrame === 'function') {
+                arrivalState.startTs = performance.now();
+                arrivalState.rafId = requestAnimationFrame(arrivalState.renderFrame);
+            }
         }
     });
+
+    // ==========================================
+    // 3.5 導航到點自動播放 1 次 3D 動線彈窗（播完即自動關閉返回地圖；點擊照片轉入燈箱檢視）
+    // ==========================================
+    let arrivalModalEl = null;
+    let arrivalState = null;
+    const arrivalAutoPlayedKeys = new Set();
+
+    function resetArrivalAutoPlaySession() {
+        arrivalAutoPlayedKeys.clear();
+        closeArrivalAutoPlay(false);
+    }
+
+    function buildArrivalEventKey(ev) {
+        if (!ev || typeof ev !== 'object') return '';
+        const src = ev.sourceEvent || ev;
+        const lngNum = Number(src.lng ?? ev.lng);
+        const latNum = Number(src.lat ?? ev.lat);
+        const ptIdx = (typeof src.pointIndex === 'number') ? src.pointIndex : (typeof ev.ptIdx === 'number' ? ev.ptIdx : -1);
+        const note = String(src.note ?? ev.note ?? '').trim().slice(0, 24);
+        if (Number.isFinite(lngNum) && Number.isFinite(latNum)) {
+            return `${lngNum.toFixed(5)},${latNum.toFixed(5)}:${ptIdx}:${note}`;
+        }
+        return `${ptIdx}:${note}`;
+    }
+
+    function closeArrivalAutoPlay(alsoHideNavBanner = false) {
+        if (arrivalState) {
+            const st = arrivalState;
+            arrivalState = null;
+            if (st.rafId !== null) {
+                cancelAnimationFrame(st.rafId);
+                st.rafId = null;
+            }
+            if (st.resizeObserver) {
+                try { st.resizeObserver.disconnect(); } catch (_) {}
+            }
+            if (st.onResize) window.removeEventListener('resize', st.onResize);
+            if (st.onImgLoad && st.imgEl) st.imgEl.removeEventListener('load', st.onImgLoad);
+            if (st.canvas) {
+                st.canvas.width = 0;
+                st.canvas.height = 0;
+            }
+        }
+        if (arrivalModalEl) {
+            arrivalModalEl.classList.add('hidden');
+        }
+        if (alsoHideNavBanner) {
+            const navBannerEl = document.getElementById('navAlertBanner');
+            if (navBannerEl) navBannerEl.classList.add('hidden');
+        }
+    }
+
+    function triggerArrivalAutoPlay(ev) {
+        if (!isArrivalAutoPlayEnabled()) return false;
+        if (!ev || typeof ev !== 'object' || !ev.photo) return false;
+        const rawMb = ev.motionBox || ev.sourceEvent?.motionBox || null;
+        const motionBox = normalizeMotionBox(rawMb);
+        if (!motionBox) return false;
+
+        const key = buildArrivalEventKey(ev);
+        if (key && arrivalAutoPlayedKeys.has(key)) return false;
+        if (key) arrivalAutoPlayedKeys.add(key);
+
+        closeArrivalAutoPlay(false);
+
+        if (!arrivalModalEl) {
+            arrivalModalEl = document.createElement('div');
+            arrivalModalEl.id = 'photoMotionBoxArrivalModal';
+            arrivalModalEl.className = 'hidden fixed inset-0 bg-black/65 flex items-center justify-center p-3 pointer-events-auto select-none';
+            arrivalModalEl.style.zIndex = '99998';
+            arrivalModalEl.innerHTML = `
+                <div class="bg-slate-900 border-2 border-amber-400/90 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
+                    <div class="px-3.5 py-2.5 bg-amber-600 text-white flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="text-lg flex-shrink-0">⚠️</span>
+                            <div class="min-w-0">
+                                <div id="mbArrivalNote" class="text-sm font-black truncate">注意路況</div>
+                                <div class="text-[10px] font-bold text-amber-100 truncate">🎞️ 3D 動線播放 1 次後自動返回地圖</div>
+                            </div>
+                        </div>
+                        <button type="button" id="mbArrivalCloseBtn" class="w-8 h-8 rounded-full bg-black/25 hover:bg-black/40 text-white flex items-center justify-center flex-shrink-0 active:scale-90">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
+                    </div>
+                    <div id="mbArrivalStageWrap" class="relative bg-slate-950 flex items-center justify-center p-2 cursor-zoom-in">
+                        <div id="mbArrivalStage" class="relative inline-flex items-center justify-center max-w-full max-h-[58vh]">
+                            <img id="mbArrivalImg" src="" alt="到點提醒 3D 動線照片" class="max-w-full max-h-[58vh] object-contain rounded-2xl border border-white/20 select-none">
+                            <canvas id="mbArrivalCanvas" class="absolute inset-0 pointer-events-none rounded-2xl" style="z-index: 2;"></canvas>
+                            <div id="mbArrivalBadge" class="absolute top-2 left-2 px-2.5 py-1 rounded-full text-[11px] font-black text-white shadow-lg border border-white/40 pointer-events-none select-none flex items-center" style="z-index: 3; background: rgba(15, 23, 42, 0.85);"></div>
+                            <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-black/70 text-white text-[10px] font-bold border border-white/25 pointer-events-none" style="z-index: 3;">🔍 點擊放大</span>
+                        </div>
+                    </div>
+                    <div class="h-1.5 bg-slate-800 w-full overflow-hidden">
+                        <div id="mbArrivalProgressBar" class="h-full bg-amber-400 transition-none" style="width: 0%;"></div>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(arrivalModalEl);
+        }
+
+        const noteEl = arrivalModalEl.querySelector('#mbArrivalNote');
+        const imgEl = arrivalModalEl.querySelector('#mbArrivalImg');
+        const canvas = arrivalModalEl.querySelector('#mbArrivalCanvas');
+        const badgeEl = arrivalModalEl.querySelector('#mbArrivalBadge');
+        const progressBarEl = arrivalModalEl.querySelector('#mbArrivalProgressBar');
+        const stageWrapEl = arrivalModalEl.querySelector('#mbArrivalStageWrap');
+        const closeBtn = arrivalModalEl.querySelector('#mbArrivalCloseBtn');
+
+        if (noteEl) noteEl.textContent = ev.note || '注意路況';
+        if (progressBarEl) progressBarEl.style.width = '0%';
+
+        const shared = computeSharedCycleDuration(motionBox.vehicles);
+        const totalDurationSec = Math.max(1.8, shared.cycleSec);
+
+        const st = {
+            motionBox,
+            imgEl,
+            canvas,
+            ctx: canvas.getContext('2d'),
+            badgeEl,
+            progressBarEl,
+            rafId: null,
+            startTs: null,
+            lastBadgeSig: '',
+            resizeObserver: null,
+            onResize: null,
+            onImgLoad: null,
+            renderFrame: null
+        };
+        arrivalState = st;
+
+        const renderFrame = (nowTs) => {
+            if (arrivalState !== st) return;
+            if (document.visibilityState === 'hidden') {
+                st.rafId = null;
+                return;
+            }
+            if (st.startTs === null) st.startTs = nowTs;
+            const elapsedSec = Math.max(0, (nowTs - st.startTs) / 1000);
+            if (elapsedSec >= totalDurationSec) {
+                closeArrivalAutoPlay(true);
+                return;
+            }
+            const dims = syncCanvasToImageRect(st.canvas, st.imgEl);
+            if (dims.w > 0 && dims.h > 0 && st.ctx) {
+                const ctx = st.ctx;
+                ctx.save();
+                ctx.setTransform(dims.dpr, 0, 0, dims.dpr, 0, 0);
+                ctx.clearRect(0, 0, dims.w, dims.h);
+                const samples = renderMultiVehicleFrame(ctx, dims.w, dims.h, st.motionBox.vehicles, st.motionBox.pitch, elapsedSec);
+                ctx.restore();
+                updateLightboxBadge(st, samples);
+            }
+            if (st.progressBarEl) {
+                const pct = Math.min(100, Math.max(0, (elapsedSec / totalDurationSec) * 100));
+                st.progressBarEl.style.width = `${pct.toFixed(1)}%`;
+            }
+            st.rafId = requestAnimationFrame(renderFrame);
+        };
+        st.renderFrame = renderFrame;
+
+        const startLoop = () => {
+            if (arrivalState !== st) return;
+            syncCanvasToImageRect(st.canvas, st.imgEl);
+            if (st.rafId === null && document.visibilityState !== 'hidden') {
+                st.startTs = performance.now();
+                st.rafId = requestAnimationFrame(renderFrame);
+            }
+        };
+
+        st.onResize = () => syncCanvasToImageRect(st.canvas, st.imgEl);
+        st.onImgLoad = () => startLoop();
+        window.addEventListener('resize', st.onResize);
+        imgEl.addEventListener('load', st.onImgLoad);
+
+        if (typeof ResizeObserver === 'function') {
+            st.resizeObserver = new ResizeObserver(() => syncCanvasToImageRect(st.canvas, st.imgEl));
+            st.resizeObserver.observe(imgEl);
+        }
+
+        closeBtn.onclick = (e) => {
+            e.stopPropagation();
+            closeArrivalAutoPlay(true);
+        };
+        arrivalModalEl.onclick = (e) => {
+            if (e.target === arrivalModalEl) closeArrivalAutoPlay(true);
+        };
+        stageWrapEl.onclick = (e) => {
+            e.stopPropagation();
+            const photoSrc = ev.photo;
+            const mbForLightbox = cloneMotionBox(motionBox);
+            closeArrivalAutoPlay(false);
+            if (typeof window.openPhotoLightbox === 'function') {
+                window.openPhotoLightbox(photoSrc, mbForLightbox);
+            }
+        };
+
+        arrivalModalEl.classList.remove('hidden');
+        imgEl.src = ev.photo;
+        if (imgEl.complete && imgEl.naturalWidth > 0) {
+            startLoop();
+        }
+        return true;
+    }
 
     // ==========================================
     // 4. 開發者／管理權限專屬：3D 動線編輯器彈窗（支援雙車切換、獨立選色、防捲動拖曳與雙車同步預覽）
@@ -748,10 +1072,6 @@
 
     function closeEditorModal() {
         if (editorState) {
-            if (editorState.autoPlayTimerId !== null) {
-                clearTimeout(editorState.autoPlayTimerId);
-                editorState.autoPlayTimerId = null;
-            }
             if (editorState.previewRafId !== null) {
                 cancelAnimationFrame(editorState.previewRafId);
                 editorState.previewRafId = null;
@@ -791,23 +1111,22 @@
                         <h3 class="text-sm sm:text-base font-black text-white flex items-center gap-1.5">
                             <span>🧊</span> 3D 動線編輯器
                         </h3>
-                        <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">點擊照片加點，按住節點拖曳微調（支援最多 2 台車同時移動）</p>
+                        <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">點擊照片加點，按住節點拖曳或點下方節點清單精準選取</p>
                     </div>
                     <div class="flex items-center gap-1.5 flex-shrink-0">
-                        <button type="button" id="mbBtnAutoPlay" class="px-2 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border border-emerald-400/70 active:scale-95">⚡ 自動播放</button>
-                        <button type="button" id="mbBtnPreviewToggle" class="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95">▶ 預覽</button>
+                        <button type="button" id="mbBtnPreviewToggle" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95">▶ 預覽</button>
                         <button type="button" id="mbBtnClose" class="w-8 h-8 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90"><i class="fa-solid fa-xmark"></i></button>
                     </div>
                 </div>
 
                 <div class="flex-1 min-h-0 flex items-center justify-center overflow-hidden">
                     <div id="mbEditorStage" class="relative inline-flex items-center justify-center max-w-full max-h-full" style="touch-action: none;">
-                        <img id="mbEditorImg" src="" alt="3D 動線底圖" class="max-w-full max-h-[46vh] sm:max-h-[54vh] object-contain rounded-xl border border-white/25 pointer-events-none select-none" draggable="false">
+                        <img id="mbEditorImg" src="" alt="3D 動線底圖" class="max-w-full max-h-[42vh] sm:max-h-[50vh] object-contain rounded-xl border border-white/25 pointer-events-none select-none" draggable="false">
                         <canvas id="mbEditorCanvas" class="absolute inset-0 rounded-xl cursor-crosshair" style="touch-action: none; z-index: 2;"></canvas>
                     </div>
                 </div>
 
-                <div class="mt-2 bg-slate-900 border border-slate-700 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2 flex-shrink-0 text-white">
+                <div class="mt-2 bg-slate-900 border border-slate-700 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2 flex-shrink-0 text-white max-h-[48vh] overflow-y-auto">
                     <!-- 車輛切換列（最多 2 台車） -->
                     <div class="flex items-center justify-between gap-1.5 flex-wrap">
                         <div class="flex items-center gap-1.5 flex-wrap">
@@ -844,13 +1163,31 @@
                         <input id="mbDelaySlider" type="range" min="0" max="0.8" step="0.05" value="0" class="w-full accent-amber-400">
                     </div>
 
-                    <!-- 節點方向與微調滑桿 -->
-                    <div class="flex items-center justify-between gap-2">
-                        <span id="mbSelectedNodeBadge" class="text-xs font-black text-amber-300 truncate">尚未選取節點</span>
-                        <div class="flex items-center gap-1 flex-shrink-0">
-                            <button type="button" id="mbBtnDirForward" class="px-2.5 py-1 rounded-lg text-[11px] font-black border bg-blue-600 text-white border-blue-400 active:scale-95">🔵 前進</button>
-                            <button type="button" id="mbBtnDirReverse" class="px-2.5 py-1 rounded-lg text-[11px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95">🟠 倒車</button>
+                    <!-- 節點清單快速選點列（點重疊也能精準點選） -->
+                    <div class="flex flex-col gap-1 bg-slate-800/50 rounded-xl px-2.5 py-1.5 border border-slate-700/70">
+                        <div class="flex items-center justify-between gap-1.5">
+                            <span id="mbSelectedNodeBadge" class="text-[11.5px] font-black text-amber-300 truncate">尚未選取節點</span>
+                            <div class="flex items-center gap-1 flex-shrink-0">
+                                <button type="button" id="mbBtnDirForward" class="px-2 py-1 rounded-lg text-[10.5px] font-black border bg-blue-600 text-white border-blue-400 active:scale-95">🔵 前進</button>
+                                <button type="button" id="mbBtnDirReverse" class="px-2 py-1 rounded-lg text-[10.5px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95">🟠 倒車</button>
+                                <button type="button" id="mbBtnNodeHidden" class="px-2 py-1 rounded-lg text-[10.5px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95">👻 隱藏</button>
+                            </div>
                         </div>
+                        <div id="mbNodeListBar" class="flex items-center gap-1 overflow-x-auto pb-0.5"></div>
+                    </div>
+
+                    <!-- 選中節點獨立等待秒數設定列 -->
+                    <div class="flex flex-col gap-1 bg-slate-800/50 rounded-xl px-2.5 py-1.5 border border-slate-700/70">
+                        <div class="flex items-center justify-between gap-1.5 flex-wrap">
+                            <span class="text-[11px] font-black text-slate-200 flex-shrink-0">
+                                ⏱️ 此點等待
+                                <span id="mbNodeWaitVal" class="ml-1 text-amber-300 font-black">0 秒</span>
+                            </span>
+                            <div id="mbNodeWaitPresets" class="flex items-center gap-1 flex-wrap justify-end">
+                                ${NODE_WAIT_PRESETS.map(p => `<button type="button" data-mb-node-wait="${p.val}" class="px-1.5 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 active:scale-95">${p.label}</button>`).join('')}
+                            </div>
+                        </div>
+                        <input id="mbNodeWaitSlider" type="range" min="0" max="5" step="0.5" value="0" class="w-full accent-amber-400">
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 text-[11px] font-bold">
@@ -892,6 +1229,11 @@
         const delayValEl = editorModalEl.querySelector('#mbDelayVal');
         const delayPresetsWrap = editorModalEl.querySelector('#mbDelayPresets');
         const delaySlider = editorModalEl.querySelector('#mbDelaySlider');
+        const nodeListBarEl = editorModalEl.querySelector('#mbNodeListBar');
+        const nodeWaitValEl = editorModalEl.querySelector('#mbNodeWaitVal');
+        const nodeWaitPresetsWrap = editorModalEl.querySelector('#mbNodeWaitPresets');
+        const nodeWaitSlider = editorModalEl.querySelector('#mbNodeWaitSlider');
+        const btnNodeHidden = editorModalEl.querySelector('#mbBtnNodeHidden');
         const yawSlider = editorModalEl.querySelector('#mbYawSlider');
         const scaleSlider = editorModalEl.querySelector('#mbScaleSlider');
         const pitchSlider = editorModalEl.querySelector('#mbPitchSlider');
@@ -901,7 +1243,6 @@
         const badgeEl = editorModalEl.querySelector('#mbSelectedNodeBadge');
         const btnFwd = editorModalEl.querySelector('#mbBtnDirForward');
         const btnRev = editorModalEl.querySelector('#mbBtnDirReverse');
-        const btnAutoPlay = editorModalEl.querySelector('#mbBtnAutoPlay');
         const btnPreview = editorModalEl.querySelector('#mbBtnPreviewToggle');
 
         const st = {
@@ -910,10 +1251,7 @@
             activeVehicleIdx: 0,
             selectedIdxByVeh: vehiclesInit.map(v => (v.nodes.length > 0 ? v.nodes.length - 1 : -1)),
             draggingIdx: -1,
-            didEditOnPointer: false,
             activePointerId: null,
-            autoPlay: true,
-            autoPlayTimerId: null,
             isPreviewing: false,
             previewRafId: null,
             previewStartTs: 0,
@@ -994,19 +1332,70 @@
                 });
             }
 
-            // 3. 節點微調列
+            // 3. 節點清單快速選點列與選中節點微調
             const selIdx = getActiveSelectedIdx();
+            if (nodeListBarEl) {
+                nodeListBarEl.innerHTML = '';
+                if (activeVeh.nodes.length === 0) {
+                    nodeListBarEl.innerHTML = '<span class="text-[10.5px] font-bold text-slate-400">尚未建立節點（點擊上方照片新增）</span>';
+                } else {
+                    activeVeh.nodes.forEach((n, idx) => {
+                        const isSel = idx === selIdx;
+                        const wSec = normalizeWaitSec(n.waitSec);
+                        const flags = [
+                            n.reverse ? '↺' : '',
+                            wSec > 0 ? `⏳${wSec}s` : '',
+                            n.hidden ? '👻' : ''
+                        ].filter(Boolean).join('');
+                        const pill = document.createElement('button');
+                        pill.type = 'button';
+                        pill.className = isSel
+                            ? 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border-2 border-amber-300 bg-amber-500/25 text-white whitespace-nowrap flex-shrink-0 active:scale-95'
+                            : (n.hidden
+                                ? 'px-2 py-0.5 rounded-lg text-[10.5px] font-bold border border-dashed border-purple-400/70 bg-slate-900/70 text-purple-200 whitespace-nowrap flex-shrink-0 active:scale-95'
+                                : 'px-2 py-0.5 rounded-lg text-[10.5px] font-bold border border-slate-600 bg-slate-900/80 text-slate-300 hover:bg-slate-800 whitespace-nowrap flex-shrink-0 active:scale-95');
+                        pill.textContent = `#${idx + 1}${flags ? ` ${flags}` : ''}`;
+                        pill.onclick = () => {
+                            if (editorState !== st) return;
+                            if (st.isPreviewing) stopPreview();
+                            setActiveSelectedIdx(idx);
+                            syncControlsUI();
+                            renderEditorCanvas(null);
+                        };
+                        nodeListBarEl.appendChild(pill);
+                    });
+                }
+            }
+
             const node = (selIdx >= 0 && selIdx < activeVeh.nodes.length) ? activeVeh.nodes[selIdx] : null;
             if (!node) {
                 badgeEl.textContent = activeVeh.nodes.length === 0
                     ? `【${activeVeh.label}】點擊照片建立第 1 個節點`
-                    : `【${activeVeh.label}】共 ${activeVeh.nodes.length} 個節點（點擊可選取）`;
+                    : `【${activeVeh.label}】共 ${activeVeh.nodes.length} 個節點（點清單或照片選取）`;
                 yawSlider.disabled = true;
                 scaleSlider.disabled = true;
                 btnFwd.disabled = true;
                 btnRev.disabled = true;
+                if (btnNodeHidden) {
+                    btnNodeHidden.disabled = true;
+                    btnNodeHidden.textContent = '👻 隱藏';
+                    btnNodeHidden.className = 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-slate-800 text-slate-500 border-slate-700';
+                }
+                if (nodeWaitSlider) {
+                    nodeWaitSlider.disabled = true;
+                    nodeWaitSlider.value = '0';
+                }
+                if (nodeWaitValEl) nodeWaitValEl.textContent = '0 秒';
+                if (nodeWaitPresetsWrap) {
+                    nodeWaitPresetsWrap.querySelectorAll('[data-mb-node-wait]').forEach(btn => {
+                        btn.disabled = true;
+                        btn.className = 'px-1.5 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-700 bg-slate-900/50 text-slate-500';
+                    });
+                }
             } else {
-                badgeEl.textContent = `【${activeVeh.label}】節點 #${selIdx + 1} / ${activeVeh.nodes.length}${node.reverse ? '（倒車）' : '（前進）'}`;
+                const nodeWait = normalizeWaitSec(node.waitSec);
+                const statusTag = `${node.reverse ? '倒車' : '前進'}${nodeWait > 0 ? `・等${nodeWait}s` : ''}${node.hidden ? '・隱藏' : ''}`;
+                badgeEl.textContent = `【${activeVeh.label}】節點 #${selIdx + 1}/${activeVeh.nodes.length}（${statusTag}）`;
                 yawSlider.disabled = false;
                 scaleSlider.disabled = false;
                 btnFwd.disabled = false;
@@ -1016,24 +1405,39 @@
                 scaleSlider.value = String(node.scale);
                 scaleValEl.textContent = `${node.scale.toFixed(2)}x`;
                 btnFwd.className = !node.reverse
-                    ? 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-blue-600 text-white border-blue-400 active:scale-95'
-                    : 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
+                    ? 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-blue-600 text-white border-blue-400 active:scale-95'
+                    : 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
                 btnRev.className = node.reverse
-                    ? 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-orange-600 text-white border-orange-400 active:scale-95'
-                    : 'px-2.5 py-1 rounded-lg text-[11px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
+                    ? 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-orange-600 text-white border-orange-400 active:scale-95'
+                    : 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
+                if (btnNodeHidden) {
+                    btnNodeHidden.disabled = false;
+                    btnNodeHidden.textContent = node.hidden ? '👻 已隱藏' : '👻 隱藏';
+                    btnNodeHidden.className = node.hidden
+                        ? 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-purple-600 text-white border-purple-300 active:scale-95'
+                        : 'px-2 py-1 rounded-lg text-[10.5px] font-black border bg-slate-800 text-slate-300 border-slate-600 active:scale-95';
+                }
+                if (nodeWaitSlider) {
+                    nodeWaitSlider.disabled = false;
+                    nodeWaitSlider.value = String(nodeWait);
+                }
+                if (nodeWaitValEl) nodeWaitValEl.textContent = nodeWait > 0 ? `${nodeWait} 秒` : '不等待 (0秒)';
+                if (nodeWaitPresetsWrap) {
+                    nodeWaitPresetsWrap.querySelectorAll('[data-mb-node-wait]').forEach(btn => {
+                        btn.disabled = false;
+                        const presetVal = normalizeWaitSec(btn.getAttribute('data-mb-node-wait'));
+                        const isSelected = Math.abs(presetVal - nodeWait) < 0.01;
+                        btn.className = isSelected
+                            ? 'px-1.5 py-0.5 rounded-lg text-[10.5px] font-black border border-amber-300 bg-amber-500 text-slate-950 shadow active:scale-95'
+                            : 'px-1.5 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 hover:bg-slate-800 active:scale-95';
+                    });
+                }
             }
 
-            if (btnAutoPlay) {
-                btnAutoPlay.textContent = st.autoPlay ? '⚡ 自動播放' : '⚡ 自動播放：關';
-                btnAutoPlay.className = st.autoPlay
-                    ? 'px-2 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border border-emerald-400/70 active:scale-95'
-                    : 'px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-black border border-slate-600 active:scale-95';
-            }
-
-            btnPreview.textContent = st.isPreviewing ? '⏹ 停止預覽' : '▶ 預覽';
+            btnPreview.textContent = st.isPreviewing ? '⏹ 停止' : '▶ 預覽';
             btnPreview.className = st.isPreviewing
-                ? 'px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black active:scale-95'
-                : 'px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95';
+                ? 'px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black active:scale-95'
+                : 'px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95';
         };
 
         const renderEditorCanvas = (previewElapsedSec = null) => {
@@ -1056,27 +1460,31 @@
             st.vehicles.forEach((veh, vIdx) => {
                 if (vIdx === st.activeVehicleIdx) return;
                 if (veh.nodes.length >= 2) {
-                    drawGroundTrajectory(ctx, dims.w, dims.h, veh.nodes, veh.color, 0.38);
+                    drawGroundTrajectory(ctx, dims.w, dims.h, veh.nodes, veh.color, 0.38, { isEditMode: true });
                 }
                 const refIdx = (typeof st.selectedIdxByVeh[vIdx] === 'number' && st.selectedIdxByVeh[vIdx] >= 0 && st.selectedIdxByVeh[vIdx] < veh.nodes.length)
                     ? st.selectedIdxByVeh[vIdx]
                     : (veh.nodes.length - 1);
                 if (refIdx >= 0 && veh.nodes[refIdx]) {
-                    drawPerspective3DBox(ctx, dims.w, dims.h, veh.nodes[refIdx], st.pitch, veh.color, {
-                        alphaScale: 0.42,
-                        label: veh.label
+                    const refNode = veh.nodes[refIdx];
+                    drawPerspective3DBox(ctx, dims.w, dims.h, refNode, st.pitch, veh.color, {
+                        alphaScale: refNode.hidden ? 0.22 : 0.42,
+                        label: refNode.hidden ? `${veh.label} 👻隱藏` : veh.label
                     });
                 }
                 veh.nodes.forEach((n, idx) => {
                     const px = n.x * dims.w;
                     const py = n.y * dims.h;
+                    ctx.save();
                     ctx.beginPath();
+                    if (n.hidden) ctx.setLineDash([3, 3]);
                     ctx.arc(px, py, 7, 0, Math.PI * 2);
-                    ctx.fillStyle = rgbaStr(hexToRgb(veh.color), 0.45);
+                    ctx.fillStyle = n.hidden ? 'rgba(100, 116, 139, 0.45)' : rgbaStr(hexToRgb(veh.color), 0.45);
                     ctx.fill();
                     ctx.lineWidth = 1.5;
-                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+                    ctx.strokeStyle = n.hidden ? 'rgba(216, 180, 254, 0.75)' : 'rgba(255, 255, 255, 0.55)';
                     ctx.stroke();
+                    ctx.restore();
                     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
                     ctx.font = 'bold 9px sans-serif';
                     ctx.textAlign = 'center';
@@ -1089,12 +1497,15 @@
             const activeVeh = getActiveVehicle();
             const selIdx = getActiveSelectedIdx();
             if (activeVeh.nodes.length >= 2) {
-                drawGroundTrajectory(ctx, dims.w, dims.h, activeVeh.nodes, activeVeh.color, 1);
+                drawGroundTrajectory(ctx, dims.w, dims.h, activeVeh.nodes, activeVeh.color, 1, { isEditMode: true });
             }
             if (selIdx >= 0 && selIdx < activeVeh.nodes.length) {
-                drawPerspective3DBox(ctx, dims.w, dims.h, activeVeh.nodes[selIdx], st.pitch, activeVeh.color, {
-                    alphaScale: 1,
-                    label: st.vehicles.length > 1 ? activeVeh.label : ''
+                const selNode = activeVeh.nodes[selIdx];
+                drawPerspective3DBox(ctx, dims.w, dims.h, selNode, st.pitch, activeVeh.color, {
+                    alphaScale: selNode.hidden ? 0.35 : 1,
+                    label: selNode.hidden
+                        ? `${activeVeh.label} 👻隱藏`
+                        : (st.vehicles.length > 1 ? activeVeh.label : '')
                 });
             }
 
@@ -1102,33 +1513,51 @@
                 const px = n.x * dims.w;
                 const py = n.y * dims.h;
                 const isSel = idx === selIdx;
+                ctx.save();
                 ctx.beginPath();
+                if (n.hidden) ctx.setLineDash([3, 3]);
                 ctx.arc(px, py, isSel ? 12 : 9, 0, Math.PI * 2);
-                ctx.fillStyle = n.reverse ? '#ea580c' : activeVeh.color;
+                ctx.fillStyle = n.hidden
+                    ? 'rgba(107, 33, 168, 0.65)'
+                    : (n.reverse ? '#ea580c' : activeVeh.color);
                 ctx.fill();
                 ctx.lineWidth = isSel ? 3 : 2;
-                ctx.strokeStyle = isSel ? '#fde047' : '#ffffff';
+                ctx.strokeStyle = isSel ? '#fde047' : (n.hidden ? '#d8b4fe' : '#ffffff');
                 ctx.stroke();
+                ctx.restore();
 
                 ctx.fillStyle = '#ffffff';
                 ctx.font = 'bold 10px sans-serif';
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillText(String(idx + 1), px, py + 0.5);
+
+                // 若此節點有等待秒數或隱藏狀態，在節點右上方顯示精巧小徽章
+                const wSec = normalizeWaitSec(n.waitSec);
+                if (wSec > 0 || n.hidden) {
+                    const badgeTxt = `${n.hidden ? '👻' : ''}${wSec > 0 ? `${wSec}s` : ''}`;
+                    ctx.save();
+                    ctx.font = 'bold 9px sans-serif';
+                    const tw = ctx.measureText(badgeTxt).width;
+                    const bx = px + (isSel ? 10 : 8);
+                    const by = py - (isSel ? 15 : 13);
+                    ctx.fillStyle = n.hidden ? 'rgba(88, 28, 135, 0.9)' : 'rgba(180, 83, 9, 0.92)';
+                    ctx.beginPath();
+                    if (typeof ctx.roundRect === 'function') ctx.roundRect(bx - 3, by - 6, tw + 6, 12, 6);
+                    else ctx.rect(bx - 3, by - 6, tw + 6, 12);
+                    ctx.fill();
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(badgeTxt, bx, by + 0.5);
+                    ctx.restore();
+                }
             });
 
             ctx.restore();
         };
 
-        const clearAutoPlayTimer = () => {
-            if (st.autoPlayTimerId !== null) {
-                clearTimeout(st.autoPlayTimerId);
-                st.autoPlayTimerId = null;
-            }
-        };
-
         const stopPreview = () => {
-            clearAutoPlayTimer();
             st.isPreviewing = false;
             if (st.previewRafId !== null) {
                 cancelAnimationFrame(st.previewRafId);
@@ -1138,11 +1567,10 @@
             renderEditorCanvas(null);
         };
 
-        const startPreview = (silent = false) => {
-            clearAutoPlayTimer();
+        const startPreview = () => {
             const hasPlayable = st.vehicles.some(v => v.nodes.length >= 2);
             if (!hasPlayable) {
-                if (!silent) alert('請先為至少一台車在照片上點擊建立至少 2 個節點才能預覽動畫！');
+                alert('請先為至少一台車在照片上點擊建立至少 2 個節點才能預覽動畫！');
                 return;
             }
             st.isPreviewing = true;
@@ -1158,31 +1586,6 @@
                 st.previewRafId = requestAnimationFrame(loop);
             };
             st.previewRafId = requestAnimationFrame(loop);
-        };
-
-        const triggerAutoPlayIfReady = (allowAnyVehicle = false) => {
-            clearAutoPlayTimer();
-            if (editorState !== st || !st.autoPlay || st.draggingIdx >= 0) return;
-            const activeVeh = getActiveVehicle();
-            const hasPlayable = allowAnyVehicle
-                ? st.vehicles.some(v => v.nodes.length >= 2)
-                : Boolean(activeVeh && activeVeh.nodes.length >= 2);
-            if (!hasPlayable) return;
-            startPreview(true);
-        };
-
-        const scheduleAutoPlayAfterSlider = (allowAnyVehicle = false) => {
-            clearAutoPlayTimer();
-            if (editorState !== st || !st.autoPlay || st.draggingIdx >= 0) return;
-            const activeVeh = getActiveVehicle();
-            const hasPlayable = allowAnyVehicle
-                ? st.vehicles.some(v => v.nodes.length >= 2)
-                : Boolean(activeVeh && activeVeh.nodes.length >= 2);
-            if (!hasPlayable) return;
-            st.autoPlayTimerId = setTimeout(() => {
-                st.autoPlayTimerId = null;
-                triggerAutoPlayIfReady(allowAnyVehicle);
-            }, 260);
         };
 
         // 指標／觸控事件（touch-action: none + preventDefault，避免手機拖曳節點時捲動彈窗或背景頁）
@@ -1227,7 +1630,6 @@
             if (!pos) return;
             const activeVeh = getActiveVehicle();
             const hitIdx = findHitNodeIndex(pos.x, pos.y, pos.rectW, pos.rectH);
-            st.didEditOnPointer = false;
             if (hitIdx >= 0) {
                 setActiveSelectedIdx(hitIdx);
                 st.draggingIdx = hitIdx;
@@ -1244,13 +1646,14 @@
                     y: Number(pos.y.toFixed(4)),
                     yaw: autoYaw,
                     scale: prev ? prev.scale : 1.0,
-                    reverse: prev ? prev.reverse : false
+                    reverse: prev ? prev.reverse : false,
+                    waitSec: 0,
+                    hidden: false
                 };
                 activeVeh.nodes.push(newNode);
                 const nextIdx = activeVeh.nodes.length - 1;
                 setActiveSelectedIdx(nextIdx);
                 st.draggingIdx = nextIdx;
-                st.didEditOnPointer = true;
             }
             st.activePointerId = e.pointerId;
             try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1269,20 +1672,14 @@
             if (!node) return;
             node.x = Number(pos.x.toFixed(4));
             node.y = Number(pos.y.toFixed(4));
-            st.didEditOnPointer = true;
             renderEditorCanvas(null);
         };
 
         const endDrag = (e) => {
             if (editorState !== st) return;
             if (e && e.pointerId !== undefined && st.activePointerId !== null && e.pointerId !== st.activePointerId) return;
-            const shouldAutoPlay = (st.draggingIdx >= 0 || st.didEditOnPointer);
             st.draggingIdx = -1;
             st.activePointerId = null;
-            st.didEditOnPointer = false;
-            if (shouldAutoPlay) {
-                triggerAutoPlayIfReady();
-            }
         };
         canvas.onpointerup = endDrag;
         canvas.onpointercancel = endDrag;
@@ -1345,7 +1742,7 @@
             if (!st.isPreviewing) renderEditorCanvas(null);
         };
 
-        // 先等再動（起步延遲）快速按鈕與滑桿
+        // 先等再動（起步延遲）快速按鈕與滑桿（純手動預覽，不自動播放）
         if (delayPresetsWrap) {
             delayPresetsWrap.querySelectorAll('[data-mb-delay]').forEach(btn => {
                 btn.onclick = () => {
@@ -1354,7 +1751,6 @@
                     getActiveVehicle().startDelay = normalizeStartDelay(btn.getAttribute('data-mb-delay'));
                     syncControlsUI();
                     renderEditorCanvas(null);
-                    triggerAutoPlayIfReady(true);
                 };
             });
         }
@@ -1365,9 +1761,48 @@
                 getActiveVehicle().startDelay = normalizeStartDelay(delaySlider.value);
                 syncControlsUI();
                 renderEditorCanvas(null);
-                scheduleAutoPlayAfterSlider(true);
             };
-            delaySlider.onchange = () => triggerAutoPlayIfReady(true);
+        }
+
+        // 選中節點獨立等待秒數快速按鈕與滑桿
+        if (nodeWaitPresetsWrap) {
+            nodeWaitPresetsWrap.querySelectorAll('[data-mb-node-wait]').forEach(btn => {
+                btn.onclick = () => {
+                    if (editorState !== st) return;
+                    const activeVeh = getActiveVehicle();
+                    const selIdx = getActiveSelectedIdx();
+                    if (selIdx < 0) return;
+                    if (st.isPreviewing) stopPreview();
+                    activeVeh.nodes[selIdx].waitSec = normalizeWaitSec(btn.getAttribute('data-mb-node-wait'));
+                    syncControlsUI();
+                    renderEditorCanvas(null);
+                };
+            });
+        }
+        if (nodeWaitSlider) {
+            nodeWaitSlider.oninput = () => {
+                if (editorState !== st) return;
+                const activeVeh = getActiveVehicle();
+                const selIdx = getActiveSelectedIdx();
+                if (selIdx < 0) return;
+                if (st.isPreviewing) stopPreview();
+                activeVeh.nodes[selIdx].waitSec = normalizeWaitSec(nodeWaitSlider.value);
+                syncControlsUI();
+                renderEditorCanvas(null);
+            };
+        }
+
+        if (btnNodeHidden) {
+            btnNodeHidden.onclick = () => {
+                if (editorState !== st) return;
+                const activeVeh = getActiveVehicle();
+                const selIdx = getActiveSelectedIdx();
+                if (selIdx < 0) return;
+                if (st.isPreviewing) stopPreview();
+                activeVeh.nodes[selIdx].hidden = !Boolean(activeVeh.nodes[selIdx].hidden);
+                syncControlsUI();
+                renderEditorCanvas(null);
+            };
         }
 
         yawSlider.oninput = () => {
@@ -1379,9 +1814,7 @@
             activeVeh.nodes[selIdx].yaw = normalizeAngleDeg(yawSlider.value);
             yawValEl.textContent = `${activeVeh.nodes[selIdx].yaw}°`;
             renderEditorCanvas(null);
-            scheduleAutoPlayAfterSlider();
         };
-        yawSlider.onchange = () => triggerAutoPlayIfReady();
 
         scaleSlider.oninput = () => {
             if (editorState !== st) return;
@@ -1392,9 +1825,7 @@
             activeVeh.nodes[selIdx].scale = Number(clamp(scaleSlider.value, MIN_SCALE, MAX_SCALE, 1.0).toFixed(2));
             scaleValEl.textContent = `${activeVeh.nodes[selIdx].scale.toFixed(2)}x`;
             renderEditorCanvas(null);
-            scheduleAutoPlayAfterSlider();
         };
-        scaleSlider.onchange = () => triggerAutoPlayIfReady();
 
         pitchSlider.oninput = () => {
             if (editorState !== st) return;
@@ -1402,9 +1833,7 @@
             st.pitch = Math.round(clamp(pitchSlider.value, MIN_PITCH, MAX_PITCH, DEFAULT_PITCH));
             pitchValEl.textContent = `${st.pitch}°`;
             renderEditorCanvas(null);
-            scheduleAutoPlayAfterSlider();
         };
-        pitchSlider.onchange = () => triggerAutoPlayIfReady();
 
         btnFwd.onclick = () => {
             if (editorState !== st) return;
@@ -1415,7 +1844,6 @@
             activeVeh.nodes[selIdx].reverse = false;
             syncControlsUI();
             renderEditorCanvas(null);
-            triggerAutoPlayIfReady();
         };
         btnRev.onclick = () => {
             if (editorState !== st) return;
@@ -1426,25 +1854,11 @@
             activeVeh.nodes[selIdx].reverse = true;
             syncControlsUI();
             renderEditorCanvas(null);
-            triggerAutoPlayIfReady();
         };
-
-        if (btnAutoPlay) {
-            btnAutoPlay.onclick = () => {
-                if (editorState !== st) return;
-                st.autoPlay = !st.autoPlay;
-                if (!st.autoPlay) {
-                    stopPreview();
-                } else {
-                    syncControlsUI();
-                    triggerAutoPlayIfReady();
-                }
-            };
-        }
 
         btnPreview.onclick = () => {
             if (st.isPreviewing) stopPreview();
-            else startPreview(false);
+            else startPreview();
         };
         editorModalEl.querySelector('#mbBtnClose').onclick = () => closeEditorModal();
         editorModalEl.querySelector('#mbBtnUndoNode').onclick = () => {
@@ -1492,6 +1906,12 @@
         isValid: isValidMotionBox,
         clone: cloneMotionBox,
         getSummaryText,
+        isArrivalAutoPlayEnabled,
+        setArrivalAutoPlayEnabled,
+        toggleArrivalAutoPlay,
+        triggerArrivalAutoPlay,
+        closeArrivalAutoPlay,
+        resetArrivalAutoPlaySession,
         mountLightboxPlayer,
         unmountLightboxPlayer,
         openEditorModal,

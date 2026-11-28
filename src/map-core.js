@@ -1963,6 +1963,32 @@ function renderMapLayerMenuOptions() {
             });
             targetFeatureContainer.appendChild(hudBtn);
         }
+
+        // 🎞️ 8. 到點 3D 動線自動播開關（預設開啟；開啟時導航觸發具 3D 動線之黃色提醒照片自動播 1 次並返回地圖）
+        if (window.PhotoMotionBox && typeof window.PhotoMotionBox.isArrivalAutoPlayEnabled === 'function') {
+            const isAutoMotionOn = Boolean(window.PhotoMotionBox.isArrivalAutoPlayEnabled());
+            const autoMotionBtn = document.createElement('button');
+            autoMotionBtn.type = 'button';
+            autoMotionBtn.id = 'mapLayerMotionBoxAutoPlayToggleBtn';
+            autoMotionBtn.className = isAutoMotionOn
+                ? 'w-full text-left px-3 py-2 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-900 flex items-center justify-between gap-2 transition-all active:scale-[0.98]'
+                : 'w-full text-left px-3 py-2 rounded-xl bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-800 flex items-center justify-between gap-2 transition-all active:scale-[0.98]';
+            autoMotionBtn.innerHTML = `
+                <div class="flex items-center gap-2 min-w-0 flex-1">
+                    <span class="text-base flex-shrink-0">🎞️</span>
+                    <div class="min-w-0">
+                        <div class="text-xs font-black truncate ${isAutoMotionOn ? 'text-amber-800' : 'text-gray-800'}">到點 3D 動線自動播</div>
+                        <div class="text-[10px] font-bold truncate ${isAutoMotionOn ? 'text-amber-600' : 'text-gray-400'}">${isAutoMotionOn ? '已開啟 · 到點自動播 1 次後返回地圖' : '已關閉 · 到點僅維持既有警示橫幅'}</div>
+                    </div>
+                </div>
+                <span class="text-[10px] font-black px-2 py-0.5 rounded-full flex-shrink-0 ${isAutoMotionOn ? 'bg-amber-600 text-white' : 'bg-gray-200 text-gray-600'}">${isAutoMotionOn ? '開' : '關'}</span>
+            `;
+            autoMotionBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.PhotoMotionBox.toggleArrivalAutoPlay();
+            });
+            targetFeatureContainer.appendChild(autoMotionBtn);
+        }
     }
 
     // --------------------------------------------------
@@ -3022,6 +3048,9 @@ function computeNextTrackIndex(pts, prevTrackIndex, lng, lat, vehicleHeading, is
 
 // 整理並重置路線所有語音標記點（包含開關音樂與黃色提醒點），重置 played / prePlayed 狀態
 function prepareVoiceMarkerEvents(route, includeImplicitMusicTransitions = false) {
+    if (window.PhotoMotionBox && typeof window.PhotoMotionBox.resetArrivalAutoPlaySession === 'function') {
+        window.PhotoMotionBox.resetArrivalAutoPlaySession();
+    }
     const pts = route?.points || [];
     if (pts.length === 0) return [];
 
@@ -3187,6 +3216,9 @@ function evaluateVoiceMarkersWithProgress({
             } else if (ev.type === 'alert') {
                 showNavAlert('⚠️', ev.note || '注意路況', 'bg-amber-600', ev.photo || null);
                 speakText(ev.note || '注意路況');
+                if (window.PhotoMotionBox && typeof window.PhotoMotionBox.triggerArrivalAutoPlay === 'function') {
+                    window.PhotoMotionBox.triggerArrivalAutoPlay(ev);
+                }
             }
             if (onTriggerWake) autoSleepScreen();
             return;

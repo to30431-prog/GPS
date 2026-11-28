@@ -7,8 +7,23 @@
 let animFrameId = null, isPlaying = false, playProgress = 0, lastFrameTime = 0;
 let replayVoiceEvents = [];
 let replayCumMeters = [];
+let replayInactiveDayEdgeMask = null;
 const speedOptions = [1, 2, 4, 6];
 let speedMultiplier = 1;
+
+function skipReplayInactiveProgress(rawProgress, maxIdx, inactiveMask) {
+    const clamped = Math.min(Math.max(rawProgress, 0), maxIdx);
+    if (!inactiveMask || inactiveMask.length <= 1 || clamped >= maxIdx) return clamped;
+    let idx = Math.floor(clamped);
+    if (idx < maxIdx && inactiveMask[idx + 1] === 1) {
+        let nextIdx = idx + 1;
+        while (nextIdx < maxIdx && inactiveMask[nextIdx + 1] === 1) {
+            nextIdx++;
+        }
+        return nextIdx;
+    }
+    return clamped;
+}
 
 // ==========================================
 // 🎮 左側遊戲化垂直路線進度條（Route Progress HUD，預設關閉，僅一般清運遵循導航／路線重播顯示）
@@ -289,10 +304,17 @@ document.getElementById('startReplayBtn').onclick = () => {
     // 初始化累積里程與語音標記事件，重置所有 played / prePlayed 狀態
     replayCumMeters = buildCumulativeRouteMeters(route.points);
     replayVoiceEvents = prepareVoiceMarkerEvents(route, !window.isFurnitureNavOrReplayActive);
+    replayInactiveDayEdgeMask = (!window.isFurnitureNavOrReplayActive && typeof buildInactiveDayEdgeMaskForRoute === 'function')
+        ? buildInactiveDayEdgeMaskForRoute(route)
+        : null;
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
 
-    // 初始狀態（currentTrackIndex = 0）：已行駛路段為空，未行駛路段完整高亮顯示
-    updateProgressRouteLayers(route.points, 0, null, 0);
+    const replayMaxIdx = route.points.length - 1;
+    const initialReplayProgress = skipReplayInactiveProgress(0, replayMaxIdx, replayInactiveDayEdgeMask);
+    const initialReplayIdx = Math.floor(initialReplayProgress);
+
+    // 初始狀態：若起點即為今日免進支線，自動從第一個今日有效節點開始
+    updateProgressRouteLayers(route.points, initialReplayIdx, null, 0);
     if (window.isFurnitureNavOrReplayActive) {
         hideRouteProgressHud();
         if (typeof renderAllFurnitureMapElements === 'function') renderAllFurnitureMapElements();
@@ -301,12 +323,12 @@ document.getElementById('startReplayBtn').onclick = () => {
         showRouteProgressHud(route);
     }
 
-    playProgress = 0; playbackSlider.max = (route.points.length - 1) * 100; playbackSlider.value = 0;
+    playProgress = initialReplayProgress; playbackSlider.max = replayMaxIdx * 100; playbackSlider.value = Math.round(playProgress * 100);
     setCameraFollow(true);
 
-    const startPt = route.points[0];
+    const startPt = route.points[initialReplayIdx] || route.points[0];
     lastKnownLngLat = [startPt.lng, startPt.lat];
-    currentHeading = getRouteSegmentBearing(route.points, 0);
+    currentHeading = getRouteSegmentBearing(route.points, initialReplayIdx);
     vehicleVisualLngLat = [...lastKnownLngLat];
     vehicleVisualHeading = currentHeading;
     if (vehicleMarker) {
@@ -425,6 +447,16 @@ function playbackLoop(timestamp) {
     const maxIdx = route.points.length - 1;
     playProgress += deltaSec * 2.5 * speedMultiplier;
 
+    // 重播自動跳過「今日免進（非當日執行）」支線區段，直接銜接至下一個今日會走的有效節點
+    let didSkipInactiveBranch = false;
+    if (replayInactiveDayEdgeMask && playProgress < maxIdx) {
+        const skipped = skipReplayInactiveProgress(playProgress, maxIdx, replayInactiveDayEdgeMask);
+        if (skipped > playProgress) {
+            playProgress = skipped;
+            didSkipInactiveBranch = true;
+        }
+    }
+
     if (playProgress >= maxIdx) {
         playProgress = maxIdx; renderInterpolatedStep(playProgress, true);
         playbackSlider.value = Math.round(playProgress * 100);
@@ -432,7 +464,7 @@ function playbackLoop(timestamp) {
         return;
     }
 
-    renderInterpolatedStep(playProgress, false);
+    renderInterpolatedStep(playProgress, didSkipInactiveBranch);
     playbackSlider.value = Math.round(playProgress * 100);
     animFrameId = requestAnimationFrame(playbackLoop);
 }
@@ -447,7 +479,7 @@ function startSmoothPlayback() {
     window.isReplaying = true;
     const route = getActivePlaybackOrFollowRoute();
     if (route && playProgress >= route.points.length - 1) {
-        playProgress = 0;
+        playProgress = skipReplayInactiveProgress(0, route.points.length - 1, replayInactiveDayEdgeMask);
         replayVoiceEvents.forEach(ev => {
             ev.played = false;
             ev.prePlayed = false;
@@ -457,7 +489,7 @@ function startSmoothPlayback() {
             }
         });
         if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
-        if (!window.isFurnitureNavOrReplayActive) updateRouteProgressHud(0, route.points.length);
+        if (!window.isFurnitureNavOrReplayActive) updateRouteProgressHud(playProgress, route.points.length);
     }
     isPlaying = true; lastFrameTime = 0;
     if (typeof window.setMyVehicleMovingState === 'function') window.setMyVehicleMovingState(true);
@@ -479,7 +511,13 @@ playPauseBtn.onclick = () => isPlaying ? stopSmoothPlayback() : startSmoothPlayb
 playbackSlider.oninput = (e) => {
     isReplaying = true;
     window.isReplaying = true;
-    playProgress = parseInt(e.target.value, 10) / 100;
+    const route = getActivePlaybackOrFollowRoute();
+    const rawScrub = parseInt(e.target.value, 10) / 100;
+    const maxScrubIdx = (route && Array.isArray(route.points) && route.points.length > 0) ? (route.points.length - 1) : rawScrub;
+    playProgress = skipReplayInactiveProgress(rawScrub, maxScrubIdx, replayInactiveDayEdgeMask);
+    if (playProgress !== rawScrub) {
+        playbackSlider.value = Math.round(playProgress * 100);
+    }
     const scrubTrackIdx = Math.floor(playProgress);
     const curCumM = replayCumMeters[scrubTrackIdx] || 0;
     const confirmDist = Number(systemNavConfig.confirmDistMeters) || DEFAULT_SYSTEM_CONFIG.confirmDistMeters;

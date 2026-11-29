@@ -2100,7 +2100,16 @@ document.getElementById('startFollowBtn').onclick = async () => {
                 window.ApproachNav.stop(false);
                 justTransitionedFromApproach = true;
             } else {
-                if (isGeneralFollowNav) updateFollowVehicleAndCamera(lastKnownLngLat, heading, false);
+                const approachSnap = window.ApproachNav?.getSnappedPosition?.();
+                const approachDisplayLngLat = approachSnap ? [approachSnap.lng, approachSnap.lat] : lastKnownLngLat;
+                const approachDisplayHeading = (approachSnap && typeof approachSnap.bearing === 'number' && !filtered.isStationary)
+                    ? approachSnap.bearing
+                    : heading;
+                if (approachSnap) {
+                    lastKnownLngLat = approachDisplayLngLat;
+                    currentHeading = approachDisplayHeading;
+                }
+                if (isGeneralFollowNav) updateFollowVehicleAndCamera(approachDisplayLngLat, approachDisplayHeading, false);
                 return;
             }
         }

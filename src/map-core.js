@@ -738,7 +738,7 @@ function ensureCustomRouteSourcesAndLayers() {
                 paint: {
                     'line-color': '#ffffff',
                     'line-width': 8,
-                    'line-opacity': 0.18,
+                    'line-opacity': 0.38,
                     'line-blur': 0.5
                 }
             });
@@ -752,7 +752,7 @@ function ensureCustomRouteSourcesAndLayers() {
                 paint: {
                     'line-color': '#94a3b8',
                     'line-width': 5.5,
-                    'line-opacity': 0.22
+                    'line-opacity': 0.58
                 }
             });
         }

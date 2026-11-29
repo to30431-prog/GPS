@@ -31,6 +31,8 @@
     };
 
     const VALHALLA_API_URL = 'https://valhalla1.openstreetmap.de/route';
+    const APPROACH_TRAVELED_SOURCE_ID = 'approach-nav-traveled-source';
+    const APPROACH_TRAVELED_LINE_LAYER_ID = 'approach-nav-traveled-line';
     const APPROACH_SOURCE_ID = 'approach-nav-route-source';
     const APPROACH_CASING_LAYER_ID = 'approach-nav-route-casing';
     const APPROACH_LINE_LAYER_ID = 'approach-nav-route-line';
@@ -68,6 +70,8 @@
     let approachPolylineCoords = [];
     let approachSteps = [];
     let currentStepIndex = 0;
+    let approachTraveledSegIdx = 0;
+    let approachSnappedState = null;
     let hasSpokenNearStart80m = false;
     let lastFallbackSpokenTime = 0;
     let promptRefreshTimer = null;
@@ -85,6 +89,7 @@
     let freeNavDestMarker = null;
 
     let cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
+    let cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
 
     // DOM 元素參考（建立／綁定一次後永久複用，杜絕重繪吃點擊）
     let statusPillContainerEl = null;
@@ -279,6 +284,65 @@
         return minM;
     }
 
+    function projectPointOntoApproachPolyline(lng, lat, coords, anchorSegIdx = 0) {
+        if (!Array.isArray(coords) || coords.length < 2) return null;
+        const maxSeg = coords.length - 2;
+        const cosLat = Math.cos((lat * Math.PI) / 180);
+        const mPerDegLat = 111320;
+        const mPerDegLng = 111320 * cosLat;
+
+        const evalRange = (startIdx, endIdx) => {
+            let best = null;
+            for (let i = startIdx; i <= endIdx; i++) {
+                const a = coords[i];
+                const b = coords[i + 1];
+                const ax = (a[0] - lng) * mPerDegLng;
+                const ay = (a[1] - lat) * mPerDegLat;
+                const bx = (b[0] - lng) * mPerDegLng;
+                const by = (b[1] - lat) * mPerDegLat;
+                const dx = bx - ax;
+                const dy = by - ay;
+                const lenSq = dx * dx + dy * dy;
+                const t = lenSq > 1e-6 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / lenSq)) : 0;
+                const distMeters = Math.hypot(ax + dx * t, ay + dy * t);
+                if (!best || distMeters < best.distMeters) {
+                    const projLng = a[0] + (b[0] - a[0]) * t;
+                    const projLat = a[1] + (b[1] - a[1]) * t;
+                    const bearing = (typeof getBearing === 'function')
+                        ? getBearing(a[0], a[1], b[0], b[1])
+                        : lastVehicleHeading;
+                    best = { segIdx: i, t, projLng, projLat, distMeters, bearing };
+                }
+            }
+            return best;
+        };
+
+        const safeAnchor = Math.min(Math.max(0, anchorSegIdx || 0), maxSeg);
+        const winStart = Math.max(0, safeAnchor - 3);
+        const winEnd = Math.min(maxSeg, safeAnchor + 35);
+        let best = evalRange(winStart, winEnd);
+        if (!best || best.distMeters > 45) {
+            const globalBest = evalRange(0, maxSeg);
+            if (globalBest && (!best || globalBest.distMeters + 5 < best.distMeters)) {
+                best = globalBest;
+            }
+        }
+        if (!best) return null;
+
+        let totalM = 0;
+        let traveledM = 0;
+        for (let i = 0; i <= maxSeg; i++) {
+            const segM = calcDistMeters(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+            if (i < best.segIdx) traveledM += segM;
+            else if (i === best.segIdx) traveledM += segM * best.t;
+            totalM += segM;
+        }
+        best.traveledM = traveledM;
+        best.remainingM = Math.max(0, totalM - traveledM);
+        best.progressRatio = totalM > 1 ? Math.min(1, Math.max(0, traveledM / totalM)) : 0;
+        return best;
+    }
+
     function formatDistanceText(meters) {
         const m = Math.max(0, Math.round(Number(meters) || 0));
         if (m >= 1000) {
@@ -365,6 +429,26 @@
         if (typeof map === 'undefined' || !map) return;
         try {
             if (!map.getStyle()) return;
+            // 1. 已行駛路段（灰色底線，置於剩餘亮青色路線下方，絕不被未走過亮線覆蓋）
+            if (!map.getSource(APPROACH_TRAVELED_SOURCE_ID)) {
+                map.addSource(APPROACH_TRAVELED_SOURCE_ID, {
+                    type: 'geojson',
+                    data: cachedApproachTraveledGeoJSON
+                });
+            }
+            if (!map.getLayer(APPROACH_TRAVELED_LINE_LAYER_ID)) {
+                map.addLayer({
+                    id: APPROACH_TRAVELED_LINE_LAYER_ID,
+                    type: 'line',
+                    source: APPROACH_TRAVELED_SOURCE_ID,
+                    layout: { 'line-join': 'round', 'line-cap': 'round' },
+                    paint: {
+                        'line-color': '#94a3b8',
+                        'line-width': 6,
+                        'line-opacity': 0.68
+                    }
+                });
+            }
             if (!map.getSource(APPROACH_SOURCE_ID)) {
                 map.addSource(APPROACH_SOURCE_ID, {
                     type: 'geojson',
@@ -400,7 +484,31 @@
         } catch (e) {}
     }
 
-    function setApproachMapLine(coords, isFallback = false) {
+    function setApproachTraveledMapLine(traveledCoords) {
+        if (Array.isArray(traveledCoords) && traveledCoords.length >= 2) {
+            cachedApproachTraveledGeoJSON = {
+                type: 'FeatureCollection',
+                features: [{
+                    type: 'Feature',
+                    properties: {},
+                    geometry: { type: 'LineString', coordinates: traveledCoords }
+                }]
+            };
+        } else {
+            cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
+        }
+        ensureApproachMapLayers();
+        try {
+            map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
+        } catch (e) {}
+    }
+
+    function setApproachMapLine(coords, isFallback = false, keepTraveled = false) {
+        if (!keepTraveled) {
+            approachTraveledSegIdx = 0;
+            approachSnappedState = null;
+            cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
+        }
         if (Array.isArray(coords) && coords.length >= 2) {
             cachedApproachGeoJSON = {
                 type: 'FeatureCollection',
@@ -415,6 +523,9 @@
         }
         ensureApproachMapLayers();
         try {
+            if (!keepTraveled) {
+                map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
+            }
             map.getSource(APPROACH_SOURCE_ID)?.setData(cachedApproachGeoJSON);
             if (map.getLayer(APPROACH_LINE_LAYER_ID)) {
                 map.setPaintProperty(APPROACH_LINE_LAYER_ID, 'line-color', isFallback ? '#38bdf8' : '#06b6d4');
@@ -424,10 +535,14 @@
     }
 
     function clearApproachMapLine() {
+        approachTraveledSegIdx = 0;
+        approachSnappedState = null;
         cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
+        cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
         try {
-            if (typeof map !== 'undefined' && map && map.getSource(APPROACH_SOURCE_ID)) {
-                map.getSource(APPROACH_SOURCE_ID).setData(cachedApproachGeoJSON);
+            if (typeof map !== 'undefined' && map) {
+                map.getSource(APPROACH_SOURCE_ID)?.setData(cachedApproachGeoJSON);
+                map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
             }
         } catch (e) {}
     }
@@ -463,10 +578,11 @@
     function attachStyleDataListener() {
         if (typeof map === 'undefined' || !map) return;
         map.on('styledata', () => {
-            if ((isApproachActive || freeNavPreviewRoute) && cachedApproachGeoJSON.features.length > 0) {
+            if ((isApproachActive || freeNavPreviewRoute) && (cachedApproachGeoJSON.features.length > 0 || cachedApproachTraveledGeoJSON.features.length > 0)) {
                 setTimeout(() => {
                     ensureApproachMapLayers();
                     try {
+                        map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
                         map.getSource(APPROACH_SOURCE_ID)?.setData(cachedApproachGeoJSON);
                     } catch (e) {}
                 }, 120);
@@ -680,15 +796,15 @@
         if (!drivingHudCardEl) {
             const hud = document.createElement('div');
             hud.id = 'navDrivingHudCard';
-            hud.className = 'hidden fixed bottom-5 left-3.5 z-[61] rounded-2xl px-3.5 py-2.5 pointer-events-none select-none min-w-[136px]';
-            // 高對比深色底與明確 inline 色彩，防止被任何地圖或既有樣式覆蓋導致字色過淡
+            hud.className = 'hidden fixed bottom-5 left-3.5 z-[61] rounded-3xl px-4 py-3 pointer-events-none select-none min-w-[168px]';
+            // 高對比深色底與明確 inline 色彩，放大車速與抵達時間字級以利車架遠距辨識
             hud.style.cssText = 'background: rgba(15, 23, 42, 0.95) !important; border: 2px solid rgba(148, 163, 184, 0.85) !important; color: #ffffff !important; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.48) !important; backdrop-filter: blur(8px);';
             hud.innerHTML = `
-                <div class="flex items-baseline gap-1.5 leading-tight">
-                    <span id="navDrivingHudSpeed" class="text-2xl font-black font-mono tracking-tight" style="color: #ffffff !important; text-shadow: 0 1px 3px rgba(0,0,0,0.7);">0</span>
-                    <span class="text-xs font-black" style="color: #38bdf8 !important;">km/h</span>
+                <div class="flex items-baseline gap-1.5 leading-none">
+                    <span id="navDrivingHudSpeed" class="text-[40px] sm:text-[46px] font-black font-mono tracking-tight leading-none" style="color: #ffffff !important; text-shadow: 0 2px 4px rgba(0,0,0,0.75);">0</span>
+                    <span class="text-[16px] sm:text-[18px] font-black" style="color: #38bdf8 !important;">km/h</span>
                 </div>
-                <div id="navDrivingHudEta" class="text-xs font-black font-mono mt-1 whitespace-nowrap" style="color: #4ade80 !important; text-shadow: 0 1px 2px rgba(0,0,0,0.6);">--:-- 抵達</div>
+                <div id="navDrivingHudEta" class="text-[18px] sm:text-[20px] font-black font-mono mt-1.5 whitespace-nowrap" style="color: #4ade80 !important; text-shadow: 0 1px 3px rgba(0,0,0,0.65);">--:-- 抵達</div>
             `;
             document.body.appendChild(hud);
             drivingHudCardEl = hud;
@@ -806,26 +922,26 @@
 
         const card = document.createElement('div');
         card.id = 'approachTurnCard';
-        // 加大上方內距（pt-3.5）與行高，避免轉向／距離大字貼齊頂邊
-        card.className = 'hidden fixed top-[4.8rem] left-1/2 -translate-x-1/2 z-[58] w-[calc(100vw-116px)] max-w-[360px] bg-slate-900/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border-2 border-cyan-400 px-3.5 pt-3.5 pb-2.5 pointer-events-auto select-none';
+        // 放大上方轉向／距離／路名／起點距離資訊卡片字級與寬度，讓車架視距下清晰好讀且不裁切
+        card.className = 'hidden fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[115] w-[95vw] max-w-[520px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl border-2 border-cyan-400 px-4 pt-3.5 pb-3 pointer-events-auto select-none';
         card.innerHTML = `
-            <div class="flex items-center gap-3">
-                <div id="approachTurnIconBox" class="w-12 h-12 rounded-xl bg-cyan-500/20 border border-cyan-400/60 flex items-center justify-center flex-shrink-0 text-cyan-300">
-                    <i id="approachTurnIcon" class="fa-solid fa-arrow-up text-2xl"></i>
+            <div class="flex items-center gap-3.5">
+                <div id="approachTurnIconBox" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/20 border-2 border-cyan-400/70 flex items-center justify-center flex-shrink-0 text-cyan-300">
+                    <i id="approachTurnIcon" class="fa-solid fa-arrow-up text-[34px] sm:text-[40px]"></i>
                 </div>
                 <div class="flex-1 min-w-0">
-                    <div class="flex items-baseline gap-1.5 leading-snug">
-                        <span id="approachTurnDist" class="text-xl font-black text-cyan-300 tracking-tight leading-snug whitespace-nowrap">-- 公尺</span>
-                        <span id="approachTurnAction" class="text-sm font-black text-white leading-snug truncate">規劃中...</span>
+                    <div class="flex items-baseline gap-2 flex-wrap leading-tight">
+                        <span id="approachTurnDist" class="text-[28px] sm:text-[32px] font-black text-cyan-300 tracking-tight leading-none whitespace-nowrap">-- 公尺</span>
+                        <span id="approachTurnAction" class="text-[24px] sm:text-[28px] font-black text-white leading-snug whitespace-normal break-words">規劃中...</span>
                     </div>
-                    <div id="approachTurnRoad" class="text-xs font-bold text-slate-200 truncate mt-0.5">正在計算導航路線</div>
-                    <div class="flex items-center gap-1.5 mt-1 flex-wrap">
-                        <span id="approachStartRem" class="text-[10px] font-extrabold text-slate-300 whitespace-nowrap">距目標 -- 公尺</span>
-                        <span id="approachModeBadge" class="hidden text-[9px] font-black bg-amber-500/25 text-amber-300 border border-amber-400/50 px-1.5 py-0.2 rounded-full whitespace-nowrap">直線方位</span>
+                    <div id="approachTurnRoad" class="text-[17px] sm:text-[19px] font-extrabold text-slate-100 leading-snug whitespace-normal break-words mt-1">正在計算導航路線</div>
+                    <div class="flex items-center gap-2 mt-1.5 flex-wrap">
+                        <span id="approachStartRem" class="text-[15px] sm:text-[17px] font-black text-amber-300 whitespace-nowrap">距目標 -- 公尺</span>
+                        <span id="approachModeBadge" class="hidden text-[11px] font-black bg-amber-500/25 text-amber-300 border border-amber-400/50 px-2 py-0.5 rounded-full whitespace-nowrap">直線方位</span>
                     </div>
                 </div>
-                <button id="approachCancelBtn" type="button" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 flex items-center justify-center flex-shrink-0 active:scale-90" title="結束導航">
-                    <i class="fa-solid fa-xmark text-sm"></i>
+                <button id="approachCancelBtn" type="button" class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-slate-200 flex items-center justify-center flex-shrink-0 active:scale-90" title="結束導航">
+                    <i class="fa-solid fa-xmark text-base"></i>
                 </button>
             </div>
             <!-- 第二層繞路修正出路：僅在重算後仍 > 1.8 倍時顯示「疑似繞遠路」＋ 一鍵「改用 Google 導航」 -->
@@ -870,7 +986,7 @@
     function updateTurnCardUI({ iconClass, distText, actionText, roadText, startRemM, isFallback }) {
         ensureTurnCardDOM();
         if (!turnCardEl) return;
-        if (turnIconEl && iconClass) turnIconEl.className = `${iconClass} text-2xl`;
+        if (turnIconEl && iconClass) turnIconEl.className = `${iconClass} text-[34px] sm:text-[40px]`;
         if (turnDistEl && distText !== undefined) turnDistEl.textContent = distText;
         if (turnActionEl && actionText !== undefined) turnActionEl.textContent = actionText;
         if (turnRoadEl && roadText !== undefined) {
@@ -1512,6 +1628,40 @@
         }
     }
 
+    function updateApproachSnappedProgressAndLine(curLng, curLat) {
+        if (!Array.isArray(approachPolylineCoords) || approachPolylineCoords.length < 2) {
+            approachSnappedState = null;
+            return null;
+        }
+        const proj = projectPointOntoApproachPolyline(curLng, curLat, approachPolylineCoords, approachTraveledSegIdx);
+        if (!proj || proj.distMeters > 45) {
+            approachSnappedState = null;
+            return null;
+        }
+        if (proj.segIdx >= approachTraveledSegIdx) {
+            approachTraveledSegIdx = proj.segIdx;
+        }
+        const snapPt = [proj.projLng, proj.projLat];
+        approachSnappedState = {
+            lng: proj.projLng,
+            lat: proj.projLat,
+            bearing: proj.bearing,
+            segIdx: proj.segIdx,
+            t: proj.t,
+            distMeters: proj.distMeters,
+            traveledM: proj.traveledM,
+            remainingM: proj.remainingM,
+            progressRatio: proj.progressRatio
+        };
+
+        const traveledCoords = approachPolylineCoords.slice(0, proj.segIdx + 1);
+        traveledCoords.push(snapPt);
+        const remainingCoords = [snapPt, ...approachPolylineCoords.slice(proj.segIdx + 1)];
+        setApproachTraveledMapLine(traveledCoords);
+        setApproachMapLine(remainingCoords, false, true);
+        return approachSnappedState;
+    }
+
     function evaluateActiveGuidance(curLng, curLat, isInitialAfterFetch = false) {
         const dest = activeDestLngLat || targetStartLngLat;
         if (!isApproachActive || !dest) return;
@@ -1523,12 +1673,18 @@
             return;
         }
 
+        // 即時計算投影吸附點並切分「已行駛灰色段」與「未行駛亮青色段」
+        const snapped = updateApproachSnappedProgressAndLine(curLng, curLat);
+        const evalLng = snapped ? snapped.lng : curLng;
+        const evalLat = snapped ? snapped.lat : curLat;
+        const effectiveRemM = (snapped && isFinite(snapped.remainingM)) ? snapped.remainingM : distToDestM;
+
         // 單向推進 currentStepIndex（絕不往回跳針）
         while (currentStepIndex < approachSteps.length - 1) {
             const curStep = approachSteps[currentStepIndex];
             const nextStep = approachSteps[currentStepIndex + 1];
             const dToCurManeuver = calcDistMeters(
-                curLng, curLat,
+                evalLng, evalLat,
                 curStep.maneuverLocation[0], curStep.maneuverLocation[1]
             );
 
@@ -1538,10 +1694,10 @@
             }
 
             if (nextStep.stepCoords.length >= 2) {
-                const dToNextSeg = calcPointToPolylineDistM(curLng, curLat, nextStep.stepCoords);
+                const dToNextSeg = calcPointToPolylineDistM(evalLng, evalLat, nextStep.stepCoords);
                 const prevSegCoords = approachSteps[Math.max(0, currentStepIndex - 1)]?.stepCoords || [];
                 const dToPrevSeg = prevSegCoords.length >= 2
-                    ? calcPointToPolylineDistM(curLng, curLat, prevSegCoords)
+                    ? calcPointToPolylineDistM(evalLng, evalLat, prevSegCoords)
                     : Infinity;
                 if (dToNextSeg <= 18 && dToNextSeg + 8 < dToPrevSeg && dToCurManeuver <= 45) {
                     currentStepIndex++;
@@ -1555,7 +1711,7 @@
         if (!step) return;
 
         const distToManeuverM = calcDistMeters(
-            curLng, curLat,
+            evalLng, evalLat,
             step.maneuverLocation[0], step.maneuverLocation[1]
         );
         const fallbackLabel = (activeNavMode === 'free') ? '目的地' : (activeTargetRoute?.name || '路線起點');
@@ -1593,10 +1749,10 @@
             distText: formatDistanceText(distToManeuverM),
             actionText: displayActionText,
             roadText: displayRoadSubText,
-            startRemM: distToDestM,
+            startRemM: effectiveRemM,
             isFallback: false
         });
-        const remSec = computeRemainingDurationSec(curLng, curLat, distToDestM);
+        const remSec = computeRemainingDurationSec(evalLng, evalLat, effectiveRemM);
         updateDrivingHudUI(latestRawSpeedMps, remSec);
 
         if (activeNavMode === 'approach' && hasSpokenNearStart80m) return;
@@ -2220,6 +2376,11 @@
                 stopFreeNavigationCompletely();
             }
             exitApproachToWaitingOrFollow(Boolean(isManualExit));
+        },
+
+        getSnappedPosition() {
+            if (!isApproachActive || isApproachFallbackMode || !approachSnappedState) return null;
+            return { ...approachSnappedState };
         },
 
         requestDualEngineRoute,

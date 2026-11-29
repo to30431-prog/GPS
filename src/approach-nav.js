@@ -601,6 +601,9 @@
                             17, 1.0,
                             19, 1.15
                         ],
+                        'icon-rotate': ['coalesce', ['get', 'bearing'], 0],
+                        'icon-rotation-alignment': 'map',
+                        'icon-pitch-alignment': 'map',
                         'icon-allow-overlap': true,
                         'icon-ignore-placement': true
                     },
@@ -723,7 +726,8 @@
                         type: 'Feature',
                         geometry: { type: 'Point', coordinates: apexCoord },
                         properties: {
-                            iconId: activeAheadUTurn.dir === 'uturn-right' ? 'route-uturn-badge-right' : 'route-uturn-badge-left'
+                            iconId: activeAheadUTurn.dir === 'uturn-right' ? 'route-uturn-badge-right' : 'route-uturn-badge-left',
+                            bearing: activeAheadUTurn.inBearing || 0
                         }
                     }]
                 };
@@ -1215,8 +1219,29 @@
         const cleanIconClass = typeof iconClass === 'string' ? iconClass.trim() : '';
         if (iconBoxEl) {
             iconBoxEl.classList.toggle('hidden', !cleanIconClass);
-        }
-        if (turnIconEl && cleanIconClass) {
+            const isUTurnIcon = cleanIconClass.includes('fa-rotate-left') || cleanIconClass.includes('fa-rotate-right');
+            const existingSvg = iconBoxEl.querySelector('#approachTurnUTurnSvg');
+            if (isUTurnIcon) {
+                const isRightUTurn = cleanIconClass.includes('fa-rotate-right');
+                if (turnIconEl) turnIconEl.classList.add('hidden');
+                if (existingSvg) {
+                    existingSvg.style.transform = isRightUTurn ? 'scaleX(-1)' : '';
+                    existingSvg.classList.remove('hidden');
+                } else {
+                    const svgWrap = document.createElement('div');
+                    svgWrap.innerHTML = `<svg id="approachTurnUTurnSvg" viewBox="0 0 48 48" class="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-md" style="${isRightUTurn ? 'transform: scaleX(-1);' : ''}" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M33 38V19C33 12.9249 28.0751 8 22 8C15.9249 8 11 12.9249 11 19V30" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M11 39L3.5 27.5H18.5L11 39Z" fill="#ffffff"/>
+                    </svg>`;
+                    if (svgWrap.firstElementChild) iconBoxEl.appendChild(svgWrap.firstElementChild);
+                }
+            } else {
+                if (existingSvg) existingSvg.classList.add('hidden');
+                if (turnIconEl && cleanIconClass) {
+                    turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
+                }
+            }
+        } else if (turnIconEl && cleanIconClass) {
             turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
         }
         if (turnDistEl && distText !== undefined) turnDistEl.textContent = distText;

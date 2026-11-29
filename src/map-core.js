@@ -1016,6 +1016,9 @@ function ensureCustomRouteSourcesAndLayers() {
                         17, 1.0,
                         19, 1.15
                     ],
+                    'icon-rotate': ['coalesce', ['get', 'bearing'], 0],
+                    'icon-rotation-alignment': 'map',
+                    'icon-pitch-alignment': 'map',
                     'icon-allow-overlap': true,
                     'icon-ignore-placement': true
                 },
@@ -3050,16 +3053,27 @@ function detectRouteUTurns(pts, cumMeters = null, inactiveEdgeMask = null) {
                 }
             }
 
-            // 判斷左迴轉／右迴轉方向（接近 180° 時檢查頂點前一步轉向，台灣右駕預設左迴轉）
-            let uturnDir = bestAngleDiff > 0 ? 'uturn-right' : 'uturn-left';
-            if (bestAbsAngle >= 176) {
-                const prevIdx = Math.max(0, bestApexIdx - 1);
-                const nextIdx = Math.min(n - 1, bestApexIdx + 1);
-                const localIn = getBearing(pts[prevIdx].lng, pts[prevIdx].lat, pts[bestApexIdx].lng, pts[bestApexIdx].lat);
-                const localOut = getBearing(pts[bestApexIdx].lng, pts[bestApexIdx].lat, pts[nextIdx].lng, pts[nextIdx].lat);
-                const localDiff = getAngleDiff(localIn, localOut);
-                uturnDir = (localDiff > 5 && localDiff < 175) ? 'uturn-right' : 'uturn-left';
-            }
+            // 判斷實際左／右迴轉方向（依台灣靠右行駛習慣）：
+            // 以進入方向 (bestInBearing) 之「右側法向量」計算回程節點相對來程的側向偏移（公尺）：
+            // - 僅在回程節點明確偏向來程右側 > 3.0m（真實順時針右迴轉圓環／右側掉頭彎）時顯示右迴轉；
+            // - 其餘（回程位於左側，或窄巷原路折返重疊）一律採台灣標準靠右行駛「向上後左彎折返 (uturn-left)」
+            const apexPt = pts[bestApexIdx];
+            const outPt = pts[bestOutIdx];
+            const midOutIdx = Math.min(n - 1, Math.max(bestApexIdx + 1, Math.floor((bestApexIdx + bestOutIdx) / 2)));
+            const midOutPt = pts[midOutIdx] || outPt;
+            const inRadFinal = (bestInBearing * Math.PI) / 180;
+            const rightEast = Math.cos(inRadFinal);
+            const rightNorth = -Math.sin(inRadFinal);
+            const apexCosLat = Math.max(0.2, Math.cos((apexPt.lat * Math.PI) / 180));
+            const calcLateralRightM = (targetPt) => {
+                const dN = (targetPt.lat - apexPt.lat) * 111320;
+                const dE = (targetPt.lng - apexPt.lng) * 111320 * apexCosLat;
+                return dE * rightEast + dN * rightNorth;
+            };
+            const outLatRightM = calcLateralRightM(outPt);
+            const midLatRightM = calcLateralRightM(midOutPt);
+            const effectiveLateralRightM = (Math.abs(midLatRightM) > Math.abs(outLatRightM)) ? midLatRightM : outLatRightM;
+            const uturnDir = (effectiveLateralRightM > 3.0) ? 'uturn-right' : 'uturn-left';
 
             const apexDistM = cum[bestApexIdx] || 0;
             lastUTurnDistM = apexDistM;
@@ -3464,7 +3478,8 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
                 type: 'Feature',
                 geometry: { type: 'Point', coordinates: badgeCoord },
                 properties: {
-                    iconId: activeAheadUTurn.dir === 'uturn-right' ? 'route-uturn-badge-right' : 'route-uturn-badge-left'
+                    iconId: activeAheadUTurn.dir === 'uturn-right' ? 'route-uturn-badge-right' : 'route-uturn-badge-left',
+                    bearing: activeAheadUTurn.inBearing || 0
                 }
             }]
         };

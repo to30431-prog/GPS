@@ -146,6 +146,8 @@ let cachedFutureSilentRouteGeoJSON = { type: 'FeatureCollection', features: [] }
 let cachedFutureMusicRouteGeoJSON = { type: 'FeatureCollection', features: [] };
 let cachedSilentRouteGeoJSON = { type: 'FeatureCollection', features: [] };
 let cachedMusicRouteGeoJSON = { type: 'FeatureCollection', features: [] };
+let cachedRibbonArrowsGeoJSON = { type: 'FeatureCollection', features: [] };
+let cachedUTurnBadgeGeoJSON = { type: 'FeatureCollection', features: [] };
 let cachedInactiveDayBranchGeoJSON = { type: 'FeatureCollection', features: [] };
 let cachedCalloutLinesGeoJSON = { type: 'FeatureCollection', features: [] };
 let cachedBrushStrokesGeoJSON = { type: 'FeatureCollection', features: [] };
@@ -725,7 +727,17 @@ function ensureCustomRouteSourcesAndLayers() {
             });
         }
 
-        // 1. 已行駛路段（半透明淺灰色 + 柔和外框）
+        // 🛣️ 道路帶雙層寬度規格（無底圖新路保底填滿規則：不依賴外部道路圖資幾何，統一以路線節點骨架套用縮放連動之車道填滿寬度與圓角平滑）
+        const ROAD_RIBBON_BG_CASING_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 7, 15, 10.5, 17, 16, 18.5, 22, 20, 28];
+        const ROAD_RIBBON_BG_FILL_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 4.5, 15, 7, 17, 11.5, 18.5, 16, 20, 21];
+        const ROAD_RIBBON_FUTURE_SILENT_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 4.2, 15, 6.8, 17, 10.5, 18.5, 14.5, 20, 18.5];
+        const ROAD_RIBBON_FUTURE_MUSIC_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 4.8, 15, 7.5, 17, 11.5, 18.5, 16, 20, 20.5];
+        const ROAD_RIBBON_SILENT_CASING_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 8.5, 15, 12.5, 17, 19.5, 18.5, 26.5, 20, 34];
+        const ROAD_RIBBON_SILENT_FILL_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 5.2, 15, 8.2, 17, 13.5, 18.5, 19, 20, 25];
+        const ROAD_RIBBON_MUSIC_CASING_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 9, 15, 13.5, 17, 21, 18.5, 28.5, 20, 36];
+        const ROAD_RIBBON_MUSIC_FILL_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 5.8, 15, 9, 17, 15, 18.5, 21, 20, 27];
+
+        // 1. 已行駛路段（走過路線變灰：半透明灰藍底帶 + 深灰柔和外框，維持與填滿帶一致的平順寬度比例）
         if (!map.getSource('bg-route')) {
             map.addSource('bg-route', { type: 'geojson', data: cachedBgRouteGeoJSON || emptyGeoJSON() });
         }
@@ -736,10 +748,9 @@ function ensureCustomRouteSourcesAndLayers() {
                 source: 'bg-route',
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
-                    'line-color': '#ffffff',
-                    'line-width': 8,
-                    'line-opacity': 0.38,
-                    'line-blur': 0.5
+                    'line-color': '#475569',
+                    'line-width': ROAD_RIBBON_BG_CASING_WIDTH,
+                    'line-opacity': 0.36
                 }
             });
         }
@@ -751,13 +762,13 @@ function ensureCustomRouteSourcesAndLayers() {
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
                     'line-color': '#94a3b8',
-                    'line-width': 5.5,
-                    'line-opacity': 0.58
+                    'line-width': ROAD_RIBBON_BG_FILL_WIDTH,
+                    'line-opacity': 0.60
                 }
             });
         }
 
-        // 1.5 遠期尚未行駛路段（僅於遵循導航／路線重播複習使用，繪製於已走過路段之上、眼前當前區段之下，低透明度淡化不干擾當前岔路口判斷）
+        // 1.5 遠期尚未行駛路段（超過前方點亮距離或迴轉折返點後之未點亮底色，低透明度淡化不干擾當前路口與折返判斷）
         if (!map.getSource('route-future-silent')) {
             map.addSource('route-future-silent', { type: 'geojson', data: cachedFutureSilentRouteGeoJSON || emptyGeoJSON() });
         }
@@ -769,8 +780,7 @@ function ensureCustomRouteSourcesAndLayers() {
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
                     'line-color': '#3b82f6',
-                    'line-width': 4.5,
-                    'line-dasharray': [2, 2],
+                    'line-width': ROAD_RIBBON_FUTURE_SILENT_WIDTH,
                     'line-opacity': 0.28
                 }
             });
@@ -786,13 +796,13 @@ function ensureCustomRouteSourcesAndLayers() {
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
                     'line-color': '#16a34a',
-                    'line-width': 5,
+                    'line-width': ROAD_RIBBON_FUTURE_MUSIC_WIDTH,
                     'line-opacity': 0.28
                 }
             });
         }
 
-        // 2. 音樂關閉路段（藍色虛線 + 俐落外框邊線 line-casing，永遠位於最上層）
+        // 2. 音樂關閉路段（雙層整條路填滿道路帶：深藍高對比外框 + 飽滿亮藍主色帶，圓角平順）
         if (!map.getSource('route-Silent')) {
             map.addSource('route-Silent', { type: 'geojson', data: cachedSilentRouteGeoJSON || emptyGeoJSON() });
         }
@@ -803,10 +813,9 @@ function ensureCustomRouteSourcesAndLayers() {
                 source: 'route-Silent',
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
-                    'line-color': '#ffffff',
-                    'line-width': 9,
-                    'line-opacity': 0.85,
-                    'line-blur': 0.5
+                    'line-color': '#1e3a8a',
+                    'line-width': ROAD_RIBBON_SILENT_CASING_WIDTH,
+                    'line-opacity': 0.94
                 }
             });
         }
@@ -818,14 +827,13 @@ function ensureCustomRouteSourcesAndLayers() {
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
                     'line-color': '#3b82f6',
-                    'line-width': 6,
-                    'line-dasharray': [2, 2],
+                    'line-width': ROAD_RIBBON_SILENT_FILL_WIDTH,
                     'line-opacity': 1.0
                 }
             });
         }
 
-        // 3. 音樂開啟清運路段（綠色實線 + 俐落外框邊線 line-casing，永遠位於最上層）
+        // 3. 音樂開啟清運路段（雙層整條路填滿道路帶：深翠綠高對比外框 + 飽滿鮮綠主色帶，圓角平順）
         if (!map.getSource('route-music')) {
             map.addSource('route-music', { type: 'geojson', data: cachedMusicRouteGeoJSON || emptyGeoJSON() });
         }
@@ -836,10 +844,9 @@ function ensureCustomRouteSourcesAndLayers() {
                 source: 'route-music',
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
-                    'line-color': '#ffffff',
-                    'line-width': 10.5,
-                    'line-opacity': 0.9,
-                    'line-blur': 0.5
+                    'line-color': '#14532d',
+                    'line-width': ROAD_RIBBON_MUSIC_CASING_WIDTH,
+                    'line-opacity': 0.94
                 }
             });
         }
@@ -850,9 +857,170 @@ function ensureCustomRouteSourcesAndLayers() {
                 source: 'route-music',
                 layout: { 'line-join': 'round', 'line-cap': 'round' },
                 paint: {
-                    'line-color': '#16a34a',
-                    'line-width': 7,
+                    'line-color': '#22c55e',
+                    'line-width': ROAD_RIBBON_MUSIC_FILL_WIDTH,
                     'line-opacity': 1.0
+                }
+            });
+        }
+
+        // 3.2 ➡️ 亮色填滿道路帶內之順向白色流動小箭頭（>>>，僅繪製於前方點亮區段，於迴轉頂點前自然停住）
+        if (!map.hasImage('route-ribbon-chevron-icon')) {
+            const cSize = 36;
+            const cCanvas = document.createElement('canvas');
+            cCanvas.width = cSize;
+            cCanvas.height = cSize;
+            const cCtx = cCanvas.getContext('2d');
+            if (cCtx) {
+                cCtx.clearRect(0, 0, cSize, cSize);
+                cCtx.lineCap = 'round';
+                cCtx.lineJoin = 'round';
+                const drawChevron = (tipY) => {
+                    cCtx.beginPath();
+                    cCtx.moveTo(9, tipY + 8);
+                    cCtx.lineTo(cSize / 2, tipY);
+                    cCtx.lineTo(cSize - 9, tipY + 8);
+                    cCtx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+                    cCtx.lineWidth = 5.4;
+                    cCtx.stroke();
+                    cCtx.strokeStyle = '#ffffff';
+                    cCtx.lineWidth = 3.0;
+                    cCtx.stroke();
+                };
+                drawChevron(7);
+                drawChevron(18);
+                const imgData = cCtx.getImageData(0, 0, cSize, cSize);
+                map.addImage(
+                    'route-ribbon-chevron-icon',
+                    { width: cSize, height: cSize, data: new Uint8Array(imgData.data.buffer) },
+                    { pixelRatio: 2 }
+                );
+            }
+        }
+        if (!map.getSource('route-ribbon-arrows-source')) {
+            map.addSource('route-ribbon-arrows-source', {
+                type: 'geojson',
+                data: cachedRibbonArrowsGeoJSON || emptyGeoJSON()
+            });
+        }
+        if (!map.getLayer('route-ribbon-arrows-layer')) {
+            map.addLayer({
+                id: 'route-ribbon-arrows-layer',
+                type: 'symbol',
+                source: 'route-ribbon-arrows-source',
+                layout: {
+                    'icon-image': 'route-ribbon-chevron-icon',
+                    'icon-size': [
+                        'interpolate', ['linear'], ['zoom'],
+                        14, 0.48,
+                        17, 0.72,
+                        19, 0.92
+                    ],
+                    'icon-rotate': ['get', 'bearing'],
+                    'icon-rotation-alignment': 'map',
+                    'icon-pitch-alignment': 'map',
+                    'icon-allow-overlap': true,
+                    'icon-ignore-placement': true
+                },
+                paint: {
+                    'icon-opacity': 0.95
+                }
+            });
+        }
+
+        // 3.5 🔄 迴轉（U-Turn）折返頂點高對比「U型迴轉箭頭徽章」（不論有無底圖圖資皆生效）
+        const ensureUTurnBadgeIcon = (iconId, isRightTurn) => {
+            if (map.hasImage(iconId)) return;
+            const bSize = 72;
+            const bCanvas = document.createElement('canvas');
+            bCanvas.width = bSize;
+            bCanvas.height = bSize;
+            const bCtx = bCanvas.getContext('2d');
+            if (!bCtx) return;
+            bCtx.clearRect(0, 0, bSize, bSize);
+            const cx = bSize / 2;
+            const cy = bSize / 2;
+
+            // 外層深色陰影環 + 高對比白框 + 橘紅警示漸層圓底
+            bCtx.beginPath();
+            bCtx.arc(cx, cy, 31, 0, Math.PI * 2);
+            bCtx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+            bCtx.fill();
+
+            bCtx.beginPath();
+            bCtx.arc(cx, cy, 28, 0, Math.PI * 2);
+            bCtx.fillStyle = '#ffffff';
+            bCtx.fill();
+
+            const grad = bCtx.createLinearGradient(cx, cy - 24, cx, cy + 24);
+            grad.addColorStop(0, '#f59e0b');
+            grad.addColorStop(1, '#ea580c');
+            bCtx.beginPath();
+            bCtx.arc(cx, cy, 24, 0, Math.PI * 2);
+            bCtx.fillStyle = grad;
+            bCtx.fill();
+
+            // 白色粗體 U 型迴轉箭頭（左迴轉／右迴轉鏡像繪製）
+            bCtx.save();
+            bCtx.translate(cx, cy);
+            if (isRightTurn) bCtx.scale(-1, 1);
+            bCtx.strokeStyle = '#ffffff';
+            bCtx.fillStyle = '#ffffff';
+            bCtx.lineWidth = 5.4;
+            bCtx.lineCap = 'round';
+            bCtx.lineJoin = 'round';
+
+            // 右側直幹向上 -> 頂部圓弧左彎 -> 左側直幹向下
+            bCtx.beginPath();
+            bCtx.moveTo(8, 12);
+            bCtx.lineTo(8, -4);
+            bCtx.arc(0, -4, 8, 0, Math.PI, true);
+            bCtx.lineTo(-8, 8);
+            bCtx.stroke();
+
+            // 左下箭頭尖端
+            bCtx.beginPath();
+            bCtx.moveTo(-8, 15);
+            bCtx.lineTo(-15.5, 5.5);
+            bCtx.lineTo(-0.5, 5.5);
+            bCtx.closePath();
+            bCtx.fill();
+            bCtx.restore();
+
+            const imgData = bCtx.getImageData(0, 0, bSize, bSize);
+            map.addImage(
+                iconId,
+                { width: bSize, height: bSize, data: new Uint8Array(imgData.data.buffer) },
+                { pixelRatio: 2 }
+            );
+        };
+        ensureUTurnBadgeIcon('route-uturn-badge-left', false);
+        ensureUTurnBadgeIcon('route-uturn-badge-right', true);
+
+        if (!map.getSource('route-uturn-badge-source')) {
+            map.addSource('route-uturn-badge-source', {
+                type: 'geojson',
+                data: cachedUTurnBadgeGeoJSON || emptyGeoJSON()
+            });
+        }
+        if (!map.getLayer('route-uturn-badge-layer')) {
+            map.addLayer({
+                id: 'route-uturn-badge-layer',
+                type: 'symbol',
+                source: 'route-uturn-badge-source',
+                layout: {
+                    'icon-image': ['coalesce', ['get', 'iconId'], 'route-uturn-badge-left'],
+                    'icon-size': [
+                        'interpolate', ['linear'], ['zoom'],
+                        14, 0.78,
+                        17, 1.0,
+                        19, 1.15
+                    ],
+                    'icon-allow-overlap': true,
+                    'icon-ignore-placement': true
+                },
+                paint: {
+                    'icon-opacity': 1.0
                 }
             });
         }
@@ -1210,8 +1378,12 @@ function restoreCustomLayersAndAlignmentAfterStyleLoad() {
     try {
         ensureCustomRouteSourcesAndLayers();
         map.getSource('bg-route')?.setData(cachedBgRouteGeoJSON || emptyGeoJSON());
+        map.getSource('route-future-silent')?.setData(cachedFutureSilentRouteGeoJSON || emptyGeoJSON());
+        map.getSource('route-future-music')?.setData(cachedFutureMusicRouteGeoJSON || emptyGeoJSON());
         map.getSource('route-Silent')?.setData(cachedSilentRouteGeoJSON || emptyGeoJSON());
         map.getSource('route-music')?.setData(cachedMusicRouteGeoJSON || emptyGeoJSON());
+        map.getSource('route-ribbon-arrows-source')?.setData(cachedRibbonArrowsGeoJSON || emptyGeoJSON());
+        map.getSource('route-uturn-badge-source')?.setData(cachedUTurnBadgeGeoJSON || emptyGeoJSON());
         map.getSource('callout-lines-source')?.setData(cachedCalloutLinesGeoJSON || emptyGeoJSON());
         map.getSource('route-brush-strokes-source')?.setData(cachedBrushStrokesGeoJSON || emptyGeoJSON());
         map.getSource('route-brush-draft-source')?.setData(cachedBrushDraftGeoJSON || emptyGeoJSON());
@@ -2690,18 +2862,321 @@ function resolveInactiveDayEdgeMaskForPoints(points) {
     return buildInactiveDayEdgeMaskForRoute(route);
 }
 
-// 優化軌跡圖層更新：合併連續同狀態線段，並套用來回重複路段右側平行偏移視覺座標（若遇到 isSegmentStart 獨立手繪線段則斷開不自動接頭尾）
+// ==========================================
+// 🛣️ 路線視覺平順去抖動引擎 & 🔄 迴轉（U-Turn）防呆偵測引擎（無底圖新路同樣生效）
+// - 僅作用於渲染座標，絕不改動原始 route.points 或導航吸附核心邏輯
+// ==========================================
+function simplifyCoordsDouglasPeuckerMeters(coords, epsilonM = 1.6) {
+    if (!Array.isArray(coords) || coords.length <= 2) return coords;
+    const n = coords.length;
+    const keep = new Uint8Array(n);
+    keep[0] = 1;
+    keep[n - 1] = 1;
+    const stack = [[0, n - 1]];
+    while (stack.length > 0) {
+        const [startIdx, endIdx] = stack.pop();
+        if (endIdx - startIdx <= 1) continue;
+        let maxDistM = -1;
+        let maxIdx = -1;
+        const a = coords[startIdx];
+        const b = coords[endIdx];
+        for (let i = startIdx + 1; i < endIdx; i++) {
+            const dM = pointToSegmentDistMeters(coords[i][0], coords[i][1], a[0], a[1], b[0], b[1]);
+            if (dM > maxDistM) {
+                maxDistM = dM;
+                maxIdx = i;
+            }
+        }
+        if (maxDistM > epsilonM && maxIdx > startIdx && maxIdx < endIdx) {
+            keep[maxIdx] = 1;
+            stack.push([startIdx, maxIdx], [maxIdx, endIdx]);
+        }
+    }
+    const result = [];
+    for (let i = 0; i < n; i++) {
+        if (keep[i]) result.push(coords[i]);
+    }
+    return result.length >= 2 ? result : [coords[0], coords[n - 1]];
+}
+
+function chaikinSmoothClampedMeters(coords, maxCutM = 4.2) {
+    if (!Array.isArray(coords) || coords.length < 3) return coords;
+    const out = [coords[0]];
+    for (let i = 1; i < coords.length - 1; i++) {
+        const prev = coords[i - 1];
+        const curr = coords[i];
+        const next = coords[i + 1];
+        const dPrev = getDistanceKm(prev[0], prev[1], curr[0], curr[1]) * 1000;
+        const dNext = getDistanceKm(curr[0], curr[1], next[0], next[1]) * 1000;
+        if (dPrev < 0.4 || dNext < 0.4) {
+            out.push(curr);
+            continue;
+        }
+        const fPrev = Math.min(0.25, maxCutM / dPrev);
+        const fNext = Math.min(0.25, maxCutM / dNext);
+        out.push([
+            curr[0] + (prev[0] - curr[0]) * fPrev,
+            curr[1] + (prev[1] - curr[1]) * fPrev
+        ]);
+        out.push([
+            curr[0] + (next[0] - curr[0]) * fNext,
+            curr[1] + (next[1] - curr[1]) * fNext
+        ]);
+    }
+    out.push(coords[coords.length - 1]);
+    return out;
+}
+
+function smoothRouteLineCoords(coords) {
+    if (!Array.isArray(coords) || coords.length < 3) return coords;
+    // 路線編輯模式下保留原始節點 1:1 對齊，不套用視覺平滑
+    if (typeof isEditingMode !== 'undefined' && isEditingMode) return coords;
+
+    // 1. 移除極近重複點（< 0.6m），嚴格保留頭尾端點以確保相鄰線段無縫銜接
+    const deduped = [coords[0]];
+    for (let i = 1; i < coords.length - 1; i++) {
+        const prev = deduped[deduped.length - 1];
+        const dM = getDistanceKm(prev[0], prev[1], coords[i][0], coords[i][1]) * 1000;
+        if (dM >= 0.6) deduped.push(coords[i]);
+    }
+    deduped.push(coords[coords.length - 1]);
+    if (deduped.length < 3) return deduped;
+
+    // 2. 輕量去抖動（1.6m 容差），過濾 GPS 微幅飄移鋸齒並完整保留真實轉折與迴轉頂點
+    const dejittered = simplifyCoordsDouglasPeuckerMeters(deduped, 1.6);
+    if (dejittered.length < 3) return dejittered;
+
+    // 3. 兩階段限距圓角平滑（單側最大切角 4.2m -> 2.0m），確保長直線不切建築、彎道自然圓潤
+    const pass1 = chaikinSmoothClampedMeters(dejittered, 4.2);
+    return chaikinSmoothClampedMeters(pass1, 2.0);
+}
+
+// 🔄 偵測路線上所有 150° ~ 180° 大角度迴轉折返頂點（純節點幾何計算，無底圖新路同樣精準生效）
+function detectRouteUTurns(pts, cumMeters = null, inactiveEdgeMask = null) {
+    if (!Array.isArray(pts) || pts.length < 3) return [];
+    const cum = (Array.isArray(cumMeters) && cumMeters.length === pts.length)
+        ? cumMeters
+        : buildCumulativeRouteMeters(pts);
+    const n = pts.length;
+    const uturns = [];
+    let lastUTurnDistM = -999;
+
+    const isInactiveNode = (idx) => Boolean(
+        inactiveEdgeMask && (inactiveEdgeMask[idx] === 1 || inactiveEdgeMask[idx + 1] === 1)
+    );
+
+    for (let i = 1; i < n - 1; i++) {
+        if (pts[i]?.isSegmentStart || isInactiveNode(i)) continue;
+        const cornerDistM = cum[i] || 0;
+        if (cornerDistM - lastUTurnDistM < 25) continue;
+
+        let inIdx = i - 1;
+        while (
+            inIdx > 0 &&
+            !pts[inIdx + 1]?.isSegmentStart &&
+            !(inactiveEdgeMask && inactiveEdgeMask[inIdx + 1] === 1) &&
+            (cornerDistM - (cum[inIdx] || 0)) < 16
+        ) {
+            inIdx--;
+        }
+        const inSpanM = cornerDistM - (cum[inIdx] || 0);
+        if (inSpanM < 7) continue;
+
+        let outIdx = i + 1;
+        while (
+            outIdx < n - 1 &&
+            !pts[outIdx]?.isSegmentStart &&
+            !(inactiveEdgeMask && inactiveEdgeMask[outIdx] === 1) &&
+            ((cum[outIdx] || 0) - cornerDistM) < 16
+        ) {
+            outIdx++;
+        }
+        if (pts[outIdx]?.isSegmentStart || (inactiveEdgeMask && inactiveEdgeMask[outIdx] === 1)) continue;
+        const outSpanM = (cum[outIdx] || 0) - cornerDistM;
+        if (outSpanM < 7) continue;
+
+        const inChordM = getDistanceKm(pts[inIdx].lng, pts[inIdx].lat, pts[i].lng, pts[i].lat) * 1000;
+        const outChordM = getDistanceKm(pts[i].lng, pts[i].lat, pts[outIdx].lng, pts[outIdx].lat) * 1000;
+        if (inChordM < 5.5 || outChordM < 5.5) continue;
+
+        const inBearing = getBearing(pts[inIdx].lng, pts[inIdx].lat, pts[i].lng, pts[i].lat);
+        const outBearing = getBearing(pts[i].lng, pts[i].lat, pts[outIdx].lng, pts[outIdx].lat);
+        const angleDiff = getAngleDiff(inBearing, outBearing);
+        const absAngle = Math.abs(angleDiff);
+
+        if (absAngle >= 150) {
+            // 在局部視窗（向前最多 5 點 / 18m）內鎖定沿進入方向延伸最遠的真實折返頂點
+            const inRad = (inBearing * Math.PI) / 180;
+            const dirEast = Math.sin(inRad);
+            const dirNorth = Math.cos(inRad);
+            const cosLat = Math.max(0.2, Math.cos((pts[i].lat * Math.PI) / 180));
+
+            let bestApexIdx = i;
+            let bestForwardProj = 0;
+            let bestAbsAngle = absAngle;
+            let bestAngleDiff = angleDiff;
+            let bestInBearing = inBearing;
+            let bestOutIdx = outIdx;
+            let bestOutBearing = outBearing;
+
+            for (let c = i + 1; c <= Math.min(n - 2, i + 5); c++) {
+                if (pts[c]?.isSegmentStart || isInactiveNode(c)) break;
+                const cDist = cum[c] || 0;
+                if (cDist - cornerDistM > 18) break;
+                const dNorth = (pts[c].lat - pts[i].lat) * 111320;
+                const dEast = (pts[c].lng - pts[i].lng) * 111320 * cosLat;
+                const projM = dEast * dirEast + dNorth * dirNorth;
+
+                let cOut = c + 1;
+                while (
+                    cOut < n - 1 &&
+                    !pts[cOut]?.isSegmentStart &&
+                    !(inactiveEdgeMask && inactiveEdgeMask[cOut] === 1) &&
+                    ((cum[cOut] || 0) - cDist) < 16
+                ) {
+                    cOut++;
+                }
+                const cOutB = getBearing(pts[c].lng, pts[c].lat, pts[cOut].lng, pts[cOut].lat);
+                const cDiff = getAngleDiff(inBearing, cOutB);
+                const cAbs = Math.abs(cDiff);
+
+                if (cAbs >= 145 && (projM > bestForwardProj + 0.5 || (Math.abs(projM - bestForwardProj) <= 0.5 && cAbs > bestAbsAngle))) {
+                    bestForwardProj = projM;
+                    bestApexIdx = c;
+                    bestAbsAngle = cAbs;
+                    bestAngleDiff = cDiff;
+                    bestOutIdx = cOut;
+                    bestOutBearing = cOutB;
+                }
+            }
+
+            // 判斷左迴轉／右迴轉方向（接近 180° 時檢查頂點前一步轉向，台灣右駕預設左迴轉）
+            let uturnDir = bestAngleDiff > 0 ? 'uturn-right' : 'uturn-left';
+            if (bestAbsAngle >= 176) {
+                const prevIdx = Math.max(0, bestApexIdx - 1);
+                const nextIdx = Math.min(n - 1, bestApexIdx + 1);
+                const localIn = getBearing(pts[prevIdx].lng, pts[prevIdx].lat, pts[bestApexIdx].lng, pts[bestApexIdx].lat);
+                const localOut = getBearing(pts[bestApexIdx].lng, pts[bestApexIdx].lat, pts[nextIdx].lng, pts[nextIdx].lat);
+                const localDiff = getAngleDiff(localIn, localOut);
+                uturnDir = (localDiff > 5 && localDiff < 175) ? 'uturn-right' : 'uturn-left';
+            }
+
+            const apexDistM = cum[bestApexIdx] || 0;
+            lastUTurnDistM = apexDistM;
+            i = bestApexIdx;
+
+            uturns.push({
+                apexIdx: bestApexIdx,
+                afterIdx: bestOutIdx,
+                apexDistM,
+                lng: pts[bestApexIdx].lng,
+                lat: pts[bestApexIdx].lat,
+                inBearing: bestInBearing,
+                outBearing: bestOutBearing,
+                absAngle: bestAbsAngle,
+                dir: uturnDir
+            });
+        }
+    }
+
+    return uturns;
+}
+
+const routeUTurnCacheWeakMap = new WeakMap();
+function getCachedRouteUTurns(points, inactiveEdgeMask = null) {
+    if (!Array.isArray(points) || points.length < 3) return [];
+    let maskKey = 'none';
+    if (inactiveEdgeMask && inactiveEdgeMask.length === points.length) {
+        let count = 0;
+        let sum = 0;
+        for (let i = 0; i < inactiveEdgeMask.length; i++) {
+            if (inactiveEdgeMask[i] === 1) {
+                count++;
+                sum = (sum + i) % 1000003;
+            }
+        }
+        maskKey = `${count}_${sum}`;
+    }
+    const cacheKey = `${points.length}_${maskKey}`;
+    const existing = routeUTurnCacheWeakMap.get(points);
+    if (existing && existing.key === cacheKey) {
+        return existing.uturns;
+    }
+    const uturns = detectRouteUTurns(points, null, inactiveEdgeMask);
+    routeUTurnCacheWeakMap.set(points, { key: cacheKey, uturns });
+    return uturns;
+}
+
+// 沿前方點亮道路帶繪製順向白色流動小箭頭（>>>），自動停在點亮截點或迴轉頂點前
+function buildRibbonDirectionArrowsGeoJSON(litFeatures, flowOffsetM = 0, hasUTurnTip = false) {
+    if (!Array.isArray(litFeatures) || litFeatures.length === 0) return emptyGeoJSON();
+    const arrowFeatures = [];
+    const spacingM = 22;
+    const tipMarginM = hasUTurnTip ? 14 : 8;
+
+    for (let f = 0; f < litFeatures.length; f++) {
+        const coords = litFeatures[f]?.geometry?.coordinates;
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+
+        let totalLenM = 0;
+        const segLens = new Array(coords.length - 1);
+        for (let i = 0; i < coords.length - 1; i++) {
+            const len = getDistanceKm(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]) * 1000;
+            segLens[i] = len;
+            totalLenM += len;
+        }
+        if (totalLenM < 12) continue;
+
+        const maxArrowDistM = Math.max(0, totalLenM - tipMarginM);
+        let nextDistM = 8 + (flowOffsetM % spacingM);
+        if (nextDistM > maxArrowDistM && maxArrowDistM >= 8) {
+            nextDistM = maxArrowDistM * 0.55;
+        }
+
+        let accumM = 0;
+        for (let i = 0; i < coords.length - 1 && arrowFeatures.length < 40; i++) {
+            const segLen = segLens[i];
+            const segEndM = accumM + segLen;
+            if (segLen >= 0.3) {
+                const bearing = getBearing(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+                while (nextDistM <= segEndM && nextDistM <= maxArrowDistM && arrowFeatures.length < 40) {
+                    const frac = Math.min(1, Math.max(0, (nextDistM - accumM) / segLen));
+                    arrowFeatures.push({
+                        type: 'Feature',
+                        geometry: {
+                            type: 'Point',
+                            coordinates: [
+                                coords[i][0] + (coords[i + 1][0] - coords[i][0]) * frac,
+                                coords[i][1] + (coords[i + 1][1] - coords[i][1]) * frac
+                            ]
+                        },
+                        properties: { bearing }
+                    });
+                    nextDistM += spacingM;
+                }
+            }
+            accumM = segEndM;
+        }
+    }
+
+    return { type: 'FeatureCollection', features: arrowFeatures };
+}
+
+// 優化軌跡圖層更新：合併連續同狀態線段，套用來回重複路段右側平行偏移與平順去抖動幾何（若遇到 isSegmentStart 獨立手繪線段則斷開不自動接頭尾）
 function buildRouteLayerFeatures(points, inactiveEdgeMask = null) {
     const musicFeatures = [], silentFeatures = [], inactiveFeatures = [];
+    let lastVisualCoord = null;
     if (Array.isArray(points) && points.length >= 2) {
         const visualPts = computeVisualRightOffsetCoords(points);
+        lastVisualCoord = [visualPts[visualPts.length - 1].lng, visualPts[visualPts.length - 1].lat];
         const getEdgeKind = (idx) => {
             if (inactiveEdgeMask && inactiveEdgeMask[idx] === 1) return 'inactive';
             return Boolean(points[idx].musicActive) ? 'music' : 'silent';
         };
         const pushSegment = (kind, coords) => {
             if (coords.length < 2) return;
-            const feature = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } };
+            const smoothedCoords = smoothRouteLineCoords(coords);
+            const feature = { type: 'Feature', geometry: { type: 'LineString', coordinates: smoothedCoords } };
             if (kind === 'inactive') inactiveFeatures.push(feature);
             else if (kind === 'music') musicFeatures.push(feature);
             else silentFeatures.push(feature);
@@ -2736,7 +3211,7 @@ function buildRouteLayerFeatures(points, inactiveEdgeMask = null) {
         }
         pushSegment(currentKind, currentCoords);
     }
-    return { musicFeatures, silentFeatures, inactiveFeatures };
+    return { musicFeatures, silentFeatures, inactiveFeatures, lastVisualCoord };
 }
 
 function updateRouteLayers(points, throttleMs = 0) {
@@ -2755,6 +3230,8 @@ function updateRouteLayers(points, throttleMs = 0) {
     cachedFutureSilentRouteGeoJSON = emptyGeoJSON();
     cachedMusicRouteGeoJSON = { type: 'FeatureCollection', features: musicFeatures };
     cachedSilentRouteGeoJSON = { type: 'FeatureCollection', features: silentFeatures };
+    cachedRibbonArrowsGeoJSON = emptyGeoJSON();
+    cachedUTurnBadgeGeoJSON = emptyGeoJSON();
     cachedInactiveDayBranchGeoJSON = { type: 'FeatureCollection', features: inactiveFeatures };
     ensureCustomRouteSourcesAndLayers();
     map.getSource('bg-route')?.setData(cachedBgRouteGeoJSON);
@@ -2762,13 +3239,16 @@ function updateRouteLayers(points, throttleMs = 0) {
     map.getSource('route-future-silent')?.setData(cachedFutureSilentRouteGeoJSON);
     map.getSource('route-music')?.setData(cachedMusicRouteGeoJSON);
     map.getSource('route-Silent')?.setData(cachedSilentRouteGeoJSON);
+    map.getSource('route-ribbon-arrows-source')?.setData(cachedRibbonArrowsGeoJSON);
+    map.getSource('route-uturn-badge-source')?.setData(cachedUTurnBadgeGeoJSON);
     map.getSource('route-inactive-day-branch')?.setData(cachedInactiveDayBranchGeoJSON);
 }
 
 // ==========================================
 // 👾 動態軌跡變色（小精靈吃路線）與路線進度／雙層語音預警核心輔助函數
-// - 已行駛路段（索引 0 至 currentTrackIndex）：渲染於 bg-route（日間半透明淺灰，夜間高亮度綠色 #22c55e）
-// - 未行駛路段（索引 currentTrackIndex 至終點）：日間維持高亮綠/藍，夜間改為高對比螢光天藍色 (#00E5FF) 並加粗 1px
+// - 已行駛路段（索引 0 至 currentTrackIndex）：渲染於 bg-route（半透明淺灰平滑道路帶）
+// - 前方點亮路段（currentTrackIndex 至前方設定點亮公尺數，若遇迴轉則先於迴轉頂點截斷）：雙層填滿高亮主色帶＋順向流動小箭頭＋迴轉 U 型徽章
+// - 遠期未行駛路段（超過點亮距離或迴轉頂點之後）：低透明度未點亮底色
 // ==========================================
 function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, throttleMs = 0) {
     if (throttleMs > 0) {
@@ -2787,24 +3267,31 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
         cachedFutureSilentRouteGeoJSON = emptyGeoJSON();
         cachedMusicRouteGeoJSON = emptyGeoJSON();
         cachedSilentRouteGeoJSON = emptyGeoJSON();
+        cachedRibbonArrowsGeoJSON = emptyGeoJSON();
+        cachedUTurnBadgeGeoJSON = emptyGeoJSON();
         map.getSource('bg-route')?.setData(cachedBgRouteGeoJSON);
         map.getSource('route-future-music')?.setData(cachedFutureMusicRouteGeoJSON);
         map.getSource('route-future-silent')?.setData(cachedFutureSilentRouteGeoJSON);
         map.getSource('route-music')?.setData(cachedMusicRouteGeoJSON);
         map.getSource('route-Silent')?.setData(cachedSilentRouteGeoJSON);
+        map.getSource('route-ribbon-arrows-source')?.setData(cachedRibbonArrowsGeoJSON);
+        map.getSource('route-uturn-badge-source')?.setData(cachedUTurnBadgeGeoJSON);
         return;
     }
 
     const maxIdx = points.length - 1;
     const clampedIdx = Math.min(Math.max(Math.floor(currentTrackIndex), 0), maxIdx);
 
-    // 1. 已行駛路段（0 至 currentTrackIndex）：日間半透明淺灰色 / 夜間高亮度綠色 (bg-route)
+    // 1. 已行駛路段（0 至 currentTrackIndex）：半透明淺灰色平滑道路帶 (bg-route)
     const traveledFeatures = [];
     let currentTraveledCoords = [];
     for (let i = 0; i <= clampedIdx; i++) {
         if (i > 0 && points[i].isSegmentStart) {
             if (currentTraveledCoords.length >= 2) {
-                traveledFeatures.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: currentTraveledCoords } });
+                traveledFeatures.push({
+                    type: 'Feature',
+                    geometry: { type: 'LineString', coordinates: smoothRouteLineCoords(currentTraveledCoords) }
+                });
             }
             currentTraveledCoords = [[points[i].lng, points[i].lat]];
         } else {
@@ -2818,7 +3305,10 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
         }
     }
     if (currentTraveledCoords.length >= 2) {
-        traveledFeatures.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: currentTraveledCoords } });
+        traveledFeatures.push({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: smoothRouteLineCoords(currentTraveledCoords) }
+        });
     }
     if (traveledFeatures.length > 0) {
         cachedBgRouteGeoJSON = {
@@ -2830,7 +3320,7 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
     }
     map.getSource('bg-route')?.setData(cachedBgRouteGeoJSON);
 
-    // 2. 未行駛路段（currentTrackIndex 至終點）：夜間高對比螢光天藍色 (#00E5FF) 加粗 1px ／ 日間原色；今日免進支線改繪為淡化灰色細虛線
+    // 2. 未行駛路段（currentTrackIndex 至終點）：今日免進支線改繪為淡化灰色細虛線
     const fullInactiveMask = resolveInactiveDayEdgeMaskForPoints(points);
     let remainingPoints = [];
     let remainingInactiveMask = null;
@@ -2859,9 +3349,9 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
     }
 
     // 2. 三段式動態視覺階層切分（僅於遵循導航／路線重播複習生效）：
-    //    - 眼前當前區段（往前約 350m 或約 35 個節點內）：100% 不透明度鮮豔色彩、完整線寬，繪製於最上層（route-music / route-Silent）
-    //    - 遠期尚未行駛路段（超過當前區段之後）：0.28 透明度、略細線寬，繪製於中層（route-future-music / route-future-silent）
-    //    - 已行駛過路段（0 ~ currentTrackIndex）：0.22 透明度淡化，繪製於最底層（bg-route）
+    //    - 眼前當前區段（往前約 350m 或約 35 個節點內）：100% 不透明度雙層填滿道路帶，繪製於最上層（route-music / route-Silent）
+    //    - 遠期尚未行駛路段（超過當前區段之後）：0.28 透明度未點亮底色，繪製於中層（route-future-music / route-future-silent）
+    //    - 已行駛過路段（0 ~ currentTrackIndex）：灰化淡出，繪製於最底層（bg-route）
     const NAV_AHEAD_HIGHLIGHT_METERS = 350;
     const NAV_AHEAD_HIGHLIGHT_MIN_METERS = 180;
     const NAV_AHEAD_HIGHLIGHT_MAX_NODES = 35;
@@ -2902,6 +3392,24 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
         }
     }
 
+    // 🔄 迴轉（U-Turn）防呆折返視覺截斷機制：
+    // 車頭尚未通過迴轉頂點（apexIdx > clampedIdx）前，將前方高亮填滿精準截斷在該迴轉頂點，
+    // 回程路段暫時維持未點亮底色，避免去回兩條填滿帶重疊誤導為直通路段；待車頭通過折返點進入回程後即自動點亮回程。
+    let activeAheadUTurn = null;
+    const routeUTurns = getCachedRouteUTurns(points, fullInactiveMask);
+    for (let u = 0; u < routeUTurns.length; u++) {
+        const ut = routeUTurns[u];
+        if (ut.apexIdx > clampedIdx) {
+            const apexRemIdx = ut.apexIdx - clampedIdx;
+            if (apexRemIdx >= 1 && apexRemIdx < remainingPoints.length && apexRemIdx <= aheadSplitIdx) {
+                aheadSplitIdx = apexRemIdx;
+                aheadCutPoint = null;
+                activeAheadUTurn = ut;
+            }
+            break;
+        }
+    }
+
     let immediatePoints;
     let immediateInactiveMask = null;
     if (aheadCutPoint) {
@@ -2917,7 +3425,7 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
         immediatePoints = remainingPoints.slice(0, aheadSplitIdx + 1);
         immediateInactiveMask = remainingInactiveMask ? remainingInactiveMask.slice(0, aheadSplitIdx + 1) : null;
     }
-    const { musicFeatures, silentFeatures, inactiveFeatures } = buildRouteLayerFeatures(immediatePoints, immediateInactiveMask);
+    const { musicFeatures, silentFeatures, inactiveFeatures, lastVisualCoord } = buildRouteLayerFeatures(immediatePoints, immediateInactiveMask);
 
     let futureMusicFeatures = [];
     let futureSilentFeatures = [];
@@ -2944,6 +3452,26 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
         futureSilentFeatures = futureBuilt.silentFeatures;
     }
 
+    // 沿前方亮色填滿帶繪製順向白色流動小箭頭（>>>），並在偵測到的迴轉折返頂點疊加高對比 U 型迴轉徽章
+    const litRibbonFeatures = [...musicFeatures, ...silentFeatures];
+    const arrowFlowOffsetM = (performance.now() * 0.006) % 22;
+    cachedRibbonArrowsGeoJSON = buildRibbonDirectionArrowsGeoJSON(litRibbonFeatures, arrowFlowOffsetM, Boolean(activeAheadUTurn));
+    if (activeAheadUTurn) {
+        const badgeCoord = lastVisualCoord || [activeAheadUTurn.lng, activeAheadUTurn.lat];
+        cachedUTurnBadgeGeoJSON = {
+            type: 'FeatureCollection',
+            features: [{
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: badgeCoord },
+                properties: {
+                    iconId: activeAheadUTurn.dir === 'uturn-right' ? 'route-uturn-badge-right' : 'route-uturn-badge-left'
+                }
+            }]
+        };
+    } else {
+        cachedUTurnBadgeGeoJSON = emptyGeoJSON();
+    }
+
     cachedFutureMusicRouteGeoJSON = { type: 'FeatureCollection', features: futureMusicFeatures };
     cachedFutureSilentRouteGeoJSON = { type: 'FeatureCollection', features: futureSilentFeatures };
     cachedMusicRouteGeoJSON = { type: 'FeatureCollection', features: musicFeatures };
@@ -2955,6 +3483,8 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
     map.getSource('route-future-silent')?.setData(cachedFutureSilentRouteGeoJSON);
     map.getSource('route-music')?.setData(cachedMusicRouteGeoJSON);
     map.getSource('route-Silent')?.setData(cachedSilentRouteGeoJSON);
+    map.getSource('route-ribbon-arrows-source')?.setData(cachedRibbonArrowsGeoJSON);
+    map.getSource('route-uturn-badge-source')?.setData(cachedUTurnBadgeGeoJSON);
     map.getSource('route-inactive-day-branch')?.setData(cachedInactiveDayBranchGeoJSON);
 }
 

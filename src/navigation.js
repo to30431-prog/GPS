@@ -100,6 +100,25 @@ function evaluateReplayTurnsAndRoadName({ pts, cumMeters, currentTrackIndex, lng
                 replayTriggeredTurnIndices.add(k);
             }
 
+            const displayDistM = Math.max(10, Math.round(effectiveDistToTurnM / 5) * 5);
+            if (turnItem.isUTurn) {
+                showNavAlert(turnItem.iconHtml, {
+                    isTurnBanner: true,
+                    isUTurn: true,
+                    uturnDir: turnItem.dir,
+                    arrowSymbol: turnItem.dir === 'uturn-right' ? '↷' : '↶',
+                    actionLabel: '準備迴轉',
+                    roadName: '',
+                    distText: `${displayDistM}m`
+                }, 'bg-amber-600');
+                if (speedMultiplier >= 2 && window.VoiceQueue && (window.VoiceQueue.queue.length > 0 || window.VoiceQueue.isSpeaking)) {
+                    window.VoiceQueue.clear();
+                }
+                syncReplayVoiceRate();
+                speakText('前方準備迴轉');
+                break;
+            }
+
             if (!turnItem.roadName) {
                 turnItem.roadName = lookupRoadNameFromMapOrPoint(pts, turnItem.afterIdx, turnItem.outBearing);
             }
@@ -114,7 +133,6 @@ function evaluateReplayTurnsAndRoadName({ pts, cumMeters, currentTrackIndex, lng
             const voiceMsg = voiceRoadName
                 ? `前方${turnItem.actionZh}進${voiceRoadName}`
                 : `前方${turnItem.actionZh}`;
-            const displayDistM = Math.max(10, Math.round(effectiveDistToTurnM / 5) * 5);
             const arrowSymbol = turnItem.dir === 'right' ? '↱' : '↰';
 
             showNavAlert(turnItem.iconHtml, {
@@ -854,29 +872,49 @@ function showNavAlert(iconHtml, text, bgColorClass, photoUrl = null) {
     }
     if (navAlertHideTimer) clearTimeout(navAlertHideTimer);
     if (text && typeof text === 'object' && text.isTurnBanner) {
-        // ↱/↰ 轉向預報頂部全寬深色懸浮大卡片：統一遵循導航（翠綠邊框）與路線重播複習（紫藍邊框＋重播預覽徽章），上下分層排版絕不壓縮路名
+        // ↱/↰ 轉向預報頂部全寬深色懸浮大卡片：統一遵循導航（翠綠邊框）與路線重播複習（紫藍邊框＋重播預覽徽章），迴轉預警採高對比琥珀橘邊框與 U 型迴轉箭頭
         const arrowSymbol = typeof text.arrowSymbol === 'string' ? text.arrowSymbol.trim() : '';
         const roadName = typeof text.roadName === 'string' ? text.roadName.trim() : '';
         const distText = typeof text.distText === 'string' ? text.distText.trim() : '';
         const isReplayMode = Boolean(typeof isReplaying !== 'undefined' && isReplaying);
-        const turnActionLabel = arrowSymbol === '↱' ? '右轉' : (arrowSymbol === '↰' ? '左轉' : '轉向');
+        const isUTurnBanner = Boolean(text.isUTurn);
+        const turnActionLabel = typeof text.actionLabel === 'string' && text.actionLabel.trim()
+            ? text.actionLabel.trim()
+            : (arrowSymbol === '↱' ? '右轉' : (arrowSymbol === '↰' ? '左轉' : '轉向'));
 
-        const borderClass = isReplayMode ? 'border-violet-400' : 'border-emerald-400';
-        const iconBoxClass = isReplayMode
-            ? 'bg-violet-500/25 border-violet-300/80'
-            : 'bg-emerald-500/25 border-emerald-300/80';
-        const distColorClass = isReplayMode ? 'text-violet-300' : 'text-emerald-300';
+        const borderClass = isUTurnBanner
+            ? 'border-amber-400'
+            : (isReplayMode ? 'border-violet-400' : 'border-emerald-400');
+        const iconBoxClass = isUTurnBanner
+            ? 'bg-amber-500/25 border-amber-300/85'
+            : (isReplayMode
+                ? 'bg-violet-500/25 border-violet-300/80'
+                : 'bg-emerald-500/25 border-emerald-300/80');
+        const distColorClass = isUTurnBanner
+            ? 'text-amber-300'
+            : (isReplayMode ? 'text-violet-300' : 'text-emerald-300');
         const modeBadgeHtml = isReplayMode
             ? `<span class="text-[12px] sm:text-[13px] font-black bg-violet-500/30 text-violet-100 border border-violet-300/70 px-2.5 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">🎞️ 重播預覽</span>`
             : '';
 
         banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[82px] sm:min-h-[90px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl nav-alert-pop border-2 ${borderClass} pointer-events-none flex items-center gap-4 px-4 sm:px-5 py-3.5`;
 
-        const leftIconHtml = arrowSymbol
-            ? `<div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 ${iconBoxClass} flex items-center justify-center flex-shrink-0 text-white shadow-inner">
-                   <span class="text-[36px] sm:text-[42px] leading-none font-black drop-shadow-md">${arrowSymbol}</span>
-               </div>`
+        const uturnSvgHtml = isUTurnBanner
+            ? `<svg viewBox="0 0 48 48" class="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-md" style="${text.uturnDir === 'uturn-right' ? 'transform: scaleX(-1);' : ''}" fill="none" xmlns="http://www.w3.org/2000/svg">
+                   <path d="M33 38V19C33 12.9249 28.0751 8 22 8C15.9249 8 11 12.9249 11 19V30" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+                   <path d="M11 39L3.5 27.5H18.5L11 39Z" fill="#ffffff"/>
+               </svg>`
             : '';
+
+        const leftIconHtml = isUTurnBanner
+            ? `<div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 ${iconBoxClass} flex items-center justify-center flex-shrink-0 text-white shadow-inner">
+                   ${uturnSvgHtml}
+               </div>`
+            : (arrowSymbol
+                ? `<div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 ${iconBoxClass} flex items-center justify-center flex-shrink-0 text-white shadow-inner">
+                       <span class="text-[36px] sm:text-[42px] leading-none font-black drop-shadow-md">${arrowSymbol}</span>
+                   </div>`
+                : '');
 
         if (roadName) {
             const isExtraLongRoad = roadName.length > 7;
@@ -1176,6 +1214,36 @@ function precomputeFollowRouteTurns(pts, cumMeters) {
                 prefetching: false,
                 announced: false
             });
+        }
+    }
+
+    // 🔄 合併 150° ~ 180° 大角度迴轉折返預警（不論有無底圖圖資皆生效），並排除同頂點 22m 內重複之一般左右轉
+    if (typeof detectRouteUTurns === 'function') {
+        const uturns = detectRouteUTurns(pts, cumMeters);
+        if (uturns.length > 0) {
+            const filtered = turns.filter(t => !uturns.some(u => Math.abs((t.turnDistM || 0) - (u.apexDistM || 0)) < 22));
+            uturns.forEach(u => {
+                const samplePt = pts[u.afterIdx] || pts[u.apexIdx];
+                filtered.push({
+                    turnIdx: u.apexIdx,
+                    afterIdx: u.afterIdx,
+                    turnDistM: u.apexDistM,
+                    dir: u.dir,
+                    isUTurn: true,
+                    actionZh: '準備迴轉',
+                    iconHtml: u.dir === 'uturn-right'
+                        ? '<i class="fa-solid fa-rotate-right"></i>'
+                        : '<i class="fa-solid fa-rotate-left"></i>',
+                    outBearing: u.outBearing,
+                    sampleLng: samplePt.lng,
+                    sampleLat: samplePt.lat,
+                    roadName: '',
+                    prefetching: false,
+                    announced: false
+                });
+            });
+            filtered.sort((a, b) => (a.turnDistM || 0) - (b.turnDistM || 0));
+            return filtered;
         }
     }
 
@@ -1699,50 +1767,12 @@ function ensureFollowDirectionArrowsLayer() {
 
 function updateFollowDirectionArrows(matchSegments, currentMatchIdx, throttleMs = 350) {
     if (!map) return;
-    if (throttleMs > 0) {
-        const now = performance.now();
-        if (now - lastFollowArrowRenderTime < throttleMs) return;
-        lastFollowArrowRenderTime = now;
-    } else {
-        lastFollowArrowRenderTime = performance.now();
-    }
     if (!ensureFollowDirectionArrowsLayer()) return;
-    const src = map.getSource(FOLLOW_DIR_ARROW_SOURCE_ID);
-    if (!src) return;
-
-    if (!Array.isArray(matchSegments) || matchSegments.length === 0) {
-        src.setData(emptyGeoJSON());
-        return;
-    }
-
-    const startIdx = Math.min(Math.max(currentMatchIdx || 0, 0), matchSegments.length - 1);
-    const baseCumM = matchSegments[startIdx].cumM;
-    const features = [];
-    let nextArrowDistM = baseCumM + 18;
-    const maxLookaheadM = 900;
-
-    for (let i = startIdx; i < matchSegments.length; i++) {
-        const seg = matchSegments[i];
-        const segEndCumM = seg.cumM + seg.lenM;
-        const aheadM = seg.cumM - baseCumM;
-        if (aheadM > maxLookaheadM || features.length >= 45) break;
-
-        while (nextArrowDistM <= segEndCumM && features.length < 45) {
-            const frac = seg.lenM > 0 ? Math.min(1, Math.max(0, (nextArrowDistM - seg.cumM) / seg.lenM)) : 0.5;
-            const arrowLng = seg.aLng + (seg.bLng - seg.aLng) * frac;
-            const arrowLat = seg.aLat + (seg.bLat - seg.aLat) * frac;
-            features.push({
-                type: 'Feature',
-                geometry: { type: 'Point', coordinates: [arrowLng, arrowLat] },
-                properties: { bearing: seg.bearing }
-            });
-            // 前方 280m 內較密（每 24m 一個箭頭），更遠處每 45m 一個箭頭
-            const stepM = (nextArrowDistM - baseCumM) < 280 ? 24 : 45;
-            nextArrowDistM += stepM;
-        }
-    }
-
-    src.setData({ type: 'FeatureCollection', features });
+    // 已由 map-core.js 之 route-ribbon-arrows-layer 於「前方點亮填滿帶內（含迴轉頂點截斷）」繪製順向白色流動小箭頭，
+    // 此處清空舊版長距離箭頭避免重複疊加或穿透迴轉折返點誤導方向，並保留圖層供 beforeLayerId 排序參照
+    try {
+        map.getSource(FOLLOW_DIR_ARROW_SOURCE_ID)?.setData(emptyGeoJSON());
+    } catch (e) {}
 }
 
 function clearFollowDirectionArrows() {
@@ -2575,13 +2605,31 @@ document.getElementById('startFollowBtn').onclick = async () => {
                 // 結合沿線剩餘距離與直線距離（避免節點較疏時沿線距離跳階）
                 const effectiveDistToTurnM = Math.min(alongToTurnM, directToCornerM);
 
-                // 結合車速前瞻補償（speed * 2.0 秒，低速約 48m、中高速 55~75m 上限）抵銷 GPS 與畫面平滑延遲，同一轉彎僅播報一次
+                // 結合車速前瞻補償（speed * 2.0 秒，低速約 48m、中高速 55~75m 上限；迴轉提早 15m 預警）抵銷 GPS 與畫面平滑延遲，同一轉彎僅播報一次
                 const speedMpsForTurn = Math.max(0, (estSpeedKmh || 0) / 3.6);
-                const dynamicTurnTriggerM = Math.min(75, Math.max(48, 45 + speedMpsForTurn * 2.0));
+                const baseTurnTriggerM = Math.min(75, Math.max(48, 45 + speedMpsForTurn * 2.0));
+                const dynamicTurnTriggerM = turnItem.isUTurn ? Math.min(95, baseTurnTriggerM + 15) : baseTurnTriggerM;
                 if (alongToTurnM <= (dynamicTurnTriggerM + 10) && effectiveDistToTurnM <= dynamicTurnTriggerM && effectiveDistToTurnM >= 0) {
                     turnItem.announced = true;
                     for (let k = Math.max(0, turnItem.turnIdx - 4); k <= Math.min(pts.length - 1, turnItem.afterIdx + 2); k++) {
                         triggeredTurnIndices.add(k);
+                    }
+
+                    const displayDistM = Math.max(10, Math.round(effectiveDistToTurnM / 5) * 5);
+                    if (turnItem.isUTurn) {
+                        autoWakeScreen();
+                        showNavAlert(turnItem.iconHtml, {
+                            isTurnBanner: true,
+                            isUTurn: true,
+                            uturnDir: turnItem.dir,
+                            arrowSymbol: turnItem.dir === 'uturn-right' ? '↷' : '↶',
+                            actionLabel: '準備迴轉',
+                            roadName: '',
+                            distText: `${displayDistM}m`
+                        }, 'bg-amber-600');
+                        speakText('前方準備迴轉');
+                        autoSleepScreen();
+                        break;
                     }
 
                     if (!turnItem.roadName) {
@@ -2597,7 +2645,6 @@ document.getElementById('startFollowBtn').onclick = async () => {
                         lookupRoadNameFromMapOrPoint(pts, Math.max(0, currentTrackIndex), heading)
                     );
                     const displayRoadName = (cleanRoad && cleanRoad !== currentRoadNow) ? cleanRoad : '';
-                    const displayDistM = Math.max(10, Math.round(effectiveDistToTurnM / 5) * 5);
                     const arrowSymbol = turnItem.dir === 'right' ? '↱' : '↰';
 
                     autoWakeScreen();

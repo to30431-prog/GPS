@@ -16,11 +16,13 @@
     const MIN_START_DELAY = 0;
     const MAX_START_DELAY = 0.8;
     const MIN_NODE_WAIT_SEC = 0;
-    const MAX_NODE_WAIT_SEC = 5;
+    const MAX_NODE_WAIT_SEC = 8;
     const MAX_NODES = 24;
     const MAX_VEHICLES = 2;
     const END_PAUSE_SEC = 0.55;
-    const BASE_TRAVEL_UNITS_PER_SEC = 0.28; // 相對座標每秒移動速度
+    const BASE_TRAVEL_UNITS_PER_SEC = 0.28; // 相對座標每秒固定移動速度
+    const MIN_SEG_TRAVEL_SEC = 0.5;
+    const MAX_SEG_TRAVEL_SEC = 2.4;
     const ARRIVAL_AUTOPLAY_STORAGE_KEY = 'yingge_motion_box_arrival_autoplay_v1';
 
     const START_DELAY_PRESETS = [
@@ -32,10 +34,10 @@
 
     const NODE_WAIT_PRESETS = [
         { label: '0秒', val: 0 },
-        { label: '0.5秒', val: 0.5 },
         { label: '1秒', val: 1 },
-        { label: '1.5秒', val: 1.5 },
-        { label: '2秒', val: 2 }
+        { label: '2秒', val: 2 },
+        { label: '4秒', val: 4 },
+        { label: '6秒', val: 6 }
     ];
 
     const DEFAULT_VEHICLE_COLORS = ['#3b82f6', '#eab308']; // 車 1 預設藍、車 2 預設黃
@@ -237,60 +239,105 @@
         return a + diff * t;
     }
 
-    function computePathTimeline(nodes) {
+    // 計算單台車「獨立真實秒數時間表」（不受另一台車或自身等待影響移動速度）
+    function computePathTimeline(nodes, legacyStartDelay = 0) {
         const segLengths = [];
+        const segDurations = [];
         let totalLen = 0;
+        let moveSec = 0;
         for (let i = 0; i < nodes.length - 1; i++) {
             const dx = nodes[i + 1].x - nodes[i].x;
             const dy = nodes[i + 1].y - nodes[i].y;
             const d = Math.max(0.04, Math.hypot(dx, dy));
+            const segSec = Math.max(MIN_SEG_TRAVEL_SEC, Math.min(MAX_SEG_TRAVEL_SEC, d / BASE_TRAVEL_UNITS_PER_SEC));
             segLengths.push(d);
+            segDurations.push(segSec);
             totalLen += d;
+            moveSec += segSec;
         }
-        const moveSec = Math.max(1.8, Math.min(8.5, totalLen / BASE_TRAVEL_UNITS_PER_SEC));
+
+        // 向下相容舊版 startDelay（0~0.8）：換算為起點額外初始等待秒數
+        const normDelay = normalizeStartDelay(legacyStartDelay);
+        const initialDelaySec = normDelay > 0
+            ? Number(Math.min(MAX_NODE_WAIT_SEC, (Math.max(1.0, moveSec) * normDelay) / Math.max(0.2, 1 - normDelay)).toFixed(2))
+            : 0;
+
         const phases = [];
         let totalWaitSec = 0;
         for (let k = 0; k < nodes.length; k++) {
-            const waitSec = normalizeWaitSec(nodes[k]?.waitSec);
-            if (waitSec > 0) {
-                phases.push({ type: 'wait', nodeIdx: k, duration: waitSec });
-                totalWaitSec += waitSec;
+            const nodeWait = normalizeWaitSec(nodes[k]?.waitSec);
+            const effectiveWait = (k === 0) ? (initialDelaySec + nodeWait) : nodeWait;
+            if (effectiveWait > 0) {
+                phases.push({ type: 'wait', nodeIdx: k, duration: effectiveWait });
+                totalWaitSec += effectiveWait;
             }
             if (k < nodes.length - 1) {
-                const segDur = totalLen > 0 ? moveSec * (segLengths[k] / totalLen) : (moveSec / Math.max(1, nodes.length - 1));
-                phases.push({ type: 'move', segIdx: k, duration: segDur });
+                phases.push({ type: 'move', segIdx: k, duration: segDurations[k] });
             }
         }
-        const activeSec = moveSec + totalWaitSec;
-        return { segLengths, totalLen, moveSec, totalWaitSec, travelSec: activeSec, activeSec, phases, cycleSec: activeSec + END_PAUSE_SEC };
+        const carTotalSec = moveSec + totalWaitSec;
+        return {
+            segLengths,
+            segDurations,
+            totalLen,
+            moveSec,
+            initialDelaySec,
+            totalWaitSec,
+            carTotalSec,
+            travelSec: carTotalSec,
+            activeSec: carTotalSec,
+            phases,
+            cycleSec: carTotalSec + END_PAUSE_SEC
+        };
     }
 
+    // 整輪總週期 loopTotalSec = max(各車獨立 carTotalSec)，加上結尾緩衝後統一重頭循環
     function computeSharedCycleDuration(vehicles) {
-        let maxTravelSec = 1.8;
+        let loopTotalSec = 0.5;
         for (let i = 0; i < vehicles.length; i++) {
             const v = vehicles[i];
             if (!v || !Array.isArray(v.nodes) || v.nodes.length < 2) continue;
-            const tl = computePathTimeline(v.nodes);
-            const delay = normalizeStartDelay(v.startDelay);
-            const effectiveTravelSec = delay > 0
-                ? Math.min(18.0, tl.activeSec / Math.max(0.25, 1 - delay))
-                : tl.activeSec;
-            if (effectiveTravelSec > maxTravelSec) maxTravelSec = effectiveTravelSec;
+            const tl = computePathTimeline(v.nodes, v.startDelay);
+            if (tl.carTotalSec > loopTotalSec) loopTotalSec = tl.carTotalSec;
         }
-        return { travelSec: maxTravelSec, cycleSec: maxTravelSec + END_PAUSE_SEC };
+        return {
+            loopTotalSec,
+            travelSec: loopTotalSec,
+            cycleSec: loopTotalSec + END_PAUSE_SEC
+        };
     }
 
-    function sampleVehicleStateAtProgress(nodes, progress) {
-        const timeline = computePathTimeline(nodes);
-        const clampedProgress = Math.min(1, Math.max(0, progress));
-        const targetTime = clampedProgress * timeline.activeSec;
+    // 依真實秒數（localElapsedSec）取樣單台車狀態：早跑完的車停在最後節點（若最後節點為 hidden 則隱藏）
+    function sampleVehicleStateAtElapsedSec(nodes, localElapsedSec, legacyStartDelay = 0) {
+        const timeline = computePathTimeline(nodes, legacyStartDelay);
+        const tSec = Math.max(0, Number(localElapsedSec) || 0);
+        const lastIdx = nodes.length - 1;
+        const lastNode = nodes[lastIdx];
 
+        if (tSec >= timeline.carTotalSec) {
+            return {
+                x: lastNode.x,
+                y: lastNode.y,
+                yaw: lastNode.yaw,
+                scale: lastNode.scale,
+                reverse: Boolean(lastNode.reverse),
+                waiting: false,
+                finished: true,
+                hidden: Boolean(lastNode.hidden),
+                waitRemainSec: 0,
+                segIdx: Math.max(0, nodes.length - 2),
+                nodeIdx: lastIdx,
+                progress: 1
+            };
+        }
+
+        const progress = timeline.carTotalSec > 0 ? Math.min(1, tSec / timeline.carTotalSec) : 1;
         let accum = 0;
         for (let i = 0; i < timeline.phases.length; i++) {
             const ph = timeline.phases[i];
             const phaseEnd = accum + ph.duration;
             const isLastPhase = (i === timeline.phases.length - 1);
-            if (targetTime <= phaseEnd || isLastPhase) {
+            if (tSec <= phaseEnd || isLastPhase) {
                 if (ph.type === 'wait') {
                     const node = nodes[ph.nodeIdx];
                     return {
@@ -300,16 +347,17 @@
                         scale: node.scale,
                         reverse: Boolean(node.reverse),
                         waiting: true,
+                        finished: false,
                         hidden: Boolean(node.hidden),
-                        waitRemainSec: Math.max(0, phaseEnd - targetTime),
+                        waitRemainSec: Math.max(0, phaseEnd - tSec),
                         segIdx: Math.min(nodes.length - 2, ph.nodeIdx),
                         nodeIdx: ph.nodeIdx,
-                        progress: clampedProgress
+                        progress
                     };
                 }
-                const localT = ph.duration > 0 ? Math.min(1, Math.max(0, (targetTime - accum) / ph.duration)) : 1;
+                const localT = ph.duration > 0 ? Math.min(1, Math.max(0, (tSec - accum) / ph.duration)) : 1;
                 const n0 = nodes[ph.segIdx];
-                const n1 = nodes[Math.min(nodes.length - 1, ph.segIdx + 1)];
+                const n1 = nodes[Math.min(lastIdx, ph.segIdx + 1)];
                 const isHidden = Boolean(n0.hidden) || (Boolean(n1.hidden) && localT >= 0.98);
                 return {
                     x: n0.x + (n1.x - n0.x) * localT,
@@ -318,17 +366,17 @@
                     scale: n0.scale + (n1.scale - n0.scale) * localT,
                     reverse: Boolean(n1.reverse),
                     waiting: false,
+                    finished: false,
                     hidden: isHidden,
                     waitRemainSec: 0,
                     segIdx: ph.segIdx,
-                    nodeIdx: localT >= 0.5 ? Math.min(nodes.length - 1, ph.segIdx + 1) : ph.segIdx,
-                    progress: clampedProgress
+                    nodeIdx: localT >= 0.5 ? Math.min(lastIdx, ph.segIdx + 1) : ph.segIdx,
+                    progress
                 };
             }
             accum = phaseEnd;
         }
 
-        const lastNode = nodes[nodes.length - 1];
         return {
             x: lastNode.x,
             y: lastNode.y,
@@ -336,10 +384,11 @@
             scale: lastNode.scale,
             reverse: Boolean(lastNode.reverse),
             waiting: false,
+            finished: true,
             hidden: Boolean(lastNode.hidden),
             waitRemainSec: 0,
             segIdx: Math.max(0, nodes.length - 2),
-            nodeIdx: nodes.length - 1,
+            nodeIdx: lastIdx,
             progress: 1
         };
     }
@@ -348,38 +397,12 @@
         const playable = (vehicles || []).filter(v => v && Array.isArray(v.nodes) && v.nodes.length >= 2);
         if (playable.length === 0) return [];
         const shared = computeSharedCycleDuration(playable);
-        const tInCycle = elapsedSec % shared.cycleSec;
-        const t = Math.min(1, tInCycle / shared.travelSec);
-        return playable.map((v, idx) => {
-            const startDelay = normalizeStartDelay(v.startDelay);
-            let sample;
-            if (startDelay > 0 && t < startDelay) {
-                const startNode = v.nodes[0];
-                sample = {
-                    x: startNode.x,
-                    y: startNode.y,
-                    yaw: startNode.yaw,
-                    scale: startNode.scale,
-                    reverse: Boolean(startNode.reverse),
-                    waiting: true,
-                    hidden: Boolean(startNode.hidden),
-                    waitRemainSec: Math.max(0, (startDelay - t) * shared.travelSec),
-                    segIdx: 0,
-                    nodeIdx: 0,
-                    progress: 0
-                };
-            } else {
-                const activeProgress = startDelay > 0
-                    ? Math.min(1, Math.max(0, (t - startDelay) / (1 - startDelay)))
-                    : t;
-                sample = sampleVehicleStateAtProgress(v.nodes, activeProgress);
-            }
-            return {
-                vehicle: v,
-                vehicleIdx: idx,
-                sample
-            };
-        });
+        const tInCycle = Math.max(0, Number(elapsedSec) || 0) % shared.cycleSec;
+        return playable.map((v, idx) => ({
+            vehicle: v,
+            vehicleIdx: idx,
+            sample: sampleVehicleStateAtElapsedSec(v.nodes, tInCycle, v.startDelay)
+        }));
     }
 
     // 繪製地面虛線軌跡（前進段使用該車設定色、倒車段使用橘色警示；隱藏段在播放時不繪製，編輯時以淡化虛線呈現）
@@ -1187,7 +1210,7 @@
                                 ${NODE_WAIT_PRESETS.map(p => `<button type="button" data-mb-node-wait="${p.val}" class="px-1.5 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 active:scale-95">${p.label}</button>`).join('')}
                             </div>
                         </div>
-                        <input id="mbNodeWaitSlider" type="range" min="0" max="5" step="0.5" value="0" class="w-full accent-amber-400">
+                        <input id="mbNodeWaitSlider" type="range" min="0" max="8" step="0.5" value="0" class="w-full accent-amber-400">
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 text-[11px] font-bold">

@@ -854,18 +854,18 @@ function showNavAlert(iconHtml, text, bgColorClass, photoUrl = null) {
     }
     if (navAlertHideTimer) clearTimeout(navAlertHideTimer);
     if (text && typeof text === 'object' && text.isTurnBanner) {
-        // ↱/↰ 轉向預報大型橫幅（對齊 Google 地圖上方導航橫幅寬度與字級比例，車架遠看清晰、不阻擋地圖手勢）
+        // ↱/↰ 轉向預報頂部全寬懸浮大卡片：直接懸浮於頂部列上方，不截斷路名、允許自然換行完整顯示
         const arrowSymbol = text.arrowSymbol || '↱';
         const roadName = typeof text.roadName === 'string' ? text.roadName.trim() : '';
         const distText = typeof text.distText === 'string' ? text.distText.trim() : '';
-        banner.className = `fixed top-[4.5rem] sm:top-[4.75rem] left-1/2 -translate-x-1/2 z-[60] w-[min(90vw,460px)] min-h-[74px] sm:min-h-[84px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/90 pointer-events-none flex items-center justify-between px-4 sm:px-5 py-3 sm:py-3.5 gap-3 overflow-hidden ${bgColorClass || 'bg-blue-600'}`;
+        banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[78px] sm:min-h-[86px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/95 pointer-events-none flex items-center justify-between px-4 sm:px-5 py-3.5 gap-3 ${bgColorClass || 'bg-blue-600'}`;
         if (roadName) {
             banner.innerHTML = `
                 <div class="flex items-center gap-3 min-w-0 flex-1">
-                    <span class="text-[36px] sm:text-[40px] leading-none flex-shrink-0 drop-shadow-md">${arrowSymbol}</span>
-                    <span class="text-[24px] sm:text-[28px] font-black leading-tight tracking-tight truncate min-w-0" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${roadName}</span>
+                    <span class="text-[38px] sm:text-[42px] leading-none flex-shrink-0 drop-shadow-md">${arrowSymbol}</span>
+                    <span class="text-[24px] sm:text-[28px] font-black leading-snug tracking-tight whitespace-normal break-words">${roadName}</span>
                 </div>
-                ${distText ? `<span class="text-[16px] sm:text-[18px] font-black bg-black/30 px-3 py-1 rounded-full whitespace-nowrap flex-shrink-0 border border-white/30">${distText}</span>` : ''}
+                ${distText ? `<span class="text-[16px] sm:text-[18px] font-black bg-black/30 px-3 py-1.5 rounded-full whitespace-nowrap flex-shrink-0 border border-white/35">${distText}</span>` : ''}
             `;
         } else {
             banner.innerHTML = `
@@ -877,33 +877,33 @@ function showNavAlert(iconHtml, text, bgColorClass, photoUrl = null) {
         }
     } else if (text === '') {
         // 🚀 無文字模式 (轉彎專用)：水平置中圓角正方形大圖示
-        banner.className = `fixed top-[4.5rem] left-1/2 -translate-x-1/2 z-[60] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-4 border-white pointer-events-none flex items-center justify-center w-28 h-28 ${bgColorClass}`;
+        banner.className = `fixed top-3 left-1/2 -translate-x-1/2 z-[120] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-4 border-white pointer-events-none flex items-center justify-center w-28 h-28 ${bgColorClass}`;
         banner.innerHTML = `<span class="text-[72px] drop-shadow-lg leading-none">${iconHtml}</span>`;
     } else if (bgColorClass && bgColorClass.includes('amber')) {
-        // ⚠️ 導航／重播模式下的黃色注意路段：大型高對比橫幅（本體 pointer-events-none 不擋手勢，縮圖按鈕維持可點擊放大）
-        banner.className = `fixed top-[4.5rem] sm:top-[4.75rem] left-1/2 -translate-x-1/2 z-[60] w-[min(90vw,460px)] min-h-[74px] sm:min-h-[84px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/90 pointer-events-none flex items-center justify-between px-4 sm:px-5 py-3 gap-3 overflow-hidden ${bgColorClass}`;
+        // ⚠️ 導航／重播模式下的黃色注意路段：頂部全寬懸浮卡片（完整顯示全部文字不截斷，僅縮圖維持可點放大）
+        banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[78px] sm:min-h-[86px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/95 pointer-events-none flex items-center justify-between px-4 sm:px-5 py-3.5 gap-3 ${bgColorClass}`;
         const thumbHtml = photoUrl
-            ? `<button type="button" onclick="openPhotoLightbox(this.querySelector('img').src)" class="pointer-events-auto relative w-[58px] h-[58px] flex-shrink-0 rounded-2xl overflow-hidden border-2 border-white shadow-md active:scale-95 focus:outline-none" title="點擊放大檢視照片">
+            ? `<button type="button" onclick="openPhotoLightbox(this.querySelector('img').src)" class="pointer-events-auto relative w-[60px] h-[60px] flex-shrink-0 rounded-2xl overflow-hidden border-2 border-white shadow-md active:scale-95 focus:outline-none" title="點擊放大檢視照片">
                    <img src="${photoUrl}" alt="提醒縮圖" class="w-full h-full object-cover">
                    <span class="absolute bottom-0.5 right-0.5 bg-black/70 text-white text-[9px] leading-none px-1 py-0.5 rounded pointer-events-none">🔍</span>
                </button>`
             : '';
         banner.innerHTML = `
             <div class="flex items-center gap-3 min-w-0 flex-1">
-                <span class="text-[34px] sm:text-[38px] leading-none flex-shrink-0 drop-shadow-md">${iconHtml}</span>
-                <span class="text-[22px] sm:text-[26px] font-black leading-snug text-left break-words" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">${text}</span>
+                <span class="text-[36px] sm:text-[40px] leading-none flex-shrink-0 drop-shadow-md">${iconHtml}</span>
+                <span class="text-[24px] sm:text-[28px] font-black leading-snug text-left whitespace-normal break-words">${text}</span>
             </div>
             ${thumbHtml}
         `;
     } else {
-        // 🎵 開關音樂、抵達起點等大型提示橫幅：高對比大字級、不擋頂部工具列與地圖手勢
-        banner.className = `fixed top-[4.5rem] sm:top-[4.75rem] left-1/2 -translate-x-1/2 z-[60] w-[min(90vw,460px)] min-h-[72px] sm:min-h-[80px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/90 pointer-events-none flex items-center justify-center px-4 sm:px-5 py-3 gap-3 overflow-hidden ${bgColorClass}`;
+        // 🎵 開關音樂、抵達起點等頂部全寬懸浮提示卡片：完整呈現全部文字、自然換行絕不截斷
+        banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[76px] sm:min-h-[84px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/95 pointer-events-none flex items-center justify-center px-4 sm:px-5 py-3.5 gap-3 ${bgColorClass}`;
         const rawText = String(text || '');
         const hasLeadingIcon = Boolean(iconHtml && rawText.startsWith(iconHtml));
         const cleanText = hasLeadingIcon ? rawText.slice(iconHtml.length).trim() : rawText;
         banner.innerHTML = `
-            ${iconHtml ? `<span class="text-[34px] sm:text-[38px] leading-none flex-shrink-0 drop-shadow-md">${iconHtml}</span>` : ''}
-            <span class="text-[22px] sm:text-[26px] font-black leading-snug text-left break-words drop-shadow-sm" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">${cleanText}</span>
+            ${iconHtml ? `<span class="text-[36px] sm:text-[40px] leading-none flex-shrink-0 drop-shadow-md">${iconHtml}</span>` : ''}
+            <span class="text-[24px] sm:text-[28px] font-black leading-snug text-left whitespace-normal break-words drop-shadow-sm">${cleanText}</span>
         `;
     }
     

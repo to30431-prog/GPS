@@ -1447,6 +1447,9 @@ function openRouteDetail(idx, skipFitBounds = false) {
     if (typeof renderDetailDayScheduleBar === 'function') {
         renderDetailDayScheduleBar(route);
     }
+    if (typeof renderDetailAutoChainBar === 'function') {
+        renderDetailAutoChainBar(route);
+    }
 
     map.getSource('bg-route')?.setData(emptyGeoJSON());
     updateRouteLayers(route.points);
@@ -2160,6 +2163,7 @@ function pushEditUndoSnapshot(route) {
         customPins: JSON.parse(JSON.stringify(route.customPins || [])),
         textLabels: JSON.parse(JSON.stringify(route.textLabels || [])),
         daySegments: JSON.parse(JSON.stringify(route.daySegments || [])),
+        autoChainConfig: route.autoChainConfig ? JSON.parse(JSON.stringify(route.autoChainConfig)) : null,
         selectedEditNodeIdx,
         freehandSpliceStartIdx
     });
@@ -2620,6 +2624,7 @@ function renderDetailDayScheduleBar(route) {
             e.stopPropagation();
             window.activeRoutePreviewWeekday = opt.val;
             renderDetailDayScheduleBar(route);
+            if (typeof renderDetailAutoChainBar === 'function') renderDetailAutoChainBar(route);
             updateRouteLayers(route.points, 0);
         });
         btnsEl.appendChild(btn);
@@ -2851,6 +2856,255 @@ document.getElementById('btnEditorDaySchedule')?.addEventListener('click', (e) =
         return;
     }
     openEditorDaySegmentsModal({ mode: 'list' });
+});
+
+// ==========================================
+// 🔗 自主星期自動接續下一段路線（autoChainConfig）：預覽提示列 ＋ 編輯器設定彈窗
+// ==========================================
+let editorAutoChainModalEl = null;
+
+function renderDetailAutoChainBar(route) {
+    const barEl = document.getElementById('detailAutoChainBar');
+    const textEl = document.getElementById('detailAutoChainText');
+    const toggleBtn = document.getElementById('btnToggleDetailAutoChain');
+    if (!barEl || !textEl || !toggleBtn) return;
+
+    const effectiveDay = typeof getEffectiveRouteWeekday === 'function' ? getEffectiveRouteWeekday() : new Date().getDay();
+    const plan = (route && typeof getActiveAutoChainPlanForRoute === 'function')
+        ? getActiveAutoChainPlanForRoute(route, effectiveDay, true)
+        : null;
+    if (!plan) {
+        barEl.classList.add('hidden');
+        return;
+    }
+
+    barEl.classList.remove('hidden');
+    const routeKey = String(route.id || route.name || '');
+    const isDisabledNow = Boolean(plan.isTemporarilyDisabled);
+    const entrySuffix = plan.entryNodeIdx > 0
+        ? `（自 ${plan.entryLabel} 切入）`
+        : '（從頭開始）';
+    const isSimulated = typeof window.activeRoutePreviewWeekday === 'number';
+    const dayZh = typeof getWeekdayLabelZh === 'function' ? getWeekdayLabelZh(effectiveDay) : '';
+    const dayPrefix = isSimulated ? `週${dayZh}` : '今日';
+
+    if (isDisabledNow) {
+        barEl.className = 'mb-1.5 bg-slate-100 border border-slate-300 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2';
+        textEl.className = 'text-[10.5px] font-bold text-slate-500 line-through leading-snug min-w-0 flex-1 break-words';
+        textEl.textContent = `🔗 ${dayPrefix}自動接續：${plan.targetRoute.name}${entrySuffix}`;
+        toggleBtn.textContent = '已暫停・點此恢復';
+        toggleBtn.className = 'px-2 py-0.5 rounded-lg text-[10px] font-black border bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700 active:scale-95 transition-all whitespace-nowrap flex-shrink-0';
+    } else {
+        barEl.className = 'mb-1.5 bg-indigo-50/90 border border-indigo-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2';
+        textEl.className = 'text-[10.5px] font-black text-indigo-900 leading-snug min-w-0 flex-1 break-words';
+        textEl.textContent = `🔗 ${dayPrefix}自動接續：${plan.targetRoute.name}${entrySuffix}`;
+        toggleBtn.textContent = '當次關閉';
+        toggleBtn.className = 'px-2 py-0.5 rounded-lg text-[10px] font-black border bg-white hover:bg-indigo-100 text-indigo-700 border-indigo-300 active:scale-95 transition-all whitespace-nowrap flex-shrink-0';
+    }
+
+    toggleBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (!window.sessionDisabledAutoChainRouteIds) {
+            window.sessionDisabledAutoChainRouteIds = new Set();
+        }
+        if (window.sessionDisabledAutoChainRouteIds.has(routeKey)) {
+            window.sessionDisabledAutoChainRouteIds.delete(routeKey);
+        } else {
+            window.sessionDisabledAutoChainRouteIds.add(routeKey);
+        }
+        renderDetailAutoChainBar(route);
+    };
+}
+
+function syncEditorAutoChainBtnUI() {
+    const btn = document.getElementById('btnEditorAutoChain');
+    if (!btn) return;
+    const route = typeof getActiveWorkingRoute === 'function' ? getActiveWorkingRoute() : null;
+    const cfg = (route && typeof normalizeAutoChainConfig === 'function')
+        ? normalizeAutoChainConfig(route.autoChainConfig)
+        : null;
+    const isConfigured = Boolean(cfg && cfg.days.length > 0);
+    btn.textContent = isConfigured ? `🔗 自動接續 (${cfg.days.length}天)` : '🔗 自動接續';
+    btn.className = isConfigured
+        ? 'px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap border bg-sky-600 hover:bg-sky-700 text-white border-sky-700'
+        : 'px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap border bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300';
+}
+
+function openEditorAutoChainModal() {
+    const route = typeof getActiveWorkingRoute === 'function' ? getActiveWorkingRoute() : null;
+    if (!route) return;
+
+    if (!editorAutoChainModalEl) {
+        editorAutoChainModalEl = document.createElement('div');
+        editorAutoChainModalEl.id = 'editorAutoChainModal';
+        editorAutoChainModalEl.className = 'hidden fixed inset-0 bg-black/70 flex items-center justify-center p-4 pointer-events-auto';
+        editorAutoChainModalEl.style.zIndex = '100009';
+        document.body.appendChild(editorAutoChainModalEl);
+        editorAutoChainModalEl.addEventListener('click', (e) => {
+            if (e.target === editorAutoChainModalEl) {
+                editorAutoChainModalEl.classList.add('hidden');
+            }
+        });
+    }
+
+    const closeModal = () => editorAutoChainModalEl.classList.add('hidden');
+    const curCfg = (typeof normalizeAutoChainConfig === 'function')
+        ? normalizeAutoChainConfig(route.autoChainConfig)
+        : null;
+
+    const currentRouteIdStr = String(route.id || '');
+    const candidateRoutes = (Array.isArray(savedRoutes) ? savedRoutes : []).filter(r =>
+        r && String(r.id || '') !== currentRouteIdStr && Array.isArray(r.points) && r.points.length >= 2
+    );
+    const selectedTargetId = curCfg?.targetRouteId || '';
+    const activeDays = new Set(curCfg && curCfg.days.length > 0 ? curCfg.days : [1, 2, 3, 4, 5, 6]);
+    const dayOrder = [1, 2, 3, 4, 5, 6, 0];
+    const dayLabels = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 0: '日' };
+
+    const routeOptionsHtml = [
+        `<option value="">無（跑完結束）</option>`,
+        ...candidateRoutes.map(r => {
+            const rid = String(r.id || '');
+            const selected = (rid && rid === selectedTargetId) || (!selectedTargetId && curCfg?.targetRouteName && r.name === curCfg.targetRouteName);
+            const safeName = String(r.name || '未命名路線').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            return `<option value="${rid}" ${selected ? 'selected' : ''}>${safeName}</option>`;
+        })
+    ].join('');
+
+    const dayChecksHtml = dayOrder.map(d => `
+        <label class="cursor-pointer select-none">
+            <input type="checkbox" data-chain-day="${d}" class="peer sr-only" ${activeDays.has(d) ? 'checked' : ''}>
+            <span class="flex items-center justify-center py-2 rounded-xl border text-xs font-black transition-all peer-checked:bg-sky-600 peer-checked:text-white peer-checked:border-sky-600 bg-white text-slate-600 border-slate-200 hover:bg-sky-50">
+                週${dayLabels[d]}
+            </span>
+        </label>
+    `).join('');
+
+    editorAutoChainModalEl.innerHTML = `
+        <div class="bg-white rounded-3xl shadow-2xl w-full max-w-sm p-4 border border-sky-200 space-y-3.5">
+            <div class="flex items-center justify-between gap-2">
+                <div>
+                    <h3 class="text-sm font-black text-slate-900">🔗 跑完自動接續排程</h3>
+                    <p class="text-[11px] font-bold text-slate-500 mt-0.5">不更動原路線座標，跑完終點時依星期自動接續</p>
+                </div>
+                <button type="button" id="btnCloseAutoChainModal" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-black">✕</button>
+            </div>
+
+            <div class="space-y-1.5">
+                <label class="text-[11px] font-black text-slate-700 block">1. 接續目標路線</label>
+                <select id="autoChainTargetSelect" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-extrabold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500">
+                    ${routeOptionsHtml}
+                </select>
+            </div>
+
+            <div id="autoChainDetailSection" class="space-y-3">
+                <div class="space-y-1.5">
+                    <label class="text-[11px] font-black text-slate-700 block">2. 生效星期勾選（未勾選的星期維持原結束提示）</label>
+                    <div class="grid grid-cols-7 gap-1">
+                        ${dayChecksHtml}
+                    </div>
+                </div>
+
+                <div class="space-y-1.5">
+                    <label class="text-[11px] font-black text-slate-700 block">3. 切入起點標記（跳過該標記之前的區段）</label>
+                    <select id="autoChainEntryMarkerSelect" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-extrabold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500">
+                        <option value="">從頭開始（原始起點）</option>
+                    </select>
+                    <p id="autoChainEntryHint" class="text-[10.5px] font-bold text-slate-400">可從目標路線既有的站牌、提醒點、音樂點或插釘切入</p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 pt-1">
+                <button type="button" id="btnCancelAutoChain" class="py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">取消</button>
+                <button type="button" id="btnSaveAutoChain" class="py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-black text-xs shadow-md">💾 儲存接續設定</button>
+            </div>
+        </div>
+    `;
+
+    const targetSel = editorAutoChainModalEl.querySelector('#autoChainTargetSelect');
+    const detailSection = editorAutoChainModalEl.querySelector('#autoChainDetailSection');
+    const entrySel = editorAutoChainModalEl.querySelector('#autoChainEntryMarkerSelect');
+    const entryHint = editorAutoChainModalEl.querySelector('#autoChainEntryHint');
+
+    let currentMarkerOptions = [];
+    const refreshEntryMarkerDropdown = (preserveKey = '') => {
+        const tId = String(targetSel?.value || '').trim();
+        const hasTarget = Boolean(tId);
+        if (detailSection) detailSection.classList.toggle('opacity-45', !hasTarget);
+        if (detailSection) detailSection.classList.toggle('pointer-events-none', !hasTarget);
+
+        const targetRoute = candidateRoutes.find(r => String(r.id || '') === tId) || null;
+        currentMarkerOptions = (targetRoute && typeof getRouteEntryMarkerOptions === 'function')
+            ? getRouteEntryMarkerOptions(targetRoute)
+            : [];
+
+        if (entrySel) {
+            entrySel.innerHTML = `<option value="">從頭開始（原始起點）</option>` + currentMarkerOptions.map(m => {
+                const safeLabel = String(m.label || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const isSel = preserveKey && m.key === preserveKey;
+                return `<option value="${m.key}" ${isSel ? 'selected' : ''}>${safeLabel}</option>`;
+            }).join('');
+        }
+        if (entryHint) {
+            entryHint.textContent = !hasTarget
+                ? '選擇接續目標路線後即可設定生效星期與切入起點標記'
+                : (currentMarkerOptions.length > 0
+                    ? `已載入「${targetRoute.name}」共 ${currentMarkerOptions.length} 處既有標記`
+                    : `「${targetRoute.name}」目前無標記，將自動從原始起點開始`);
+        }
+    };
+
+    refreshEntryMarkerDropdown(curCfg?.entryMarkerKey || '');
+    targetSel?.addEventListener('change', () => refreshEntryMarkerDropdown(''));
+    editorAutoChainModalEl.querySelector('#btnCloseAutoChainModal')?.addEventListener('click', closeModal);
+    editorAutoChainModalEl.querySelector('#btnCancelAutoChain')?.addEventListener('click', closeModal);
+    editorAutoChainModalEl.querySelector('#btnSaveAutoChain')?.addEventListener('click', () => {
+        const tId = String(targetSel?.value || '').trim();
+        pushEditUndoSnapshot(route);
+
+        if (!tId) {
+            route.autoChainConfig = null;
+        } else {
+            const targetRoute = candidateRoutes.find(r => String(r.id || '') === tId);
+            const selectedDays = [];
+            editorAutoChainModalEl.querySelectorAll('input[data-chain-day]:checked').forEach(cb => {
+                selectedDays.push(Number(cb.dataset.chainDay));
+            });
+            const selectedEntryKey = String(entrySel?.value || '').trim();
+            const matchedMarker = currentMarkerOptions.find(m => m.key === selectedEntryKey) || null;
+
+            route.autoChainConfig = {
+                targetRouteId: tId,
+                targetRouteName: targetRoute ? String(targetRoute.name || '') : '',
+                days: selectedDays,
+                entryMarkerKey: matchedMarker ? matchedMarker.key : '',
+                entryMarkerLabel: matchedMarker ? matchedMarker.shortLabel : '',
+                entryLng: matchedMarker ? matchedMarker.lng : null,
+                entryLat: matchedMarker ? matchedMarker.lat : null
+            };
+        }
+
+        // 同步更新按鈕狀態與預覽提示
+        syncEditorAutoChainBtnUI();
+        const promptEl = document.getElementById('editPromptText');
+        if (promptEl) {
+            if (!route.autoChainConfig) {
+                promptEl.innerText = '🔗 已清除自動接續排程（跑完維持原結束提示）';
+            } else {
+                const daysZh = typeof formatDaySegmentDaysZh === 'function' ? formatDaySegmentDaysZh(route.autoChainConfig.days) : '';
+                const entryDesc = route.autoChainConfig.entryMarkerLabel ? `自「${route.autoChainConfig.entryMarkerLabel}」切入` : '從頭開始';
+                promptEl.innerText = `🔗 已設定週${daysZh}接續「${route.autoChainConfig.targetRouteName}」（${entryDesc}）`;
+            }
+        }
+        closeModal();
+    });
+
+    editorAutoChainModalEl.classList.remove('hidden');
+}
+
+document.getElementById('btnEditorAutoChain')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openEditorAutoChainModal();
 });
 
 // 🛡️ 依既有標記（時刻站牌 / 黃色提醒點 / 音樂事件）原始經緯度重新匹配最近節點索引，避免點數增減造成標記飄移
@@ -3845,6 +4099,7 @@ function setEditSubMode(mode) {
         if (mode === 'path') {
             syncEditorAutoSnapRoadUI();
             if (typeof syncEditorDayScheduleBtnUI === 'function') syncEditorDayScheduleBtnUI();
+            if (typeof syncEditorAutoChainBtnUI === 'function') syncEditorAutoChainBtnUI();
         } else if (typeof cancelEditorDaySegmentPick === 'function') {
             cancelEditorDaySegmentPick();
         }

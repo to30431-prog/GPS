@@ -455,8 +455,28 @@ document.getElementById('startReplayBtn').onclick = () => {
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
 
     const replayMaxIdx = route.points.length - 1;
-    const initialReplayProgress = skipReplayInactiveProgress(0, replayMaxIdx, replayInactiveDayEdgeMask);
+    let chainEntryNodeIdx = 0;
+    if (window.pendingAutoChainStart && String(window.pendingAutoChainStart.routeId) === String(route.id)) {
+        chainEntryNodeIdx = Math.min(Math.max(0, Number(window.pendingAutoChainStart.entryNodeIdx) || 0), Math.max(0, replayMaxIdx - 1));
+        window.pendingAutoChainStart = null;
+    } else {
+        window.pendingAutoChainStart = null;
+        window.autoChainVisitedRouteIds?.clear();
+    }
+    const initialReplayProgress = skipReplayInactiveProgress(chainEntryNodeIdx, replayMaxIdx, replayInactiveDayEdgeMask);
     const initialReplayIdx = Math.floor(initialReplayProgress);
+    if (initialReplayIdx > 0 && Array.isArray(replayVoiceEvents)) {
+        replayVoiceEvents.forEach(ev => {
+            if (typeof ev.ptIdx === 'number' && ev.ptIdx < initialReplayIdx) {
+                ev.played = true;
+                ev.prePlayed = true;
+                if (ev.sourceEvent) {
+                    ev.sourceEvent.played = true;
+                    ev.sourceEvent.prePlayed = true;
+                }
+            }
+        });
+    }
     resetReplayTurnsState(route.points, initialReplayIdx);
 
     // 初始狀態：若起點即為今日免進支線，自動從第一個今日有效節點開始
@@ -615,7 +635,31 @@ function playbackLoop(timestamp) {
     if (playProgress >= maxIdx) {
         playProgress = maxIdx; renderInterpolatedStep(playProgress, true);
         playbackSlider.value = Math.round(playProgress * 100);
-        stopSmoothPlayback(); playPauseBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
+        stopSmoothPlayback();
+        // 🔗 自主星期自動接續下一段路線（重播複習）
+        const replayChainPlan = (!window.isFurnitureNavOrReplayActive && typeof getActiveAutoChainPlanForRoute === 'function')
+            ? getActiveAutoChainPlanForRoute(route)
+            : null;
+        if (replayChainPlan && !window.autoChainVisitedRouteIds?.has(String(replayChainPlan.targetRoute.id))) {
+            window.autoChainVisitedRouteIds?.add(String(route.id));
+            speakText('本段完成，自動接續下一段');
+            const entrySuffix = replayChainPlan.entryNodeIdx > 0 ? `（自 ${replayChainPlan.entryLabel} 切入）` : '';
+            showNavAlert('🔗', `本段完成，自動接續：${replayChainPlan.targetRoute.name}${entrySuffix}`, 'bg-indigo-600');
+            selectedRouteIdx = replayChainPlan.targetIdx;
+            window.pendingAutoChainStart = {
+                routeId: replayChainPlan.targetRoute.id,
+                entryNodeIdx: replayChainPlan.entryNodeIdx,
+                entryLabel: replayChainPlan.entryLabel,
+                fromChain: true
+            };
+            setTimeout(() => {
+                if (!document.getElementById('playbackUI')?.classList.contains('hidden')) {
+                    document.getElementById('startReplayBtn')?.click();
+                }
+            }, 900);
+            return;
+        }
+        playPauseBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
         return;
     }
 
@@ -1885,13 +1929,61 @@ document.getElementById('startFollowBtn').onclick = async () => {
         document.getElementById('tacticalTimePanel').classList.add('hidden');
     }
 
-    let currentTrackIndex = 0;
-    let currentMatchIdx = 0;
-    let initialStartMatchIdx = 0;
+    let chainStartInfo = null;
+    if (isGeneralFollowNav && window.pendingAutoChainStart && String(window.pendingAutoChainStart.routeId) === String(route.id)) {
+        chainStartInfo = window.pendingAutoChainStart;
+        window.pendingAutoChainStart = null;
+    } else {
+        window.pendingAutoChainStart = null;
+        window.autoChainVisitedRouteIds?.clear();
+    }
+    const chainEntryIdx = chainStartInfo
+        ? Math.min(Math.max(0, Number(chainStartInfo.entryNodeIdx) || 0), Math.max(0, pts.length - 2))
+        : 0;
+    let chainEntryMatchIdx = 0;
+    if (chainEntryIdx > 0 && followMatchSegments.length > 0) {
+        const foundMatch = followMatchSegments.findIndex(seg => seg.origIdx >= chainEntryIdx);
+        chainEntryMatchIdx = foundMatch >= 0 ? foundMatch : Math.max(0, followMatchSegments.length - 1);
+        if (visitedSegFlags) {
+            for (let k = 0; k < chainEntryMatchIdx; k++) {
+                visitedSegFlags[k] = 2; // 2 = 自動接續指定切入點前之區段，跳過不導航亦不觸發漏段警告
+            }
+        }
+    }
+    if (chainEntryIdx > 0) {
+        precomputedTurns.forEach(t => {
+            if (t.turnIdx < chainEntryIdx) {
+                t.announced = true;
+                triggeredTurnIndices.add(t.turnIdx);
+            }
+        });
+        if (Array.isArray(mappedEvents)) {
+            mappedEvents.forEach(ev => {
+                if (typeof ev.ptIdx === 'number' && ev.ptIdx < chainEntryIdx) {
+                    ev.played = true;
+                    ev.prePlayed = true;
+                    if (ev.sourceEvent) {
+                        ev.sourceEvent.played = true;
+                        ev.sourceEvent.prePlayed = true;
+                    }
+                }
+            });
+        }
+        if (Array.isArray(window.stopsQueue) && window.stopsQueue.length > 0) {
+            while (window.currentStopIndex < window.stopsQueue.length && window.stopsQueue[window.currentStopIndex].ptIdx < chainEntryIdx) {
+                window.currentStopIndex++;
+            }
+            updateTacticalDisplay();
+        }
+    }
+
+    let currentTrackIndex = chainEntryIdx;
+    let currentMatchIdx = chainEntryMatchIdx;
+    let initialStartMatchIdx = chainEntryMatchIdx;
     let firstVisitedMatchIdx = -1;
     let activeUndoGuideTarget = null;
     let undoGuideRequestSeq = 0;
-    let hasInitializedTrackIndex = false;
+    let hasInitializedTrackIndex = chainEntryIdx > 0;
     let isSnappedToRoute = false;
     let offRouteStreakCount = 0;
     let offRouteFirstExceedMs = 0;
@@ -2046,12 +2138,12 @@ document.getElementById('startFollowBtn').onclick = async () => {
         undoProgressBtn.onclick = null;
     }
 
-    window.activeFollowCurrentTrackIndex = 0;
-    updateProgressRouteLayers(route.points, 0, null, 0);
+    window.activeFollowCurrentTrackIndex = chainEntryIdx;
+    updateProgressRouteLayers(route.points, chainEntryIdx, null, 0);
     clearFollowSkippedSegmentsLayer();
     clearFollowUndoGuideLayer();
     if (isGeneralFollowNav) {
-        updateFollowDirectionArrows(followMatchSegments, 0, 0);
+        updateFollowDirectionArrows(followMatchSegments, chainEntryMatchIdx, 0);
     } else {
         clearFollowDirectionArrows();
     }
@@ -2061,9 +2153,16 @@ document.getElementById('startFollowBtn').onclick = async () => {
     } else {
         renderRouteMarkers(route);
         showRouteProgressHud(route);
+        if (chainEntryIdx > 0) {
+            const initProgHud = computeFollowActiveProgress(chainEntryIdx);
+            updateRouteProgressHud(initProgHud.idx, initProgHud.total);
+        }
     }
     setCameraFollow(true);
-    window.ApproachNav?.onFollowStart(route, lastKnownLngLat);
+    const chainEntryLngLat = (chainEntryIdx > 0 && pts[chainEntryIdx])
+        ? [pts[chainEntryIdx].lng, pts[chainEntryIdx].lat]
+        : null;
+    window.ApproachNav?.onFollowStart(route, lastKnownLngLat, chainEntryLngLat, Boolean(chainStartInfo?.fromChain));
 
     // 🚀 按下導航瞬間，強制將鏡頭拉近到「實戰特寫視角」並傾斜
     const initBearing = isHeadingUpMode ? currentHeading : 0;
@@ -2511,11 +2610,34 @@ document.getElementById('startFollowBtn').onclick = async () => {
             // 條件 2（實際距離門檻）：車輛與終點 E 的實際直線距離 < 25 公尺
             const distToEnd = getDistanceKm(lng, lat, pts[totalPoints - 1].lng, pts[totalPoints - 1].lat) * 1000;
 
-            // 雙重鎖定：必須同時滿足「已進入路線尾段進度」與「距終點 E < 25m」才可播報導航結束
+            // 雙重鎖定：必須同時滿足「已進入路線尾段進度」與「距終點 E < 25m」才可播報導航結束或自動接續下一段
             if (isAtRouteTail && distToEnd < 25) {
-                speakText("已抵達路線終點，本次清運任務結束，辛苦了！");
                 hasAnnouncedEnd = true;
-                document.getElementById('tacticalTimePanel').classList.add('hidden');
+                const followChainPlan = (isGeneralFollowNav && typeof getActiveAutoChainPlanForRoute === 'function')
+                    ? getActiveAutoChainPlanForRoute(route, activeFollowWeekday)
+                    : null;
+                if (followChainPlan && !window.autoChainVisitedRouteIds?.has(String(followChainPlan.targetRoute.id))) {
+                    window.autoChainVisitedRouteIds?.add(String(route.id));
+                    autoWakeScreen();
+                    speakText('本段完成，自動接續下一段');
+                    const entrySuffix = followChainPlan.entryNodeIdx > 0 ? `（自 ${followChainPlan.entryLabel} 切入）` : '';
+                    showNavAlert('🔗', `本段完成，自動接續：${followChainPlan.targetRoute.name}${entrySuffix}`, 'bg-emerald-600');
+                    selectedRouteIdx = followChainPlan.targetIdx;
+                    window.pendingAutoChainStart = {
+                        routeId: followChainPlan.targetRoute.id,
+                        entryNodeIdx: followChainPlan.entryNodeIdx,
+                        entryLabel: followChainPlan.entryLabel,
+                        fromChain: true
+                    };
+                    setTimeout(() => {
+                        if (followWatchId !== null) {
+                            document.getElementById('startFollowBtn')?.click();
+                        }
+                    }, 900);
+                } else {
+                    speakText("已抵達路線終點，本次清運任務結束，辛苦了！");
+                    document.getElementById('tacticalTimePanel').classList.add('hidden');
+                }
             }
         }
 

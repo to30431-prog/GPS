@@ -506,7 +506,8 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             brushStrokes: Array.isArray(r.brushStrokes) ? r.brushStrokes : [],
             customPins: Array.isArray(r.customPins) ? r.customPins : [],
             textLabels: Array.isArray(r.textLabels) ? r.textLabels : [],
-            daySegments: Array.isArray(r.daySegments) ? r.daySegments : []
+            daySegments: Array.isArray(r.daySegments) ? r.daySegments : [],
+            autoChainConfig: r.autoChainConfig ? JSON.parse(JSON.stringify(r.autoChainConfig)) : null
         };
 
         const syncPreviewDetailCardIfVisible = () => {
@@ -775,7 +776,8 @@ function previewPendingRoute(pendingIdx) {
         brushStrokes: JSON.parse(JSON.stringify(pr.brushStrokes || [])),
         customPins: JSON.parse(JSON.stringify(pr.customPins || [])),
         textLabels: JSON.parse(JSON.stringify(pr.textLabels || [])),
-        daySegments: JSON.parse(JSON.stringify(pr.daySegments || []))
+        daySegments: JSON.parse(JSON.stringify(pr.daySegments || [])),
+        autoChainConfig: pr.autoChainConfig ? JSON.parse(JSON.stringify(pr.autoChainConfig)) : null
     };
 
     // 確保距離、方位角與標記索引同步
@@ -1242,7 +1244,8 @@ function cloneCloudRouteForLocal(cr, existingLocal = null) {
         brushStrokes: JSON.parse(JSON.stringify(cr.brushStrokes || [])),
         customPins: JSON.parse(JSON.stringify(cr.customPins || [])),
         textLabels: JSON.parse(JSON.stringify(cr.textLabels || [])),
-        daySegments: JSON.parse(JSON.stringify(cr.daySegments || []))
+        daySegments: JSON.parse(JSON.stringify(cr.daySegments || [])),
+        autoChainConfig: cr.autoChainConfig ? JSON.parse(JSON.stringify(cr.autoChainConfig)) : null
     };
 }
 

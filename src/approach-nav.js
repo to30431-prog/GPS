@@ -2476,14 +2476,17 @@
     // 13. 對外掛載介面（供 navigation.js / map-core.js / config-state.js 最小限度呼叫）
     // ==========================================
     const ApproachNavAPI = {
-        onFollowStart(route, currentLngLat) {
+        onFollowStart(route, currentLngLat, overrideStartLngLat = null, autoStartIfFar = false) {
             stopFreeNavigationCompletely();
             exitApproachToWaitingOrFollow(true);
             if (!route || !Array.isArray(route.points) || route.points.length === 0) return;
 
             isFollowSessionActive = true;
             activeTargetRoute = route;
-            targetStartLngLat = [Number(route.points[0].lng), Number(route.points[0].lat)];
+            const hasOverrideStart = Array.isArray(overrideStartLngLat) && overrideStartLngLat.length >= 2 && isValidLngLat(overrideStartLngLat[0], overrideStartLngLat[1]);
+            targetStartLngLat = hasOverrideStart
+                ? [Number(overrideStartLngLat[0]), Number(overrideStartLngLat[1])]
+                : [Number(route.points[0].lng), Number(route.points[0].lat)];
             hasSpokenNearStart80m = false;
 
             const validOrigin = resolveValidGpsOrigin();
@@ -2501,7 +2504,9 @@
                     targetStartLngLat[0], targetStartLngLat[1]
                 );
                 lastDistToStartM = distM;
-                if (distM > MANUAL_PROMPT_THRESHOLD_M) {
+                if (autoStartIfFar && distM > ARRIVE_START_SWITCH_DIST_M) {
+                    startApproachGuidance();
+                } else if (distM > MANUAL_PROMPT_THRESHOLD_M) {
                     showPromptButton(distM);
                 }
             }

@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.20';
+const APP_VERSION = 'v4.21';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.20
+// 確保畫面上所有版本號膠囊同步顯示為 v4.21
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -94,6 +94,193 @@ function buildInactiveDayEdgeMaskForRoute(route, weekday = getEffectiveRouteWeek
         }
     }
     return mask;
+}
+
+// ==========================================
+// 🔗 自主星期自動接續下一段路線（autoChainConfig）共用工具函數
+// - 儲存為獨立屬性 route.autoChainConfig，絕不更動原路線 points / events / stops 資料
+// ==========================================
+window.sessionDisabledAutoChainRouteIds = window.sessionDisabledAutoChainRouteIds || new Set();
+window.pendingAutoChainStart = null;
+window.autoChainVisitedRouteIds = window.autoChainVisitedRouteIds || new Set();
+
+function normalizeAutoChainConfig(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const targetRouteId = raw.targetRouteId !== undefined && raw.targetRouteId !== null
+        ? String(raw.targetRouteId).trim()
+        : '';
+    const targetRouteName = typeof raw.targetRouteName === 'string' ? raw.targetRouteName.trim() : '';
+    if (!targetRouteId && !targetRouteName) return null;
+    const rawDays = Array.isArray(raw.days) ? raw.days : [];
+    const cleanDays = Array.from(new Set(rawDays.map(d => Number(d)).filter(d => Number.isInteger(d) && d >= 0 && d <= 6)));
+    return {
+        targetRouteId,
+        targetRouteName,
+        days: cleanDays,
+        entryMarkerKey: typeof raw.entryMarkerKey === 'string' ? raw.entryMarkerKey.trim() : '',
+        entryMarkerLabel: typeof raw.entryMarkerLabel === 'string' ? raw.entryMarkerLabel.trim() : '',
+        entryLng: (typeof raw.entryLng === 'number' && isFinite(raw.entryLng)) ? raw.entryLng : null,
+        entryLat: (typeof raw.entryLat === 'number' && isFinite(raw.entryLat)) ? raw.entryLat : null
+    };
+}
+
+function findNearestRoutePointIndex(points, lng, lat) {
+    if (!Array.isArray(points) || points.length === 0) return 0;
+    if (typeof lng !== 'number' || typeof lat !== 'number' || !isFinite(lng) || !isFinite(lat)) return 0;
+    const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    let bestIdx = 0;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        if (!p || typeof p.lng !== 'number' || typeof p.lat !== 'number') continue;
+        const dLng = (p.lng - lng) * cosLat;
+        const dLat = p.lat - lat;
+        const dSq = dLng * dLng + dLat * dLat;
+        if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
+
+function getRouteEntryMarkerOptions(targetRoute) {
+    if (!targetRoute || !Array.isArray(targetRoute.points) || targetRoute.points.length === 0) return [];
+    const pts = targetRoute.points;
+    const options = [];
+
+    // 1. 藍色時刻定點站牌 (points[i].is_stop)
+    for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (p && p.is_stop === true) {
+            const stopName = String(p.stop_name || `定點站牌 #${i + 1}`).trim();
+            const timePart = p.scheduled_time ? ` (${p.scheduled_time})` : '';
+            options.push({
+                key: `stop_${i}`,
+                label: `⏱️ ${stopName}${timePart}`,
+                shortLabel: stopName,
+                lng: p.lng,
+                lat: p.lat,
+                ptIdx: i
+            });
+        }
+    }
+
+    // 2. 路線事件標記（黃色注意提醒、開關音樂）
+    if (Array.isArray(targetRoute.events)) {
+        targetRoute.events.forEach((ev, idx) => {
+            if (!ev || typeof ev.lng !== 'number' || typeof ev.lat !== 'number') return;
+            const icon = ev.type === 'music_on' ? '🎵' : (ev.type === 'music_off' ? '🔇' : '⚠️');
+            const fallbackName = ev.type === 'music_on' ? '開啟音樂點' : (ev.type === 'music_off' ? '關閉音樂點' : `提醒點 #${idx + 1}`);
+            const noteText = String(ev.note || fallbackName).trim().slice(0, 28);
+            const ptIdx = (typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < pts.length)
+                ? ev.ptIdx
+                : findNearestRoutePointIndex(pts, ev.lng, ev.lat);
+            options.push({
+                key: `event_${idx}`,
+                label: `${icon} ${noteText}`,
+                shortLabel: noteText,
+                lng: ev.lng,
+                lat: ev.lat,
+                ptIdx
+            });
+        });
+    }
+
+    // 3. 引線備忘框 (callouts)
+    if (Array.isArray(targetRoute.callouts)) {
+        targetRoute.callouts.forEach((c, idx) => {
+            if (!c) return;
+            const lng = typeof c.anchorLng === 'number' ? c.anchorLng : c.lng;
+            const lat = typeof c.anchorLat === 'number' ? c.anchorLat : c.lat;
+            if (typeof lng !== 'number' || typeof lat !== 'number') return;
+            const text = String(c.text || `備忘 #${idx + 1}`).trim().slice(0, 28);
+            options.push({
+                key: `callout_${idx}`,
+                label: `📌 ${text}`,
+                shortLabel: text,
+                lng,
+                lat,
+                ptIdx: findNearestRoutePointIndex(pts, lng, lat)
+            });
+        });
+    }
+
+    // 4. 自訂插釘 (customPins)
+    if (Array.isArray(targetRoute.customPins)) {
+        targetRoute.customPins.forEach((pin, idx) => {
+            if (!pin || typeof pin.lng !== 'number' || typeof pin.lat !== 'number') return;
+            const text = String(pin.label || pin.name || pin.note || `插釘 #${idx + 1}`).trim().slice(0, 28);
+            options.push({
+                key: `pin_${idx}`,
+                label: `📍 ${text}`,
+                shortLabel: text,
+                lng: pin.lng,
+                lat: pin.lat,
+                ptIdx: findNearestRoutePointIndex(pts, pin.lng, pin.lat)
+            });
+        });
+    }
+
+    options.sort((a, b) => (a.ptIdx || 0) - (b.ptIdx || 0));
+    return options;
+}
+
+function findChainTargetRouteIndex(config, currentRouteId = null) {
+    if (!config || !Array.isArray(savedRoutes)) return -1;
+    const curIdStr = currentRouteId !== null && currentRouteId !== undefined ? String(currentRouteId) : '';
+    if (config.targetRouteId) {
+        const byId = savedRoutes.findIndex(r => r && String(r.id) === config.targetRouteId && String(r.id) !== curIdStr);
+        if (byId >= 0) return byId;
+    }
+    if (config.targetRouteName) {
+        const byName = savedRoutes.findIndex(r => r && String(r.name || '').trim() === config.targetRouteName && String(r.id) !== curIdStr);
+        if (byName >= 0) return byName;
+    }
+    return -1;
+}
+
+function resolveChainEntryNodeIndex(targetRoute, config) {
+    if (!targetRoute || !Array.isArray(targetRoute.points) || targetRoute.points.length < 2) return 0;
+    if (!config || !config.entryMarkerKey) return 0;
+    const maxStartIdx = Math.max(0, targetRoute.points.length - 2);
+    const markerOptions = getRouteEntryMarkerOptions(targetRoute);
+    const matched = markerOptions.find(m => m.key === config.entryMarkerKey)
+        || (config.entryMarkerLabel ? markerOptions.find(m => m.label === config.entryMarkerLabel || m.shortLabel === config.entryMarkerLabel) : null);
+    if (matched && typeof matched.ptIdx === 'number') {
+        return Math.min(Math.max(0, matched.ptIdx), maxStartIdx);
+    }
+    if (typeof config.entryLng === 'number' && typeof config.entryLat === 'number') {
+        return Math.min(Math.max(0, findNearestRoutePointIndex(targetRoute.points, config.entryLng, config.entryLat)), maxStartIdx);
+    }
+    return 0;
+}
+
+function getActiveAutoChainPlanForRoute(route, weekday = getEffectiveRouteWeekday(), ignoreSessionBypass = false) {
+    if (!route) return null;
+    const cfg = normalizeAutoChainConfig(route.autoChainConfig);
+    if (!cfg || cfg.days.length === 0 || !cfg.days.includes(weekday)) return null;
+    const routeKey = String(route.id || route.name || '');
+    const isTemporarilyDisabled = Boolean(window.sessionDisabledAutoChainRouteIds?.has(routeKey));
+    if (!ignoreSessionBypass && isTemporarilyDisabled) return null;
+
+    const targetIdx = findChainTargetRouteIndex(cfg, route.id);
+    if (targetIdx < 0 || !savedRoutes[targetIdx]) return null;
+    const targetRoute = savedRoutes[targetIdx];
+    if (!Array.isArray(targetRoute.points) || targetRoute.points.length < 2) return null;
+
+    const entryNodeIdx = resolveChainEntryNodeIndex(targetRoute, cfg);
+    const entryLabel = cfg.entryMarkerKey
+        ? (cfg.entryMarkerLabel || `節點 #${entryNodeIdx + 1}`)
+        : '從頭開始';
+    return {
+        config: cfg,
+        targetIdx,
+        targetRoute,
+        entryNodeIdx,
+        entryLabel,
+        isTemporarilyDisabled
+    };
 }
 
 // ==========================================

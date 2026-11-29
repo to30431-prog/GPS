@@ -2385,7 +2385,10 @@ const VoiceQueue = {
             }
             const u = new SpeechSynthesisUtterance(nextText);
             u.lang = 'zh-TW';
-            u.rate = clampNum(systemNavConfig.voiceRate, 0.8, 1.5, DEFAULT_SYSTEM_CONFIG.voiceRate);
+            const baseRate = clampNum(systemNavConfig.voiceRate, 0.8, 1.5, DEFAULT_SYSTEM_CONFIG.voiceRate);
+            u.rate = (typeof this.rateOverride === 'number' && Number.isFinite(this.rateOverride) && this.rateOverride > 0)
+                ? clampNum(this.rateOverride, 0.8, 3.0, baseRate)
+                : baseRate;
 
             let finished = false;
             const onComplete = () => {
@@ -2429,6 +2432,20 @@ const VoiceQueue = {
             window.BgmPlayer?.setVoiceDucking(false);
             this.processNext();
         }
+    },
+
+    rateOverride: null,
+
+    setRateOverride(rate) {
+        if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
+            this.rateOverride = clampNum(rate, 0.8, 3.0, DEFAULT_SYSTEM_CONFIG.voiceRate);
+        } else {
+            this.rateOverride = null;
+        }
+    },
+
+    clearRateOverride() {
+        this.rateOverride = null;
     },
 
     clear() {

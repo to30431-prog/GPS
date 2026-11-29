@@ -8,8 +8,134 @@ let animFrameId = null, isPlaying = false, playProgress = 0, lastFrameTime = 0;
 let replayVoiceEvents = [];
 let replayCumMeters = [];
 let replayInactiveDayEdgeMask = null;
+let replayPrecomputedTurns = [];
+let replayTriggeredTurnIndices = new Set();
+let replayLastAnnouncedRoadName = '';
 const speedOptions = [1, 2, 4, 6];
 let speedMultiplier = 1;
+
+function syncReplayVoiceRate() {
+    if (!window.VoiceQueue || typeof window.VoiceQueue.setRateOverride !== 'function') return;
+    if (!isReplaying || !isPlaying) {
+        window.VoiceQueue.clearRateOverride();
+        return;
+    }
+    const baseRate = clampNum(systemNavConfig.voiceRate, 0.8, 1.5, DEFAULT_SYSTEM_CONFIG.voiceRate);
+    if (speedMultiplier <= 1) {
+        window.VoiceQueue.clearRateOverride();
+    } else {
+        const scaledRate = Math.min(3.0, Number((baseRate * speedMultiplier).toFixed(2)));
+        window.VoiceQueue.setRateOverride(scaledRate);
+    }
+}
+
+function restoreReplayVoiceRate() {
+    if (window.VoiceQueue && typeof window.VoiceQueue.clearRateOverride === 'function') {
+        window.VoiceQueue.clearRateOverride();
+    }
+}
+
+function resetReplayTurnsState(pts, startTrackIdx = 0) {
+    replayTriggeredTurnIndices.clear();
+    replayLastAnnouncedRoadName = '';
+    if (!Array.isArray(replayPrecomputedTurns) || replayPrecomputedTurns.length === 0) return;
+    const safeStartIdx = Math.max(0, Math.floor(startTrackIdx || 0));
+    replayPrecomputedTurns.forEach(t => {
+        const isInInactiveBranch = Boolean(
+            replayInactiveDayEdgeMask &&
+            (replayInactiveDayEdgeMask[t.turnIdx] === 1 || replayInactiveDayEdgeMask[t.afterIdx] === 1)
+        );
+        if (isInInactiveBranch || t.turnIdx < safeStartIdx) {
+            t.announced = true;
+            replayTriggeredTurnIndices.add(t.turnIdx);
+        } else {
+            t.announced = false;
+        }
+    });
+}
+
+// 複用遵循導航之轉向預報／路名查詢邏輯，於重播複習期間同步顯示轉向箭頭＋路名並語音播報
+function evaluateReplayTurnsAndRoadName({ pts, cumMeters, currentTrackIndex, lng, lat, heading }) {
+    if (!isReplaying || !isPlaying || !Array.isArray(replayPrecomputedTurns) || replayPrecomputedTurns.length === 0) return;
+    const currentAlongM = (Array.isArray(cumMeters) && cumMeters.length === pts.length)
+        ? (cumMeters[currentTrackIndex] || 0)
+        : 0;
+    const prefetchRangeM = Math.min(200, 130 + (speedMultiplier - 1) * 15);
+    const dynamicTurnTriggerM = Math.min(95, Math.max(48, 50 + (speedMultiplier - 1) * 8));
+
+    for (let tIdx = 0; tIdx < replayPrecomputedTurns.length; tIdx++) {
+        const turnItem = replayPrecomputedTurns[tIdx];
+        if (turnItem.announced || replayTriggeredTurnIndices.has(turnItem.turnIdx)) continue;
+
+        const alongToTurnM = turnItem.turnDistM - currentAlongM;
+        if (currentTrackIndex > turnItem.turnIdx + 2 || alongToTurnM < -8) {
+            turnItem.announced = true;
+            replayTriggeredTurnIndices.add(turnItem.turnIdx);
+            continue;
+        }
+
+        if (!turnItem.roadName && !turnItem.prefetching && alongToTurnM <= prefetchRangeM && alongToTurnM >= 0) {
+            turnItem.roadName = lookupRoadNameFromMapOrPoint(pts, turnItem.afterIdx, turnItem.outBearing);
+            if (!turnItem.roadName) {
+                turnItem.prefetching = true;
+                fetchTurnTargetRoadNameAsync(turnItem.sampleLng, turnItem.sampleLat, turnItem.outBearing)
+                    .then(resolvedName => {
+                        if (resolvedName && !turnItem.roadName) {
+                            turnItem.roadName = resolvedName;
+                        }
+                    })
+                    .catch(() => {});
+            }
+        }
+
+        const cornerPt = pts[turnItem.turnIdx];
+        const directToCornerM = cornerPt
+            ? getDistanceKm(lng, lat, cornerPt.lng, cornerPt.lat) * 1000
+            : alongToTurnM;
+        const effectiveDistToTurnM = Math.min(alongToTurnM, directToCornerM);
+
+        if (alongToTurnM <= (dynamicTurnTriggerM + 12) && effectiveDistToTurnM <= dynamicTurnTriggerM && effectiveDistToTurnM >= 0) {
+            turnItem.announced = true;
+            for (let k = Math.max(0, turnItem.turnIdx - 4); k <= Math.min(pts.length - 1, turnItem.afterIdx + 2); k++) {
+                replayTriggeredTurnIndices.add(k);
+            }
+
+            if (!turnItem.roadName) {
+                turnItem.roadName = lookupRoadNameFromMapOrPoint(pts, turnItem.afterIdx, turnItem.outBearing);
+            }
+            const cleanRoad = sanitizeDetectedRoadName(turnItem.roadName);
+            const currentRoadNow = sanitizeDetectedRoadName(
+                lookupRoadNameFromMapOrPoint(pts, Math.max(0, currentTrackIndex), heading)
+            );
+            const displayRoadName = (cleanRoad && cleanRoad !== currentRoadNow) ? cleanRoad : '';
+            const voiceRoadName = (cleanRoad && cleanRoad !== replayLastAnnouncedRoadName) ? cleanRoad : '';
+            if (cleanRoad) replayLastAnnouncedRoadName = cleanRoad;
+
+            const voiceMsg = voiceRoadName
+                ? `前方${turnItem.actionZh}進${voiceRoadName}`
+                : `前方${turnItem.actionZh}`;
+            const displayDistM = Math.max(10, Math.round(effectiveDistToTurnM / 5) * 5);
+            const arrowSymbol = turnItem.dir === 'right' ? '↱' : '↰';
+
+            showNavAlert(turnItem.iconHtml, {
+                isTurnBanner: true,
+                arrowSymbol,
+                roadName: displayRoadName,
+                distText: `${displayDistM}m`
+            }, 'bg-blue-600');
+
+            // 高倍速重播防語音排隊積壓：先清除舊排隊語音，確保立即播報當前路口
+            if (speedMultiplier >= 2 && window.VoiceQueue && (window.VoiceQueue.queue.length > 0 || window.VoiceQueue.isSpeaking)) {
+                window.VoiceQueue.clear();
+            }
+            syncReplayVoiceRate();
+            speakText(voiceMsg);
+            break;
+        }
+
+        if (alongToTurnM > prefetchRangeM + 10) break;
+    }
+}
 
 function skipReplayInactiveProgress(rawProgress, maxIdx, inactiveMask) {
     const clamped = Math.min(Math.max(rawProgress, 0), maxIdx);
@@ -307,11 +433,13 @@ document.getElementById('startReplayBtn').onclick = () => {
     replayInactiveDayEdgeMask = (!window.isFurnitureNavOrReplayActive && typeof buildInactiveDayEdgeMaskForRoute === 'function')
         ? buildInactiveDayEdgeMaskForRoute(route)
         : null;
+    replayPrecomputedTurns = precomputeFollowRouteTurns(route.points, replayCumMeters);
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
 
     const replayMaxIdx = route.points.length - 1;
     const initialReplayProgress = skipReplayInactiveProgress(0, replayMaxIdx, replayInactiveDayEdgeMask);
     const initialReplayIdx = Math.floor(initialReplayProgress);
+    resetReplayTurnsState(route.points, initialReplayIdx);
 
     // 初始狀態：若起點即為今日免進支線，自動從第一個今日有效節點開始
     updateProgressRouteLayers(route.points, initialReplayIdx, null, 0);
@@ -414,6 +542,15 @@ function renderInterpolatedStep(floatIdx, forceLayerUpdate = false) {
         vehicleBearing: currentHeading,
         onTriggerWake: false
     });
+    // ↱/↰ 重播複習同步複用遵循導航左右轉預報與路名語音播報（依倍速調整語速）
+    evaluateReplayTurnsAndRoadName({
+        pts,
+        cumMeters: replayCumMeters,
+        currentTrackIndex,
+        lng: curLng,
+        lat: curLat,
+        heading: currentHeading
+    });
     if (typeof updatePassedRouteReminders === 'function') {
         updatePassedRouteReminders({
             events: replayVoiceEvents,
@@ -489,9 +626,11 @@ function startSmoothPlayback() {
             }
         });
         if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
+        resetReplayTurnsState(route.points, Math.floor(playProgress));
         if (!window.isFurnitureNavOrReplayActive) updateRouteProgressHud(playProgress, route.points.length);
     }
     isPlaying = true; lastFrameTime = 0;
+    syncReplayVoiceRate();
     if (typeof window.setMyVehicleMovingState === 'function') window.setMyVehicleMovingState(true);
     playPauseBtn.innerHTML = '<i class="fa-solid fa-pause"></i>';
     animFrameId = requestAnimationFrame(playbackLoop);
@@ -499,6 +638,7 @@ function startSmoothPlayback() {
 
 function stopSmoothPlayback() {
     isPlaying = false;
+    restoreReplayVoiceRate();
     if (typeof window.setMyVehicleMovingState === 'function') window.setMyVehicleMovingState(false);
     if (animFrameId !== null) {
         cancelAnimationFrame(animFrameId);
@@ -535,6 +675,10 @@ playbackSlider.oninput = (e) => {
         }
     });
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
+    VoiceQueue.clear();
+    if (route && Array.isArray(route.points)) {
+        resetReplayTurnsState(route.points, scrubTrackIdx);
+    }
     renderInterpolatedStep(playProgress, true);
 };
 speedToggleBtn.onclick = () => {
@@ -542,11 +686,19 @@ speedToggleBtn.onclick = () => {
     speedMultiplier = speedOptions[nextIdx];
     speedToggleBtn.innerText = `${speedMultiplier}x`;
     if (isReplaying) {
+        if (isPlaying && window.VoiceQueue && (window.VoiceQueue.queue.length > 0 || window.VoiceQueue.isSpeaking)) {
+            window.VoiceQueue.clear();
+        }
+        syncReplayVoiceRate();
         renderInterpolatedStep(playProgress, false);
     }
 };
 document.getElementById('stopPlaybackBtn').onclick = () => { 
     stopSmoothPlayback();
+    restoreReplayVoiceRate();
+    replayPrecomputedTurns = [];
+    replayTriggeredTurnIndices.clear();
+    replayLastAnnouncedRoadName = '';
     VoiceQueue.clear();
     hideRouteProgressHud();
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
@@ -1595,6 +1747,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
     window.startGuidanceSpoken = true; window.lastOffRouteTime = 0;        
 
     triggeredMusicIndices.clear(); triggeredTurnIndices.clear();
+    restoreReplayVoiceRate();
     isBlackScreenActive = false; isScreenAutoWoken = false;
 
     const pts = route.points;

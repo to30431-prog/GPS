@@ -854,29 +854,57 @@ function showNavAlert(iconHtml, text, bgColorClass, photoUrl = null) {
     }
     if (navAlertHideTimer) clearTimeout(navAlertHideTimer);
     if (text && typeof text === 'object' && text.isTurnBanner) {
-        // ↱/↰ 轉向預報頂部全寬懸浮大卡片：直接懸浮於頂部列上方，不截斷路名、允許自然換行完整顯示
-        const arrowSymbol = text.arrowSymbol || '↱';
+        // ↱/↰ 轉向預報頂部全寬深色懸浮大卡片：統一遵循導航（翠綠邊框）與路線重播複習（紫藍邊框＋重播預覽徽章），上下分層排版絕不壓縮路名
+        const arrowSymbol = typeof text.arrowSymbol === 'string' ? text.arrowSymbol.trim() : '';
         const roadName = typeof text.roadName === 'string' ? text.roadName.trim() : '';
         const distText = typeof text.distText === 'string' ? text.distText.trim() : '';
-        banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[78px] sm:min-h-[86px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/95 pointer-events-none flex items-center justify-between px-4 sm:px-5 py-3.5 gap-3 ${bgColorClass || 'bg-blue-600'}`;
+        const isReplayMode = Boolean(typeof isReplaying !== 'undefined' && isReplaying);
+        const turnActionLabel = arrowSymbol === '↱' ? '右轉' : (arrowSymbol === '↰' ? '左轉' : '轉向');
+
+        const borderClass = isReplayMode ? 'border-violet-400' : 'border-emerald-400';
+        const iconBoxClass = isReplayMode
+            ? 'bg-violet-500/25 border-violet-300/80'
+            : 'bg-emerald-500/25 border-emerald-300/80';
+        const distColorClass = isReplayMode ? 'text-violet-300' : 'text-emerald-300';
+        const modeBadgeHtml = isReplayMode
+            ? `<span class="text-[12px] sm:text-[13px] font-black bg-violet-500/30 text-violet-100 border border-violet-300/70 px-2.5 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">🎞️ 重播預覽</span>`
+            : '';
+
+        banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[82px] sm:min-h-[90px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl nav-alert-pop border-2 ${borderClass} pointer-events-none flex items-center gap-4 px-4 sm:px-5 py-3.5`;
+
+        const leftIconHtml = arrowSymbol
+            ? `<div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 ${iconBoxClass} flex items-center justify-center flex-shrink-0 text-white shadow-inner">
+                   <span class="text-[36px] sm:text-[42px] leading-none font-black drop-shadow-md">${arrowSymbol}</span>
+               </div>`
+            : '';
+
         if (roadName) {
-            // 常見 2~7 字路名優先單行完整顯示（不硬斷成 2 字）；超長路名（>7字）微調字級並自然換行，皆絕不出現 ...
             const isExtraLongRoad = roadName.length > 7;
-            const roadTextClass = isExtraLongRoad
-                ? 'flex-1 min-w-0 text-[20px] sm:text-[24px] font-black leading-snug tracking-tight text-left whitespace-normal break-words'
-                : 'flex-1 min-w-0 text-[24px] sm:text-[28px] font-black leading-snug tracking-tight text-left whitespace-nowrap';
+            const roadClass = isExtraLongRoad
+                ? 'text-[22px] sm:text-[26px] font-black text-white leading-snug tracking-tight text-left whitespace-normal break-words mt-0.5'
+                : 'text-[26px] sm:text-[30px] font-black text-white leading-snug tracking-tight text-left whitespace-nowrap mt-0.5';
             banner.innerHTML = `
-                <div class="flex items-center gap-3 min-w-0 flex-1">
-                    <span class="text-[38px] sm:text-[42px] leading-none flex-shrink-0 drop-shadow-md">${arrowSymbol}</span>
-                    <span class="${roadTextClass}">${roadName}</span>
+                ${leftIconHtml}
+                <div class="flex-1 min-w-0 flex flex-col justify-center">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-baseline gap-2 min-w-0">
+                            ${distText ? `<span class="text-[24px] sm:text-[28px] font-black ${distColorClass} leading-none whitespace-nowrap">${distText}</span>` : ''}
+                            <span class="text-[17px] sm:text-[19px] font-black text-slate-200 leading-none whitespace-nowrap">${turnActionLabel}</span>
+                        </div>
+                        ${modeBadgeHtml}
+                    </div>
+                    <div class="${roadClass}">${roadName}</div>
                 </div>
-                ${distText ? `<span class="text-[16px] sm:text-[18px] font-black bg-black/30 px-3 py-1.5 rounded-full whitespace-nowrap flex-shrink-0 border border-white/35">${distText}</span>` : ''}
             `;
         } else {
             banner.innerHTML = `
-                <div class="flex items-center justify-center gap-3.5 w-full">
-                    <span class="text-[38px] sm:text-[42px] leading-none flex-shrink-0 drop-shadow-md">${arrowSymbol}</span>
-                    ${distText ? `<span class="text-[26px] sm:text-[30px] font-black whitespace-nowrap flex-shrink-0">${distText}</span>` : ''}
+                ${leftIconHtml}
+                <div class="flex-1 min-w-0 flex items-center justify-between gap-2">
+                    <div class="flex items-baseline gap-2.5 min-w-0">
+                        ${distText ? `<span class="text-[28px] sm:text-[32px] font-black ${distColorClass} leading-none whitespace-nowrap">${distText}</span>` : ''}
+                        <span class="text-[24px] sm:text-[28px] font-black text-white leading-none whitespace-nowrap">${turnActionLabel}</span>
+                    </div>
+                    ${modeBadgeHtml}
                 </div>
             `;
         }

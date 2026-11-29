@@ -801,8 +801,8 @@
             hud.style.cssText = 'background: rgba(15, 23, 42, 0.95) !important; border: 2px solid rgba(148, 163, 184, 0.85) !important; color: #ffffff !important; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.48) !important; backdrop-filter: blur(8px);';
             hud.innerHTML = `
                 <div class="flex items-baseline gap-1.5 leading-none">
-                    <span id="navDrivingHudSpeed" class="text-[40px] sm:text-[46px] font-black font-mono tracking-tight leading-none" style="color: #ffffff !important; text-shadow: 0 2px 4px rgba(0,0,0,0.75);">0</span>
-                    <span class="text-[16px] sm:text-[18px] font-black" style="color: #38bdf8 !important;">km/h</span>
+                    <span id="navDrivingHudSpeed" class="text-[32px] sm:text-[36px] font-black font-mono tracking-tight leading-none" style="color: #ffffff !important; text-shadow: 0 2px 4px rgba(0,0,0,0.75);">0</span>
+                    <span class="text-[15px] sm:text-[16px] font-black" style="color: #38bdf8 !important;">km/h</span>
                 </div>
                 <div id="navDrivingHudEta" class="text-[18px] sm:text-[20px] font-black font-mono mt-1.5 whitespace-nowrap" style="color: #4ade80 !important; text-shadow: 0 1px 3px rgba(0,0,0,0.65);">--:-- 抵達</div>
             `;
@@ -922,30 +922,30 @@
 
         const card = document.createElement('div');
         card.id = 'approachTurnCard';
-        // 放大上方轉向／距離／路名／起點距離資訊卡片字級與寬度，讓車架視距下清晰好讀且不裁切
-        card.className = 'hidden fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[115] w-[95vw] max-w-[520px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl border-2 border-cyan-400 px-4 pt-3.5 pb-3 pointer-events-auto select-none';
+        // 前往起點導航頂部全寬深色懸浮大卡片（青藍邊框、本體 pointer-events-none 不擋手勢，僅關閉與繞路鈕可點；無圖示時自動隱藏左側方框）
+        card.className = 'hidden fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[115] w-[95vw] max-w-[540px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl border-2 border-cyan-400 px-4 sm:px-5 py-3.5 pointer-events-none select-none';
         card.innerHTML = `
-            <div class="flex items-center gap-3.5">
-                <div id="approachTurnIconBox" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/20 border-2 border-cyan-400/70 flex items-center justify-center flex-shrink-0 text-cyan-300">
-                    <i id="approachTurnIcon" class="fa-solid fa-arrow-up text-[34px] sm:text-[40px]"></i>
+            <div class="flex items-center gap-4">
+                <div id="approachTurnIconBox" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/25 border-2 border-cyan-300/80 flex items-center justify-center flex-shrink-0 text-white shadow-inner">
+                    <i id="approachTurnIcon" class="fa-solid fa-arrow-up text-[34px] sm:text-[40px] text-white"></i>
                 </div>
                 <div class="flex-1 min-w-0">
-                    <div class="flex items-baseline gap-2 flex-wrap leading-tight">
-                        <span id="approachTurnDist" class="text-[28px] sm:text-[32px] font-black text-cyan-300 tracking-tight leading-none whitespace-nowrap">-- 公尺</span>
-                        <span id="approachTurnAction" class="text-[24px] sm:text-[28px] font-black text-white leading-snug whitespace-normal break-words">規劃中...</span>
+                    <div class="flex items-baseline gap-2.5 flex-wrap leading-none">
+                        <span id="approachTurnDist" class="text-[26px] sm:text-[30px] font-black text-cyan-300 tracking-tight leading-none whitespace-nowrap">-- 公尺</span>
                     </div>
-                    <div id="approachTurnRoad" class="text-[17px] sm:text-[19px] font-extrabold text-slate-100 leading-snug whitespace-normal break-words mt-1">正在計算導航路線</div>
+                    <div id="approachTurnAction" class="text-[24px] sm:text-[28px] font-black text-white leading-snug whitespace-nowrap mt-0.5">規劃中...</div>
+                    <div id="approachTurnRoad" class="text-[18px] sm:text-[20px] font-extrabold text-slate-100 leading-snug whitespace-normal break-words mt-0.5">正在計算導航路線</div>
                     <div class="flex items-center gap-2 mt-1.5 flex-wrap">
                         <span id="approachStartRem" class="text-[15px] sm:text-[17px] font-black text-amber-300 whitespace-nowrap">距目標 -- 公尺</span>
                         <span id="approachModeBadge" class="hidden text-[11px] font-black bg-amber-500/25 text-amber-300 border border-amber-400/50 px-2 py-0.5 rounded-full whitespace-nowrap">直線方位</span>
                     </div>
                 </div>
-                <button id="approachCancelBtn" type="button" class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-slate-200 flex items-center justify-center flex-shrink-0 active:scale-90" title="結束導航">
+                <button id="approachCancelBtn" type="button" class="pointer-events-auto w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-slate-200 flex items-center justify-center flex-shrink-0 active:scale-90" title="結束導航">
                     <i class="fa-solid fa-xmark text-base"></i>
                 </button>
             </div>
             <!-- 第二層繞路修正出路：僅在重算後仍 > 1.8 倍時顯示「疑似繞遠路」＋ 一鍵「改用 Google 導航」 -->
-            <div id="approachDetourRow" class="hidden mt-2 pt-2 border-t border-slate-700/80 flex items-center justify-between gap-2">
+            <div id="approachDetourRow" class="hidden pointer-events-auto mt-2.5 pt-2.5 border-t border-slate-700/80 flex items-center justify-between gap-2">
                 <span id="approachDetourBadge" class="text-[11px] font-black text-orange-300 flex items-center gap-1 whitespace-nowrap">
                     <span>⚠️</span> 疑似繞遠路
                 </span>
@@ -986,9 +986,23 @@
     function updateTurnCardUI({ iconClass, distText, actionText, roadText, startRemM, isFallback }) {
         ensureTurnCardDOM();
         if (!turnCardEl) return;
-        if (turnIconEl && iconClass) turnIconEl.className = `${iconClass} text-[34px] sm:text-[40px]`;
+        const iconBoxEl = turnCardEl.querySelector('#approachTurnIconBox');
+        const cleanIconClass = typeof iconClass === 'string' ? iconClass.trim() : '';
+        if (iconBoxEl) {
+            iconBoxEl.classList.toggle('hidden', !cleanIconClass);
+        }
+        if (turnIconEl && cleanIconClass) {
+            turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
+        }
         if (turnDistEl && distText !== undefined) turnDistEl.textContent = distText;
-        if (turnActionEl && actionText !== undefined) turnActionEl.textContent = actionText;
+        if (turnActionEl && actionText !== undefined) {
+            const cleanAction = String(actionText || '').trim();
+            turnActionEl.textContent = cleanAction;
+            const isExtraLong = cleanAction.length > 9;
+            turnActionEl.className = isExtraLong
+                ? 'text-[20px] sm:text-[24px] font-black text-white leading-snug whitespace-normal break-words mt-0.5'
+                : 'text-[24px] sm:text-[28px] font-black text-white leading-snug whitespace-nowrap mt-0.5';
+        }
         if (turnRoadEl && roadText !== undefined) {
             const trimmedRoad = String(roadText || '').trim();
             turnRoadEl.textContent = trimmedRoad;

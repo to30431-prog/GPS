@@ -860,10 +860,15 @@ function showNavAlert(iconHtml, text, bgColorClass, photoUrl = null) {
         const distText = typeof text.distText === 'string' ? text.distText.trim() : '';
         banner.className = `fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[120] w-[95vw] max-w-[540px] min-h-[78px] sm:min-h-[86px] rounded-3xl shadow-2xl text-white font-black nav-alert-pop border-2 border-white/95 pointer-events-none flex items-center justify-between px-4 sm:px-5 py-3.5 gap-3 ${bgColorClass || 'bg-blue-600'}`;
         if (roadName) {
+            // 常見 2~7 字路名優先單行完整顯示（不硬斷成 2 字）；超長路名（>7字）微調字級並自然換行，皆絕不出現 ...
+            const isExtraLongRoad = roadName.length > 7;
+            const roadTextClass = isExtraLongRoad
+                ? 'flex-1 min-w-0 text-[20px] sm:text-[24px] font-black leading-snug tracking-tight text-left whitespace-normal break-words'
+                : 'flex-1 min-w-0 text-[24px] sm:text-[28px] font-black leading-snug tracking-tight text-left whitespace-nowrap';
             banner.innerHTML = `
                 <div class="flex items-center gap-3 min-w-0 flex-1">
                     <span class="text-[38px] sm:text-[42px] leading-none flex-shrink-0 drop-shadow-md">${arrowSymbol}</span>
-                    <span class="text-[24px] sm:text-[28px] font-black leading-snug tracking-tight whitespace-normal break-words">${roadName}</span>
+                    <span class="${roadTextClass}">${roadName}</span>
                 </div>
                 ${distText ? `<span class="text-[16px] sm:text-[18px] font-black bg-black/30 px-3 py-1.5 rounded-full whitespace-nowrap flex-shrink-0 border border-white/35">${distText}</span>` : ''}
             `;

@@ -170,7 +170,7 @@
                 const v = raw.vehicles[i];
                 if (!v || typeof v !== 'object') continue;
                 const nodes = normalizeNodesArray(v.nodes);
-                if (nodes.length < 2) continue;
+                if (nodes.length < 1) continue;
                 const slotIdx = validVehicles.length;
                 validVehicles.push({
                     id: (typeof v.id === 'string' && v.id.trim()) ? v.id.trim().slice(0, 16) : `v${slotIdx + 1}`,
@@ -183,7 +183,7 @@
         } else if (Array.isArray(raw.nodes)) {
             // 向下相容舊版單車結構（僅有 pitch + nodes）
             const nodes = normalizeNodesArray(raw.nodes);
-            if (nodes.length >= 2) {
+            if (nodes.length >= 1) {
                 validVehicles.push({
                     id: 'v1',
                     label: '車 1',
@@ -291,12 +291,12 @@
         };
     }
 
-    // 整輪總週期 loopTotalSec = max(各車獨立 carTotalSec)，加上結尾緩衝後統一重頭循環
+    // 整輪總週期 loopTotalSec = max(各車獨立 carTotalSec)，加上結尾緩衝後統一重頭循環（支援 1 個點原地停靠車）
     function computeSharedCycleDuration(vehicles) {
         let loopTotalSec = 0.5;
         for (let i = 0; i < vehicles.length; i++) {
             const v = vehicles[i];
-            if (!v || !Array.isArray(v.nodes) || v.nodes.length < 2) continue;
+            if (!v || !Array.isArray(v.nodes) || v.nodes.length < 1) continue;
             const tl = computePathTimeline(v.nodes, v.startDelay);
             if (tl.carTotalSec > loopTotalSec) loopTotalSec = tl.carTotalSec;
         }
@@ -307,12 +307,13 @@
         };
     }
 
-    // 依真實秒數（localElapsedSec）取樣單台車狀態：早跑完的車停在最後節點（若最後節點為 hidden 則隱藏）
+    // 依真實秒數（localElapsedSec）取樣單台車狀態：單點車原地駐留，早跑完的車停在最後節點（若最後節點為 hidden 則隱藏）
     function sampleVehicleStateAtElapsedSec(nodes, localElapsedSec, legacyStartDelay = 0) {
         const timeline = computePathTimeline(nodes, legacyStartDelay);
         const tSec = Math.max(0, Number(localElapsedSec) || 0);
         const lastIdx = nodes.length - 1;
         const lastNode = nodes[lastIdx];
+        const isStationary = (nodes.length === 1);
 
         if (tSec >= timeline.carTotalSec) {
             return {
@@ -323,6 +324,7 @@
                 reverse: Boolean(lastNode.reverse),
                 waiting: false,
                 finished: true,
+                stationary: isStationary,
                 hidden: Boolean(lastNode.hidden),
                 waitRemainSec: 0,
                 segIdx: Math.max(0, nodes.length - 2),
@@ -348,9 +350,10 @@
                         reverse: Boolean(node.reverse),
                         waiting: true,
                         finished: false,
+                        stationary: isStationary,
                         hidden: Boolean(node.hidden),
                         waitRemainSec: Math.max(0, phaseEnd - tSec),
-                        segIdx: Math.min(nodes.length - 2, ph.nodeIdx),
+                        segIdx: Math.max(0, Math.min(nodes.length - 2, ph.nodeIdx)),
                         nodeIdx: ph.nodeIdx,
                         progress
                     };
@@ -367,6 +370,7 @@
                     reverse: Boolean(n1.reverse),
                     waiting: false,
                     finished: false,
+                    stationary: false,
                     hidden: isHidden,
                     waitRemainSec: 0,
                     segIdx: ph.segIdx,
@@ -385,6 +389,7 @@
             reverse: Boolean(lastNode.reverse),
             waiting: false,
             finished: true,
+            stationary: isStationary,
             hidden: Boolean(lastNode.hidden),
             waitRemainSec: 0,
             segIdx: Math.max(0, nodes.length - 2),
@@ -394,7 +399,7 @@
     }
 
     function sampleVehiclesAtTime(vehicles, elapsedSec) {
-        const playable = (vehicles || []).filter(v => v && Array.isArray(v.nodes) && v.nodes.length >= 2);
+        const playable = (vehicles || []).filter(v => v && Array.isArray(v.nodes) && v.nodes.length >= 1);
         if (playable.length === 0) return [];
         const shared = computeSharedCycleDuration(playable);
         const tInCycle = Math.max(0, Number(elapsedSec) || 0) % shared.cycleSec;
@@ -727,7 +732,7 @@
 
     function updateLightboxBadge(st, samples) {
         if (!st || !st.badgeEl || !Array.isArray(samples) || samples.length === 0) return;
-        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.hidden ? 'H' : (s.sample.waiting ? 'W' : (s.sample.reverse ? 'R' : 'F'))}`).join('|');
+        const sig = samples.map(s => `${s.vehicle.id}:${s.vehicle.color}:${s.sample.hidden ? 'H' : (s.sample.waiting ? 'W' : (s.sample.stationary ? 'S' : (s.sample.reverse ? 'R' : 'F')))}`).join('|');
         if (st.lastBadgeSig === sig) return;
         st.lastBadgeSig = sig;
 
@@ -740,6 +745,9 @@
             } else if (sample.waiting) {
                 st.badgeEl.style.background = 'rgba(180, 83, 9, 0.92)';
                 st.badgeEl.innerHTML = '<span>⏳ 等待禮讓中</span>';
+            } else if (sample.stationary) {
+                st.badgeEl.style.background = rgbaStr(mixRgb(rgb, 15, 23, 42, 0.25), 0.9);
+                st.badgeEl.innerHTML = `<span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span>🅿️ 原地停靠</span>`;
             } else {
                 st.badgeEl.style.background = sample.reverse
                     ? 'rgba(234, 88, 12, 0.92)'
@@ -751,8 +759,8 @@
         } else {
             st.badgeEl.style.background = 'rgba(15, 23, 42, 0.84)';
             st.badgeEl.innerHTML = samples.map(({ vehicle, sample }) => {
-                const dirText = sample.hidden ? '👻隱藏' : (sample.waiting ? '⏳等待中' : (sample.reverse ? '↺倒車' : '前進'));
-                const dirColor = sample.hidden ? '#94a3b8' : (sample.waiting ? '#fcd34d' : (sample.reverse ? '#fb923c' : '#e2e8f0'));
+                const dirText = sample.hidden ? '👻隱藏' : (sample.waiting ? '⏳等待中' : (sample.stationary ? '🅿️停靠' : (sample.reverse ? '↺倒車' : '前進')));
+                const dirColor = sample.hidden ? '#94a3b8' : (sample.waiting ? '#fcd34d' : (sample.stationary ? '#cbd5e1' : (sample.reverse ? '#fb923c' : '#e2e8f0')));
                 return `<span class="inline-flex items-center gap-1"><span style="display:inline-block;width:9px;height:9px;border-radius:9999px;background:${vehicle.color};border:1.5px solid #fff;"></span><span>${vehicle.label}</span><span style="color:${dirColor};">${dirText}</span></span>`;
             }).join('<span class="mx-1.5 opacity-40">|</span>');
         }
@@ -1134,7 +1142,7 @@
                         <h3 class="text-sm sm:text-base font-black text-white flex items-center gap-1.5">
                             <span>🧊</span> 3D 動線編輯器
                         </h3>
-                        <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">點擊照片加點，按住節點拖曳或點下方節點清單精準選取</p>
+                        <p id="mbEditorHint" class="text-[10.5px] font-bold text-slate-300 truncate">1 個點即可當原地停靠／參考車，2 個以上節點可沿路徑移動</p>
                     </div>
                     <div class="flex items-center gap-1.5 flex-shrink-0">
                         <button type="button" id="mbBtnPreviewToggle" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black active:scale-95">▶ 預覽</button>
@@ -1473,7 +1481,7 @@
             ctx.clearRect(0, 0, dims.w, dims.h);
 
             if (typeof previewElapsedSec === 'number') {
-                // 預覽模式：所有有效車輛（>= 2 點）同步循環移動
+                // 預覽模式：所有有效車輛（>= 1 點）同步播放（單點車原地停靠、多點車沿路徑移動）
                 renderMultiVehicleFrame(ctx, dims.w, dims.h, st.vehicles, st.pitch, previewElapsedSec);
                 ctx.restore();
                 return;
@@ -1591,9 +1599,9 @@
         };
 
         const startPreview = () => {
-            const hasPlayable = st.vehicles.some(v => v.nodes.length >= 2);
+            const hasPlayable = st.vehicles.some(v => v.nodes.length >= 1);
             if (!hasPlayable) {
-                alert('請先為至少一台車在照片上點擊建立至少 2 個節點才能預覽動畫！');
+                alert('請先為至少一台車在照片上點擊建立至少 1 個節點才能預覽動畫！');
                 return;
             }
             st.isPreviewing = true;

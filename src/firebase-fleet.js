@@ -515,8 +515,10 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
     }
 
     try {
-        // 1. 先讀取雲端正式庫該路線當下的最新 version，與本機記錄的 baseVersion 進行比對
-        const existingShared = await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
+        // 1. 優先使用 5 分鐘內之雲端快取清單比對 version，避免每次上傳前都重複下載整包 5MB 路線庫
+        const existingShared = (cachedCloudRoutes.length > 0 && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS))
+            ? cachedCloudRoutes
+            : await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
         const conflictMatches = existingShared.filter(item =>
             (item.routeId && item.routeId === r.routeId) ||
             ((item.name || '').trim().toLowerCase() === (r.name || '').trim().toLowerCase())
@@ -1149,8 +1151,9 @@ async function deleteSharedCloudRoute(sharedIdx, btnEl) {
     try {
         const res = await fetchWithTimeout(`${FIREBASE_BASE_URL}/shared_routes/${cr.firebaseKey}.json`, { method: 'DELETE' }, 5000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        bumpCloudRoutesVersionTimestamp();
         alert(`🗑️ 已從正式雲端路線庫刪除【${cr.name}】。`);
-        await fetchCloudRoutes();
+        await fetchCloudRoutes(true);
     } catch (err) {
         console.error('刪除雲端路線失敗:', err);
         alert('❌ 刪除失敗（網路不穩或逾時），請檢查網路連線後再試！');

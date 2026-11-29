@@ -1032,6 +1032,7 @@ async function saveNewSharedMapPin() {
         : 0;
 
     const pinPhotoToUpload = currentMapPinPhotoBase64 || '';
+    const pinPhotoVer = pinPhotoToUpload ? String(createdAt) : '';
     const pinData = {
         id: pinId,
         pinType: 'dirty',
@@ -1044,6 +1045,7 @@ async function saveNewSharedMapPin() {
         note: noteVal,
         photo: '',
         hasPhoto: Boolean(pinPhotoToUpload),
+        photoVersion: pinPhotoVer,
         author: authorName,
         createdAt: createdAt,
         updatedAt: createdAt
@@ -1056,15 +1058,17 @@ async function saveNewSharedMapPin() {
     }
 
     try {
-        // 照片與地標文字分離儲存：Base64 照片獨立存至 /system_config/pin_photos/{pinId}，檢視時才按需載入，大幅節省 /map_pins.json 流量
+        // 照片與地標文字分離儲存：Base64 照片獨立存至 /system_config/pin_photos/{pinId}，並寫入本機 IndexedDB 版本快取
         if (pinPhotoToUpload) {
             const photoRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ photo: pinPhotoToUpload, updatedAt: createdAt })
+                body: JSON.stringify({ photo: pinPhotoToUpload, version: pinPhotoVer, updatedAt: createdAt })
             }, 6000);
             if (!photoRes.ok) throw new Error(`PHOTO_HTTP ${photoRes.status}`);
-            mapPinPhotoMemoryCache.set(pinId, pinPhotoToUpload);
+            const cacheKey = makeMapPinPhotoCacheKey(pinId, pinPhotoVer);
+            mapPinPhotoMemoryCache.set(cacheKey, pinPhotoToUpload);
+            MapPinPhotoIDB.put(pinId, pinPhotoVer, pinPhotoToUpload);
         }
 
         const res = await fetchWithTimeout(`${MAP_PINS_BASE_URL}/${encodeURIComponent(pinId)}.json`, {
@@ -1138,15 +1142,17 @@ function openViewMapPinModal(pin) {
     }
 
     if (!isBuilding && (pin.photo || pin.hasPhoto)) {
-        const cachedPhoto = pin.photo || mapPinPhotoMemoryCache.get(pin.id) || '';
+        const photoVer = String(pin.photoVersion || pin.updatedAt || pin.createdAt || 'v1');
+        const cacheKey = makeMapPinPhotoCacheKey(pin.id, photoVer);
+        const cachedPhoto = pin.photo || mapPinPhotoMemoryCache.get(cacheKey) || '';
         if (cachedPhoto) {
             if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = cachedPhoto;
             if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.remove('hidden');
         } else {
-            // 按需載入分離儲存的現場照片（僅點擊檢視詳情時單張下載一次並快取於記憶體）
+            // 先查本機 IndexedDB 版本快取（0 流量），未命中時才按需單張下載並寫入本機持久快取
             if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = '';
             if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.add('hidden');
-            fetchMapPinPhotoOnDemand(pin.id).then(loadedPhoto => {
+            fetchMapPinPhotoOnDemand(pin.id, photoVer).then(loadedPhoto => {
                 if (!loadedPhoto) return;
                 if (activeViewingMapPin && activeViewingMapPin.id === pin.id) {
                     if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = loadedPhoto;
@@ -1370,8 +1376,11 @@ if (btnDeleteMapPin) {
                 method: 'DELETE'
             }, 5000);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            // 同步清理分離儲存的現場照片節點
-            mapPinPhotoMemoryCache.delete(pinId);
+            // 同步清理分離儲存的現場照片節點與本機 IndexedDB 快取
+            for (const k of Array.from(mapPinPhotoMemoryCache.keys())) {
+                if (k === pinId || k.startsWith(`${pinId}::`)) mapPinPhotoMemoryCache.delete(k);
+            }
+            MapPinPhotoIDB.deleteByPinId(pinId);
             fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, {
                 method: 'DELETE'
             }, 4000).catch(() => {});
@@ -1664,20 +1673,187 @@ function upsertPinMarkerOnMap(pinId, pinData) {
     }
 }
 
-// 🛡️ 地標流量優化：照片分離按需載入 ＋ 本機文字快取 ＋ shallow=true 輕量差異檢查 ＋ 90 秒低頻輪詢 ＋ 離頁暫停 ＋ 401/403 熔斷
+// 🛡️ 地標流量優化：照片分離按需載入 ＋ IndexedDB 版本持久快取（含 60 張上限 LRU 保護）＋ 本機文字快取 ＋ shallow=true 差異檢查 ＋ 90 秒低頻輪詢 ＋ 離頁暫停 ＋ 401/403 熔斷
 const MAP_PINS_POLL_INTERVAL_MS = 90000;
 const MAP_PINS_MIN_FETCH_GAP_MS = 30000;
 const MAP_PINS_FULL_REFRESH_TTL_MS = 10 * 60 * 1000;
 const STORAGE_KEY_MAP_PINS_META_CACHE = 'yingge_map_pins_meta_cache_v1';
+const MAP_PIN_PHOTO_IDB_NAME = 'yingge_pin_photos_idb_v1';
+const MAP_PIN_PHOTO_IDB_STORE = 'photos';
+const MAX_CACHED_PIN_PHOTOS = 60; // 本機圖片持久快取上限（超過自動淘汰最久未讀取項目）
 const mapPinPhotoMemoryCache = new Map();
 let lastMapPinsSyncAt = 0;
 let lastMapPinsFullFetchAt = 0;
 let lastMapPinsShallowSig = '';
 let mapPinsBlockedUntil = 0;
 
-async function fetchMapPinPhotoOnDemand(pinId) {
+function makeMapPinPhotoCacheKey(pinId, versionKey = 'v1') {
+    return `${String(pinId || '')}::${String(versionKey || 'v1')}`;
+}
+
+const MapPinPhotoIDB = (() => {
+    let dbPromise = null;
+    function openDb() {
+        if (dbPromise) return dbPromise;
+        if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+        dbPromise = new Promise((resolve) => {
+            try {
+                const req = indexedDB.open(MAP_PIN_PHOTO_IDB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(MAP_PIN_PHOTO_IDB_STORE)) {
+                        const store = db.createObjectStore(MAP_PIN_PHOTO_IDB_STORE, { keyPath: 'key' });
+                        store.createIndex('pinId', 'pinId', { unique: false });
+                        store.createIndex('lastAccessedAt', 'lastAccessedAt', { unique: false });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch (e) {
+                resolve(null);
+            }
+        });
+        return dbPromise;
+    }
+
+    async function get(cacheKey) {
+        const db = await openDb();
+        if (!db || !cacheKey) return '';
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(MAP_PIN_PHOTO_IDB_STORE, 'readwrite');
+                const store = tx.objectStore(MAP_PIN_PHOTO_IDB_STORE);
+                const req = store.get(cacheKey);
+                req.onsuccess = () => {
+                    const rec = req.result;
+                    if (rec && typeof rec.photo === 'string' && rec.photo) {
+                        rec.lastAccessedAt = Date.now();
+                        try { store.put(rec); } catch (e) {}
+                        resolve(rec.photo);
+                    } else {
+                        resolve('');
+                    }
+                };
+                req.onerror = () => resolve('');
+            } catch (e) {
+                resolve('');
+            }
+        });
+    }
+
+    async function pruneIfOverLimit(db) {
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(MAP_PIN_PHOTO_IDB_STORE, 'readwrite');
+                const store = tx.objectStore(MAP_PIN_PHOTO_IDB_STORE);
+                const countReq = store.count();
+                countReq.onsuccess = () => {
+                    const total = Number(countReq.result || 0);
+                    if (total <= MAX_CACHED_PIN_PHOTOS) {
+                        resolve();
+                        return;
+                    }
+                    let toDelete = total - MAX_CACHED_PIN_PHOTOS;
+                    const idx = store.index('lastAccessedAt');
+                    const cursorReq = idx.openCursor();
+                    cursorReq.onsuccess = () => {
+                        const cursor = cursorReq.result;
+                        if (cursor && toDelete > 0) {
+                            cursor.delete();
+                            toDelete--;
+                            cursor.continue();
+                        } else {
+                            resolve();
+                        }
+                    };
+                    cursorReq.onerror = () => resolve();
+                };
+                countReq.onerror = () => resolve();
+            } catch (e) {
+                resolve();
+            }
+        });
+    }
+
+    async function put(pinId, versionKey, photoStr) {
+        if (!pinId || !photoStr || typeof photoStr !== 'string' || photoStr.length > 750000) return;
+        const db = await openDb();
+        if (!db) return;
+        const key = makeMapPinPhotoCacheKey(pinId, versionKey);
+        const now = Date.now();
+        await new Promise((resolve) => {
+            try {
+                const tx = db.transaction(MAP_PIN_PHOTO_IDB_STORE, 'readwrite');
+                const store = tx.objectStore(MAP_PIN_PHOTO_IDB_STORE);
+                // 同一 pinId 若有舊版本先刪除，避免重複佔用空間
+                const pinIdx = store.index('pinId');
+                const range = IDBKeyRange.only(String(pinId));
+                const curReq = pinIdx.openCursor(range);
+                curReq.onsuccess = () => {
+                    const c = curReq.result;
+                    if (c) {
+                        if (c.value && c.value.key !== key) c.delete();
+                        c.continue();
+                    } else {
+                        store.put({
+                            key,
+                            pinId: String(pinId),
+                            versionKey: String(versionKey || 'v1'),
+                            photo: photoStr,
+                            savedAt: now,
+                            lastAccessedAt: now
+                        });
+                    }
+                };
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            } catch (e) {
+                resolve();
+            }
+        });
+        await pruneIfOverLimit(db);
+    }
+
+    async function deleteByPinId(pinId) {
+        if (!pinId) return;
+        const db = await openDb();
+        if (!db) return;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(MAP_PIN_PHOTO_IDB_STORE, 'readwrite');
+                const store = tx.objectStore(MAP_PIN_PHOTO_IDB_STORE);
+                const pinIdx = store.index('pinId');
+                const curReq = pinIdx.openCursor(IDBKeyRange.only(String(pinId)));
+                curReq.onsuccess = () => {
+                    const c = curReq.result;
+                    if (c) {
+                        c.delete();
+                        c.continue();
+                    }
+                };
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            } catch (e) {
+                resolve();
+            }
+        });
+    }
+
+    return { get, put, deleteByPinId };
+})();
+
+async function fetchMapPinPhotoOnDemand(pinId, versionKey = 'v1') {
     if (!pinId) return '';
-    if (mapPinPhotoMemoryCache.has(pinId)) return mapPinPhotoMemoryCache.get(pinId) || '';
+    const cacheKey = makeMapPinPhotoCacheKey(pinId, versionKey);
+    if (mapPinPhotoMemoryCache.has(cacheKey)) return mapPinPhotoMemoryCache.get(cacheKey) || '';
+
+    // 1. 先查本機 IndexedDB 版本持久快取（跨重整有效、0 網路流量）
+    const idbPhoto = await MapPinPhotoIDB.get(cacheKey);
+    if (idbPhoto) {
+        mapPinPhotoMemoryCache.set(cacheKey, idbPhoto);
+        return idbPhoto;
+    }
+
     if (!navigator.onLine || Date.now() < mapPinsBlockedUntil) return '';
     try {
         const res = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, { cache: 'no-store' }, 5000);
@@ -1689,7 +1865,8 @@ async function fetchMapPinPhotoOnDemand(pinId) {
         const data = await res.json();
         const photoStr = (typeof data === 'string') ? data : (data && typeof data.photo === 'string' ? data.photo : '');
         if (photoStr) {
-            mapPinPhotoMemoryCache.set(pinId, photoStr);
+            mapPinPhotoMemoryCache.set(cacheKey, photoStr);
+            MapPinPhotoIDB.put(pinId, versionKey, photoStr);
         }
         return photoStr;
     } catch (e) {
@@ -1703,11 +1880,15 @@ function saveMapPinsMetaCacheToLocal(rawMapObj) {
         const stripped = {};
         Object.entries(rawMapObj).forEach(([k, p]) => {
             if (!p || typeof p !== 'object') return;
+            const pinId = p.id || k;
+            const photoVer = String(p.photoVersion || p.updatedAt || p.createdAt || 'v1');
             const hasInlinePhoto = Boolean(p.photo && typeof p.photo === 'string' && p.photo.length > 0);
-            if (hasInlinePhoto && p.id) {
-                mapPinPhotoMemoryCache.set(p.id, p.photo);
+            if (hasInlinePhoto && pinId) {
+                const cKey = makeMapPinPhotoCacheKey(pinId, photoVer);
+                mapPinPhotoMemoryCache.set(cKey, p.photo);
+                MapPinPhotoIDB.put(pinId, photoVer, p.photo);
             }
-            stripped[k] = { ...p, photo: '', hasPhoto: Boolean(p.hasPhoto || hasInlinePhoto) };
+            stripped[k] = { ...p, photo: '', hasPhoto: Boolean(p.hasPhoto || hasInlinePhoto), photoVersion: photoVer };
         });
         localStorage.setItem(STORAGE_KEY_MAP_PINS_META_CACHE, JSON.stringify({
             savedAt: Date.now(),

@@ -2263,25 +2263,27 @@ async function fetchAllSharedCommunityBuildings() {
         });
     }
 
-    // 2. 再從 Firebase 即時抓取最新 /map_pins.json 確保不漏掉任何社區大樓
-    try {
-        const res = await fetchWithTimeout(MAP_PINS_ALL_URL, { cache: 'no-store' }, 4500);
-        if (res.ok) {
-            const data = await res.json();
-            if (data && typeof data === 'object') {
-                Object.values(data).forEach(pin => {
-                    if (pin && pin.pinType === 'building' && pin.title && !isNaN(Number(pin.lat)) && !isNaN(Number(pin.lng))) {
-                        const titleClean = String(pin.title).trim();
-                        buildingMap.set(titleClean, {
-                            title: titleClean,
-                            lat: Number(Number(pin.lat).toFixed(6)),
-                            lng: Number(Number(pin.lng).toFixed(6))
-                        });
-                    }
-                });
+    // 2. 僅當本機記憶體 pinsLayerGroup 尚未載入任何社區大樓時，才向 Firebase 補抓 /map_pins.json（避免重複下載整包地標）
+    if (buildingMap.size === 0) {
+        try {
+            const res = await fetchWithTimeout(MAP_PINS_ALL_URL, { cache: 'no-store' }, 4500);
+            if (res.ok) {
+                const data = await res.json();
+                if (data && typeof data === 'object') {
+                    Object.values(data).forEach(pin => {
+                        if (pin && pin.pinType === 'building' && pin.title && !isNaN(Number(pin.lat)) && !isNaN(Number(pin.lng))) {
+                            const titleClean = String(pin.title).trim();
+                            buildingMap.set(titleClean, {
+                                title: titleClean,
+                                lat: Number(Number(pin.lat).toFixed(6)),
+                                lng: Number(Number(pin.lng).toFixed(6))
+                            });
+                        }
+                    });
+                }
             }
-        }
-    } catch (e) {}
+        } catch (e) {}
+    }
 
     return Array.from(buildingMap.values());
 }

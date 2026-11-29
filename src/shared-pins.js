@@ -1632,14 +1632,56 @@ function upsertPinMarkerOnMap(pinId, pinData) {
     }
 }
 
-async function fetchAndRenderSharedMapPins() {
+// 🛡️ 地標流量優化：shallow=true 輕量差異檢查 ＋ 90 秒低頻輪詢 ＋ 離頁暫停 ＋ 401/403 熔斷
+const MAP_PINS_POLL_INTERVAL_MS = 90000;
+const MAP_PINS_MIN_FETCH_GAP_MS = 30000;
+const MAP_PINS_FULL_REFRESH_TTL_MS = 10 * 60 * 1000;
+let lastMapPinsSyncAt = 0;
+let lastMapPinsFullFetchAt = 0;
+let lastMapPinsShallowSig = '';
+let mapPinsBlockedUntil = 0;
+
+async function fetchAndRenderSharedMapPins(forceFull = false) {
     if (!navigator.onLine || isFetchingMapPins) return;
+    if (document.visibilityState === 'hidden') return;
     if (isPowerSaveMapPaused()) return;
+    const reqNow = Date.now();
+    if (reqNow < mapPinsBlockedUntil) return;
+    if (!forceFull && (reqNow - lastMapPinsSyncAt < MAP_PINS_MIN_FETCH_GAP_MS)) return;
+
     isFetchingMapPins = true;
+    lastMapPinsSyncAt = reqNow;
     try {
+        // 1. 非強制重整且 10 分鐘內已抓過完整地標時，先用 ?shallow=true 輕量比對 key 清單（不含 Base64 照片），無異動則零下載
+        let remoteShallowSig = '';
+        if (!forceFull && lastMapPinsFullFetchAt > 0 && (reqNow - lastMapPinsFullFetchAt < MAP_PINS_FULL_REFRESH_TTL_MS)) {
+            const shallowRes = await fetchWithTimeout(`${MAP_PINS_ALL_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null);
+            if (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423)) {
+                mapPinsBlockedUntil = Date.now() + 5 * 60 * 1000;
+                return;
+            }
+            if (shallowRes && shallowRes.ok) {
+                const shallowData = await shallowRes.json();
+                remoteShallowSig = (shallowData && typeof shallowData === 'object')
+                    ? Object.keys(shallowData).sort().join(',')
+                    : '';
+                if (remoteShallowSig === lastMapPinsShallowSig) {
+                    return;
+                }
+            }
+        }
+
         const res = await fetchWithTimeout(MAP_PINS_ALL_URL, { cache: 'no-store' }, 5000);
+        if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
+            mapPinsBlockedUntil = Date.now() + 5 * 60 * 1000;
+            return;
+        }
         if (!res.ok) return;
         const data = await res.json();
+        lastMapPinsFullFetchAt = Date.now();
+        lastMapPinsShallowSig = (data && typeof data === 'object')
+            ? Object.keys(data).sort().join(',')
+            : '';
         const activePinIds = new Set();
         const now = Date.now();
 
@@ -1814,15 +1856,30 @@ function pruneExpiredRoadAlertPins() {
     }
 }
 
-function startSharedMapPinsSystem() {
+function pauseSharedMapPinsPolling() {
     if (mapPinsPollTimer !== null) {
         clearInterval(mapPinsPollTimer);
         mapPinsPollTimer = null;
     }
-    fetchAndRenderSharedMapPins();
-    mapPinsPollTimer = setInterval(() => {
-        pruneExpiredRoadAlertPins();
-        fetchAndRenderSharedMapPins();
-    }, 20000);
 }
+
+function startSharedMapPinsSystem() {
+    pauseSharedMapPinsPolling();
+    fetchAndRenderSharedMapPins(false);
+    mapPinsPollTimer = setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        pruneExpiredRoadAlertPins();
+        fetchAndRenderSharedMapPins(false);
+    }, MAP_PINS_POLL_INTERVAL_MS);
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+        pauseSharedMapPinsPolling();
+    } else if (document.visibilityState === 'visible') {
+        if (mapPinsPollTimer === null) {
+            startSharedMapPinsSystem();
+        }
+    }
+});
 

@@ -126,13 +126,12 @@ if (fleetUserName) {
     openFleetUserNameModal(true);
 }
 
-// 開啟 App 時立即讀取一次 /map_pins.json 並啟動定期同步
+// 開啟 App 時讀取一次 /map_pins.json 並啟動低頻差異同步（單次啟動避免重複計時器）
 if (map.loaded()) {
     startSharedMapPinsSystem();
 } else {
     map.once('load', startSharedMapPinsSystem);
 }
-startSharedMapPinsSystem();
 
 // --- 10.5 初始化：啟動時立即讀取雲端系統參數、門禁狀態、公告橫幅與雲端路線版本比對 ---
 (async function initSystemConfigSync() {
@@ -158,10 +157,11 @@ startSharedMapPinsSystem();
         }
         checkMyFleetUserAccessStatus();
     });
-    // 每 6 秒自動同步全隊系統參數、全站門禁與角色權限狀態（確保權限切換或封鎖時秒級生效）
+    // 每 30 秒（僅於前景）自動同步全隊系統參數、全站門禁與角色權限狀態，大幅降低 RTDB 讀取次數
     setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
         checkAndApplyRadarInterval();
-    }, 6000);
+    }, 30000);
 })();
 
 // 啟動時載入當日本機備份並每 6 秒從 Firebase 同步當日家具路線與「🔥 需垃圾車支援（純木頭）」火紅標記

@@ -27,7 +27,8 @@
     const CLOCK_SKEW_TOLERANCE_MS = 15000; // 容忍發送端時鐘超前 15 秒
     const EXPIRED_CLOUD_CLEANUP_MS = 60000;// 雲端語音超過 60 秒自動清理 audio.json
     const CLOUD_CLEANUP_COOLDOWN_MS = 45000;
-    const POLL_INTERVAL_MS = 1500;         // 輕量 meta.json 輪詢間隔（支援極致省電黑屏持續接收）
+    const POLL_INTERVAL_MS = 2500;         // 輕量 meta.json 輪詢間隔（平衡即時收訊與 Firebase 讀取額度）
+    const RADIO_AUTH_DENIED_BACKOFF_MS = 5 * 60 * 1000; // 遇 401/403/423 立即熔斷 5 分鐘，杜絕 Permission Denied 無限重試
     const MAX_AUDIO_DATAURL_LEN = 350000;
     const POLL_STUCK_TIMEOUT_MS = 12000;   // 輪詢旗標逾時自癒門檻
     const UPLOAD_STUCK_TIMEOUT_MS = 20000; // 上傳旗標逾時自癒門檻
@@ -1345,6 +1346,11 @@
         recoverStuckNetworkFlags();
         const st = channelPollState[channelKey];
         if (!st || !isRadioEnabled || !navigator.onLine || st.isPolling || isRestrictedByGate()) return;
+        // 未登入（無車號／暱稱）或該頻道正處於 401/403 Permission Denied 熔斷冷卻期時，禁止持續發送無效讀取
+        if (typeof fleetUserName === 'string' && !fleetUserName.trim()) return;
+        if (st.deniedUntil && Date.now() < st.deniedUntil) return;
+        // 非純黑省電模式且網頁切到背景時暫停背景輪詢，回到前景自動恢復
+        if (document.visibilityState === 'hidden' && !(typeof isBlackScreenActive !== 'undefined' && isBlackScreenActive)) return;
         const baseUrl = getRadioCloudBaseUrlForChannel(channelKey);
         if (!baseUrl) return;
 
@@ -1355,7 +1361,12 @@
             const res = (typeof fetchWithTimeout === 'function')
                 ? await fetchWithTimeout(metaUrl, { cache: 'no-store' }, 4000)
                 : await fetch(metaUrl, { cache: 'no-store' });
+            if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
+                st.deniedUntil = Date.now() + RADIO_AUTH_DENIED_BACKOFF_MS;
+                return;
+            }
             if (!res.ok) return;
+            st.deniedUntil = 0;
             const meta = await res.json();
             if (!meta || typeof meta !== 'object') return;
 

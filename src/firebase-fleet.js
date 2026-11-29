@@ -27,6 +27,39 @@ let currentCloudTab = 'shared'; // 'shared' | 'pending'
 let lastToastedUpdateSignature = '';
 let isCheckingCloudUpdatesBg = false;
 
+// 🛡️ Firebase 節流與本機快取優先控制（避免反覆整包下載 shared_routes.json 與 Permission Denied 無限重試）
+const FIREBASE_ROUTES_VERSION_URL = `${FIREBASE_BASE_URL}/system_config/routesUpdatedAt.json`;
+const STORAGE_KEY_CLOUD_ROUTES_TS = 'yingge_cloud_routes_synced_ts_v1';
+const STORAGE_KEY_CLOUD_ROUTES_SHALLOW = 'yingge_cloud_routes_shallow_sig_v1';
+const CLOUD_ROUTES_CACHE_TTL_MS = 5 * 60 * 1000;      // 記憶體快取有效期 5 分鐘
+const CLOUD_BG_CHECK_COOLDOWN_MS = 5 * 60 * 1000;     // 背景輕量版本比對冷卻 5 分鐘
+const FIREBASE_AUTH_DENIED_BACKOFF_MS = 5 * 60 * 1000; // 遇 401/403/423 熔斷冷卻 5 分鐘
+let lastCloudRoutesFetchAt = 0;
+let lastCloudBgCheckAt = 0;
+let firebaseRoutesBlockedUntil = 0;
+let firebaseRadarBlockedUntil = 0;
+let lastFleetRadarFetchAt = 0;
+let lastForegroundWakeupSyncAt = 0;
+
+function markCloudRoutesSyncSignature(tsVal, shallowSig) {
+    try {
+        if (tsVal) localStorage.setItem(STORAGE_KEY_CLOUD_ROUTES_TS, String(tsVal));
+        if (shallowSig !== undefined) localStorage.setItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW, String(shallowSig));
+    } catch (e) {}
+}
+
+function bumpCloudRoutesVersionTimestamp() {
+    const ts = Date.now();
+    markCloudRoutesSyncSignature(ts);
+    try {
+        fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config.json`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ routesUpdatedAt: ts })
+        }, 4000).catch(() => {});
+    } catch (e) {}
+}
+
 function getRouteTimestampKey(r) {
     return String(r.routeId || r.originId || r.id || r.uploadedAt || r.date || '').trim();
 }
@@ -137,11 +170,53 @@ function syncRouteUpdateBadgesAndAllBar(shouldShowTopToast = false) {
     return updatableList;
 }
 
-// 背景自動讀取雲端路線庫並比對版本
-async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false) {
+// 背景輕量比對雲端路線庫版本（本機快取優先：僅先讀取 ~13 bytes 版本戳與 shallow key 清單，確實有異動才下載整包路線）
+async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, forceCheck = false) {
     if (!navigator.onLine || isCheckingCloudUpdatesBg) return;
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now < firebaseRoutesBlockedUntil) return;
+    if (!forceCheck && (now - lastCloudBgCheckAt < CLOUD_BG_CHECK_COOLDOWN_MS)) return;
+
     isCheckingCloudUpdatesBg = true;
+    lastCloudBgCheckAt = now;
     try {
+        // 1. 優先比對超輕量版本戳（routesUpdatedAt）與 shallow key 清單，未變更時零下載路線座標
+        let remoteTs = '';
+        let remoteShallowSig = '';
+        if (!forceCheck && Array.isArray(savedRoutes) && savedRoutes.length > 0) {
+            const [tsRes, shallowRes] = await Promise.all([
+                fetchWithTimeout(FIREBASE_ROUTES_VERSION_URL, { cache: 'no-store' }, 4000).catch(() => null),
+                fetchWithTimeout(`${FIREBASE_ROUTES_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null)
+            ]);
+            if (tsRes && (tsRes.status === 401 || tsRes.status === 403 || tsRes.status === 423)) {
+                firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
+                return;
+            }
+            if (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423)) {
+                firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
+                return;
+            }
+            if (tsRes && tsRes.ok) {
+                const tsVal = await tsRes.json();
+                if (tsVal) remoteTs = String(tsVal);
+            }
+            if (shallowRes && shallowRes.ok) {
+                const shallowObj = await shallowRes.json();
+                remoteShallowSig = (shallowObj && typeof shallowObj === 'object')
+                    ? Object.keys(shallowObj).sort().join(',')
+                    : '';
+            }
+            const localSyncedTs = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
+            const localShallowSig = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
+            const tsUnchanged = Boolean(remoteTs && localSyncedTs && remoteTs === localSyncedTs);
+            const keysUnchanged = Boolean(remoteShallowSig && localShallowSig && remoteShallowSig === localShallowSig);
+            if ((tsUnchanged && keysUnchanged) || (!remoteTs && keysUnchanged)) {
+                // 雲端路線無任何異動，直接沿用本機路線，完全免下載大型座標資料
+                return;
+            }
+        }
+
         const rawShared = await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
         rawShared.sort((a, b) => {
             const tA = getRouteUpdatedAt(a);
@@ -149,12 +224,18 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false) {
             return tB - tA;
         });
         cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
+        lastCloudRoutesFetchAt = Date.now();
+        const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
+        markCloudRoutesSyncSignature(remoteTs || String(lastCloudRoutesFetchAt), remoteShallowSig || computedShallowSig);
+
         syncRouteUpdateBadgesAndAllBar(shouldShowTopToast);
         if (historyModal && !historyModal.classList.contains('hidden')) {
             renderHistoryList();
         }
     } catch (e) {
-        // 離線或逾時靜默略過
+        if (e && /HTTP (401|403|423)/.test(String(e.message || ''))) {
+            firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
+        }
     } finally {
         isCheckingCloudUpdatesBg = false;
     }
@@ -281,7 +362,14 @@ function askUploadConflictChoice(existingRoute, localRoute) {
 }
 
 async function fetchRawFirebaseList(url) {
+    if (Date.now() < firebaseRoutesBlockedUntil) {
+        throw new Error('HTTP 403');
+    }
     const res = await fetchWithTimeout(url, { cache: 'no-store' }, 5000);
+    if (res.status === 401 || res.status === 403 || res.status === 423) {
+        firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
+        throw new Error(`HTTP ${res.status}`);
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (!data || typeof data !== 'object') return [];
@@ -295,7 +383,9 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         throw new Error('PERMISSION_DENIED_ADMIN_REQUIRED');
     }
 
-    const sharedList = await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
+    const sharedList = (cachedCloudRoutes.length > 0 && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS))
+        ? cachedCloudRoutes
+        : await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
     const cleanTargetName = (payload.name || '').replace(/^\[待審預覽\]\s*/, '').trim();
     const targetMatches = sharedList.filter(item =>
         (payload.routeId && item.routeId && item.routeId === payload.routeId) ||
@@ -381,7 +471,8 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
     upsertLocalRouteFromCloud(cleanPayload);
     await persistSavedRoutesToStorage();
 
-    await checkCloudRouteUpdatesInBackground(false);
+    bumpCloudRoutesVersionTimestamp();
+    await checkCloudRouteUpdatesInBackground(false, true);
     return cleanPayload;
 }
 
@@ -625,7 +716,7 @@ tabPendingRoutesBtn.onclick = () => {
     renderCloudRoutesList();
 };
 
-async function fetchCloudRoutes() {
+async function fetchCloudRoutes(forceRefresh = false) {
     if (!navigator.onLine) {
         cloudCountBadge.innerText = '⚠️ 目前離線中';
         importAllCloudBtn.classList.add('hidden');
@@ -636,6 +727,14 @@ async function fetchCloudRoutes() {
                 <p class="text-xs text-gray-400 mt-1">請開啟行動數據或 Wi-Fi 後點擊右上角重新整理</p>
             </div>`;
         alert('⚠️ 目前無網路連線，無法讀取雲端路線庫！');
+        return;
+    }
+
+    // 快取優先：非手動強制重整且記憶體快取仍在 5 分鐘有效期內時，直接秒開快取，避免重複下載整包大型路線資料
+    if (!forceRefresh && cachedCloudRoutes.length > 0 && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS)) {
+        if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
+        syncRouteUpdateBadgesAndAllBar(false);
+        renderCloudRoutesList();
         return;
     }
 
@@ -661,6 +760,9 @@ async function fetchCloudRoutes() {
             return tB - tA;
         });
         cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
+        lastCloudRoutesFetchAt = Date.now();
+        const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
+        markCloudRoutesSyncSignature(String(lastCloudRoutesFetchAt), computedShallowSig);
 
         // 排序待審核區（由新到舊）
         rawPending.sort((a, b) => {
@@ -1343,9 +1445,9 @@ importAllCloudBtn.onclick = () => {
 
 document.getElementById('openCloudModalBtn').onclick = () => {
     cloudRoutesModal.classList.remove('hidden');
-    fetchCloudRoutes();
+    fetchCloudRoutes(false);
 };
-document.getElementById('refreshCloudBtn').onclick = () => fetchCloudRoutes();
+document.getElementById('refreshCloudBtn').onclick = () => fetchCloudRoutes(true);
 document.getElementById('closeCloudModalBtn').onclick = () => cloudRoutesModal.classList.add('hidden');
 
 document.getElementById('settingsBtn').onclick = () => document.getElementById('settingsModal').classList.remove('hidden');
@@ -1693,12 +1795,12 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
     }
 
     const now = Date.now();
-    const minUploadIntervalMs = (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 5) * 1000;
+    const minUploadIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
     if (!forceUpload && lastUploadedFleetLat !== null && lastUploadedFleetLng !== null) {
-        if (now - lastFleetUploadTime < minUploadIntervalMs) return; // 依雲端設定秒數頻率上傳
+        if (now - lastFleetUploadTime < minUploadIntervalMs) return; // 依雲端設定秒數（下限 8 秒）節流上傳
         const distMeters = getDistanceKm(lastUploadedFleetLng, lastUploadedFleetLat, lng, lat) * 1000;
-        // 若原地等待紅燈或定點清運超過 15 秒且手機處於前景接收 GPS，允許更新一次 updatedAt 保持在線狀態
-        if (distMeters <= 5 && (now - lastFleetUploadTime < 15000)) return;
+        // 靜止或位移未達 12 公尺時，拉長至每 30 秒才補傳一次在線心跳，大幅減少無效寫入
+        if (distMeters <= 12 && (now - lastFleetUploadTime < 30000)) return;
     }
 
     const prevLat = lastUploadedFleetLat;
@@ -1755,8 +1857,8 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
             body: JSON.stringify(payload),
             keepalive: true
         }, 5000);
-        // 順便每 25 秒更新一次 system_config/users 的 lastSeen/lastActiveAt 與 displayName（僅局部更新，絕不覆蓋權限欄位）
-        if (!myCloudUserProfile || (now - Number(myCloudUserProfile.lastSeen || myCloudUserProfile.lastActiveAt || 0) >= 25000)) {
+        // 順便每 60 秒更新一次 system_config/users 的 lastSeen/lastActiveAt 與 displayName（僅局部更新，絕不覆蓋權限欄位）
+        if (!myCloudUserProfile || (now - Number(myCloudUserProfile.lastSeen || myCloudUserProfile.lastActiveAt || 0) >= 60000)) {
             fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
@@ -2093,11 +2195,22 @@ function createFleetTruckMarkerElement(memberName, updatedAt = Date.now(), peerC
 
 async function fetchAndRenderFleetRadar() {
     if (!fleetUserName || !navigator.onLine || isFetchingFleetRadar) return;
+    if (document.visibilityState === 'hidden') return;
+    if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
+    if (typeof isUserFeatureAllowed === 'function' && !isUserFeatureAllowed('fleetRadar')) return;
     // 純黑省電模式下暫停地圖友車標記重繪，於喚醒畫面時立即同步更新
     if (isPowerSaveMapPaused()) return;
+    const reqNow = Date.now();
+    if (reqNow < firebaseRadarBlockedUntil) return;
+    if (reqNow - lastFleetRadarFetchAt < 4000) return;
+    lastFleetRadarFetchAt = reqNow;
     isFetchingFleetRadar = true;
     try {
         const res = await fetchWithTimeout(LIVE_FLEET_ALL_URL, { cache: 'no-store' }, 5000);
+        if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
+            firebaseRadarBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
+            return;
+        }
         if (!res.ok) return;
         const data = await res.json();
         const now = Date.now();
@@ -2492,23 +2605,31 @@ function startFleetRadarSystem() {
         }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
     }
 
-    // 靜默讀取 /live_fleet.json 更新友車圖層（依雲端動態秒數，預設 5 秒）
+    // 靜默讀取 /live_fleet.json 更新友車圖層（依雲端動態秒數，下限 8 秒防爆量）
     fetchAndRenderFleetRadar();
-    const pollIntervalMs = (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 5) * 1000;
+    const pollIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
     fleetPollTimer = setInterval(fetchAndRenderFleetRadar, pollIntervalMs);
-    if (typeof fetchAndRenderSharedMapPins === 'function') {
-        fetchAndRenderSharedMapPins();
-    }
 
-    // 前景活躍定點心跳機制：僅當手機處於前景顯示且近期有收到有效 GPS 時，每 15 秒補送一次 updatedAt 保持在線（若鎖屏休眠則停止補送，讓隊友端於 30 秒後正確顯示休眠狀態）
+    // 前景活躍定點心跳機制：僅當手機處於前景顯示且近期有收到有效 GPS 時，每 30 秒補送一次 updatedAt 保持在線（若鎖屏休眠則停止補送）
     fleetHeartbeatTimer = setInterval(() => {
         if (!fleetUserName || currentFleetLat === null || currentFleetLng === null) return;
         if (document.visibilityState !== 'visible') return;
         const now = Date.now();
-        if (lastGpsUpdateTime > 0 && (now - lastGpsUpdateTime) <= 20000 && (now - lastFleetUploadTime) >= 15000) {
+        if (lastGpsUpdateTime > 0 && (now - lastGpsUpdateTime) <= 25000 && (now - lastFleetUploadTime) >= 30000) {
             uploadMyFleetLocation(currentFleetLat, currentFleetLng, true);
         }
-    }, 5000);
+    }, 10000);
+}
+
+function pauseFleetRadarPolling() {
+    if (fleetPollTimer !== null) {
+        clearInterval(fleetPollTimer);
+        fleetPollTimer = null;
+    }
+    if (fleetHeartbeatTimer !== null) {
+        clearInterval(fleetHeartbeatTimer);
+        fleetHeartbeatTimer = null;
+    }
 }
 
 async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {
@@ -2562,15 +2683,26 @@ async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {
     }
     // 強制清除舊 watchPosition、重啟新 watchPosition 並立刻以 getCurrentPosition 秒抓最新位置推上 Firebase
     forceRestartGpsAndPushLatestLocation(sourceEvent);
-    fetchAndRenderFleetRadar();
-    if (typeof fetchAndRenderSharedMapPins === 'function') {
-        fetchAndRenderSharedMapPins();
+    const wakeupNow = Date.now();
+    if (wakeupNow - lastForegroundWakeupSyncAt >= 10000) {
+        lastForegroundWakeupSyncAt = wakeupNow;
+        if (fleetPollTimer === null && fleetUserName) {
+            startFleetRadarSystem();
+        } else {
+            fetchAndRenderFleetRadar();
+        }
+        if (typeof fetchAndRenderSharedMapPins === 'function') {
+            fetchAndRenderSharedMapPins(false);
+        }
     }
 }
 
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
         handlePageForegroundWakeup('visibilitychange');
+    } else if (document.visibilityState === 'hidden') {
+        // 離頁／切背景立即停止車隊雷達輪詢與心跳，避免背景無效流量消耗
+        pauseFleetRadarPolling();
     }
 });
 

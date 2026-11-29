@@ -379,28 +379,35 @@ async function checkAndApplyRadarInterval() {
     }
 }
 
-// --- 10.4 以新秒數重新啟動車隊雷達輪詢（GPS 上傳 + 雷達讀取） ---
+// --- 10.4 以新秒數重新啟動車隊雷達輪詢（GPS 上傳 + 雷達讀取，下限 8 秒防爆量） ---
 function restartFleetRadarWithNewInterval(intervalSec) {
     if (!fleetUserName || isDeviceRestrictedByGatekeeper()) return;
+    if (document.visibilityState === 'hidden') return;
 
     if (fleetPollTimer !== null) {
         clearInterval(fleetPollTimer);
         fleetPollTimer = null;
     }
-    const intervalMs = (intervalSec || DEFAULT_RADAR_INTERVAL_SEC) * 1000;
+    const intervalMs = Math.max(8, (intervalSec || DEFAULT_RADAR_INTERVAL_SEC)) * 1000;
     fetchAndRenderFleetRadar();
     fleetPollTimer = setInterval(fetchAndRenderFleetRadar, intervalMs);
 }
 
-// --- 10.6 在每次 fetchAndRenderFleetRadar 時一併檢查雲端參數與門禁是否變更 ---
+// --- 10.6 在每次 fetchAndRenderFleetRadar 時一併檢查雲端參數與門禁是否變更（節流至每 30 秒最多一次，避免每 5 秒整包重抓 system_config.json） ---
+let lastRadarConfigCheckAt = 0;
 const _originalFetchAndRenderFleetRadar = fetchAndRenderFleetRadar;
 fetchAndRenderFleetRadar = async function() {
+    if (document.visibilityState === 'hidden') return;
     if (isDeviceRestrictedByGatekeeper()) {
         stopAndClearMyFleetRadarImmediately();
         return;
     }
     await _originalFetchAndRenderFleetRadar();
-    checkAndApplyRadarInterval();
+    const now = Date.now();
+    if (now - lastRadarConfigCheckAt >= 30000) {
+        lastRadarConfigCheckAt = now;
+        checkAndApplyRadarInterval();
+    }
 };
 
 function isAdminModalSuppressedByNav() {

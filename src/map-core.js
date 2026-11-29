@@ -2849,6 +2849,7 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
     const NAV_AHEAD_HIGHLIGHT_MIN_METERS = 180;
     const NAV_AHEAD_HIGHLIGHT_MAX_NODES = 35;
     let aheadSplitIdx = remainingPoints.length - 1;
+    let aheadCutPoint = null;
     let accumAheadM = 0;
     let activeAheadNodes = 0;
     for (let k = 1; k < remainingPoints.length; k++) {
@@ -2860,28 +2861,65 @@ function updateProgressRouteLayers(points, currentTrackIndex, exactPos = null, t
         const prevP = remainingPoints[k - 1];
         const currP = remainingPoints[k];
         activeAheadNodes++;
-        if (!currP.isSegmentStart) {
-            accumAheadM += getDistanceKm(prevP.lng, prevP.lat, currP.lng, currP.lat) * 1000;
+        const segM = currP.isSegmentStart ? 0 : (getDistanceKm(prevP.lng, prevP.lat, currP.lng, currP.lat) * 1000);
+        const nextAccumM = accumAheadM + segM;
+        if (nextAccumM >= NAV_AHEAD_HIGHLIGHT_METERS) {
+            // 若本段跨過目標距離門檻，依剩餘距離比例線性插值精準切點，避免稀疏手繪節點造成高亮線整段拉長
+            if (segM > 0.5 && accumAheadM < NAV_AHEAD_HIGHLIGHT_METERS && nextAccumM > NAV_AHEAD_HIGHLIGHT_METERS) {
+                const remainM = NAV_AHEAD_HIGHLIGHT_METERS - accumAheadM;
+                const ratio = Math.min(1, Math.max(0, remainM / segM));
+                aheadCutPoint = {
+                    lng: prevP.lng + (currP.lng - prevP.lng) * ratio,
+                    lat: prevP.lat + (currP.lat - prevP.lat) * ratio,
+                    musicActive: Boolean(currP.musicActive),
+                    isSegmentStart: false
+                };
+            }
+            aheadSplitIdx = k;
+            break;
         }
-        if (accumAheadM >= NAV_AHEAD_HIGHLIGHT_METERS || (activeAheadNodes >= NAV_AHEAD_HIGHLIGHT_MAX_NODES && accumAheadM >= NAV_AHEAD_HIGHLIGHT_MIN_METERS)) {
+        accumAheadM = nextAccumM;
+        if (activeAheadNodes >= NAV_AHEAD_HIGHLIGHT_MAX_NODES && accumAheadM >= NAV_AHEAD_HIGHLIGHT_MIN_METERS) {
             aheadSplitIdx = k;
             break;
         }
     }
 
-    const immediatePoints = remainingPoints.slice(0, aheadSplitIdx + 1);
-    const immediateInactiveMask = remainingInactiveMask ? remainingInactiveMask.slice(0, aheadSplitIdx + 1) : null;
+    let immediatePoints;
+    let immediateInactiveMask = null;
+    if (aheadCutPoint) {
+        immediatePoints = [...remainingPoints.slice(0, aheadSplitIdx), aheadCutPoint];
+        if (remainingInactiveMask) {
+            immediateInactiveMask = new Uint8Array(immediatePoints.length);
+            for (let k = 1; k < aheadSplitIdx; k++) {
+                immediateInactiveMask[k] = remainingInactiveMask[k] || 0;
+            }
+            immediateInactiveMask[aheadSplitIdx] = 0; // 切點所在段必為有效主線段
+        }
+    } else {
+        immediatePoints = remainingPoints.slice(0, aheadSplitIdx + 1);
+        immediateInactiveMask = remainingInactiveMask ? remainingInactiveMask.slice(0, aheadSplitIdx + 1) : null;
+    }
     const { musicFeatures, silentFeatures, inactiveFeatures } = buildRouteLayerFeatures(immediatePoints, immediateInactiveMask);
 
     let futureMusicFeatures = [];
     let futureSilentFeatures = [];
-    if (aheadSplitIdx < remainingPoints.length - 1) {
-        const futurePoints = remainingPoints.slice(aheadSplitIdx);
+    if (aheadCutPoint || aheadSplitIdx < remainingPoints.length - 1) {
+        const futurePoints = aheadCutPoint
+            ? [aheadCutPoint, ...remainingPoints.slice(aheadSplitIdx)]
+            : remainingPoints.slice(aheadSplitIdx);
         let futureInactiveMask = null;
         if (remainingInactiveMask) {
             futureInactiveMask = new Uint8Array(futurePoints.length);
-            for (let k = 1; k < futurePoints.length; k++) {
-                futureInactiveMask[k] = remainingInactiveMask[aheadSplitIdx + k] || 0;
+            if (aheadCutPoint) {
+                futureInactiveMask[1] = 0; // 切點至 currP 後半段仍為有效主線段
+                for (let k = 2; k < futurePoints.length; k++) {
+                    futureInactiveMask[k] = remainingInactiveMask[aheadSplitIdx + k - 1] || 0;
+                }
+            } else {
+                for (let k = 1; k < futurePoints.length; k++) {
+                    futureInactiveMask[k] = remainingInactiveMask[aheadSplitIdx + k] || 0;
+                }
             }
         }
         const futureBuilt = buildRouteLayerFeatures(futurePoints, futureInactiveMask);
@@ -2990,35 +3028,43 @@ function findInitialFollowTrackIndex(pts, lng, lat, vehicleHeading, isMoving, cu
     return { trackIndex: bestIdx, minDistMeters: bestDist };
 }
 
-// 僅從目前 prevTrackIndex 往前方合理視窗範圍（沿線約 220 公尺內、最多 60 個節點）順序搜尋下一進度點，
-// 嚴禁無限制全域搜尋跳躍至後半段重疊軌跡，防止折返或重複路口瞬間跳過中間語音點
+// 僅從目前 prevTrackIndex 往前方合理視窗範圍（有效主線沿線約 220 公尺內、最多 60 個有效節點）順序搜尋下一進度點，
+// 遇到今日免進（非當日執行）支線自動忽略且不消耗視窗距離／節點額度，避免車標卡在免進巷口停滯或瞬移
 function computeNextTrackIndex(pts, prevTrackIndex, lng, lat, vehicleHeading, isMoving, cumMeters = null) {
     if (!Array.isArray(pts) || pts.length === 0) return { trackIndex: 0, minDistMeters: Infinity };
     const maxIdx = pts.length - 1;
     const startIdx = Math.min(Math.max(0, prevTrackIndex), maxIdx);
-    const maxWindowNodeIdx = Math.min(maxIdx, startIdx + 60);
+    const MAX_WINDOW_ACTIVE_NODES = 60;
     const MAX_WINDOW_ALONG_METERS = 220;
+    const inactiveMask = (typeof resolveInactiveDayEdgeMaskForPoints === 'function')
+        ? resolveInactiveDayEdgeMaskForPoints(pts)
+        : null;
 
     let bestLocalIdx = startIdx;
     let bestLocalScore = Infinity;
     let bestLocalDist = Infinity;
     let accumulatedAlongMeters = 0;
+    let activeScannedNodes = 0;
 
-    for (let i = startIdx; i <= maxWindowNodeIdx; i++) {
+    for (let i = startIdx; i <= maxIdx; i++) {
+        // 今日免進支線節點直接略過，不參與候選吸附，也不消耗前方視窗距離與節點額度
+        if (i > startIdx && inactiveMask && inactiveMask[i] === 1) {
+            continue;
+        }
         if (i > startIdx) {
-            if (Array.isArray(cumMeters) && cumMeters.length === pts.length) {
-                accumulatedAlongMeters = Math.max(0, (cumMeters[i] || 0) - (cumMeters[startIdx] || 0));
-            } else {
+            const prevWasInactive = Boolean(inactiveMask && inactiveMask[i - 1] === 1);
+            if (!pts[i].isSegmentStart && !prevWasInactive) {
                 accumulatedAlongMeters += getDistanceKm(pts[i - 1].lng, pts[i - 1].lat, pts[i].lng, pts[i].lat) * 1000;
             }
-            // 至少允許檢查緊鄰的下一個節點 (startIdx + 1)，超過沿線 220 公尺則停止往後擴張視窗
-            if (i > startIdx + 1 && accumulatedAlongMeters > MAX_WINDOW_ALONG_METERS) {
+            activeScannedNodes++;
+            // 至少允許檢查緊鄰的下一個有效節點，超過 60 個有效節點或有效沿線 220 公尺則停止往後擴張視窗
+            if (activeScannedNodes > MAX_WINDOW_ACTIVE_NODES || (activeScannedNodes > 1 && accumulatedAlongMeters > MAX_WINDOW_ALONG_METERS)) {
                 break;
             }
         }
 
         const d = getDistanceKm(lng, lat, pts[i].lng, pts[i].lat) * 1000;
-        let penalty = (i - startIdx) * 0.25; // 微小順序權重：同距離時優先推進較近序號節點，不跨圈跳躍
+        let penalty = activeScannedNodes * 0.25; // 微小順序權重：依有效節點序計權，跨過免進支線不額外加罰
         if (isMoving) {
             const segB = getRouteSegmentBearing(pts, i);
             const angDiff = Math.abs(getAngleDiff(vehicleHeading, segB));

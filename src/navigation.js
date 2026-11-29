@@ -1013,11 +1013,13 @@ const FOLLOW_UNDO_GUIDE_LINE_LAYER_ID = 'follow-undo-guide-line';
 let lastFollowArrowRenderTime = 0;
 let lastFollowSkippedRenderTime = 0;
 
-function buildFollowMatchTrack(pts) {
+function buildFollowMatchTrack(pts, inactiveEdgeMask = null) {
     const segments = [];
     if (!Array.isArray(pts) || pts.length < 2) return segments;
     let cumM = 0;
     for (let i = 0; i < pts.length - 1; i++) {
+        // 今日免進（非當日執行）支線區段不加入吸附軌跡，避免阻斷局部搜尋視窗與消耗前方距離／索引額度
+        if (inactiveEdgeMask && inactiveEdgeMask[i + 1] === 1) continue;
         const p1 = pts[i];
         const p2 = pts[i + 1];
         if (!p1 || !p2 || p2.isSegmentStart) continue;
@@ -1598,11 +1600,8 @@ document.getElementById('startFollowBtn').onclick = async () => {
     const pts = route.points;
     const isGeneralFollowNav = !window.isFurnitureNavOrReplayActive;
     const followCumMeters = buildCumulativeRouteMeters(pts);
-    const followMatchSegments = isGeneralFollowNav ? buildFollowMatchTrack(pts) : [];
-    const visitedSegFlags = isGeneralFollowNav ? new Uint8Array(followMatchSegments.length) : null;
-    const precomputedTurns = precomputeFollowRouteTurns(pts, followCumMeters);
 
-    // 📅 單一路線支線星期排程自動過濾：非當日支線自動標記跳過、不播報轉入預報、不計入進度條里程、不觸發漏段防呆
+    // 📅 單一路線支線星期排程自動過濾：非當日支線不納入吸附搜尋視窗、不播報轉入預報、不計入進度條里程、不觸發漏段防呆
     const activeFollowWeekday = (typeof getEffectiveRouteWeekday === 'function') ? getEffectiveRouteWeekday() : new Date().getDay();
     const inactiveDaySegments = (isGeneralFollowNav && typeof getInactiveDaySegmentsForRoute === 'function')
         ? getInactiveDaySegmentsForRoute(route, activeFollowWeekday)
@@ -1610,6 +1609,9 @@ document.getElementById('startFollowBtn').onclick = async () => {
     const inactiveDayEdgeMask = (isGeneralFollowNav && typeof buildInactiveDayEdgeMaskForRoute === 'function')
         ? buildInactiveDayEdgeMaskForRoute(route, activeFollowWeekday)
         : null;
+    const followMatchSegments = isGeneralFollowNav ? buildFollowMatchTrack(pts, inactiveDayEdgeMask) : [];
+    const visitedSegFlags = isGeneralFollowNav ? new Uint8Array(followMatchSegments.length) : null;
+    const precomputedTurns = precomputeFollowRouteTurns(pts, followCumMeters);
     const announcedInactiveDayBranchIds = new Set();
 
     if (inactiveDaySegments.length > 0) {

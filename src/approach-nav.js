@@ -32,10 +32,18 @@
 
     const VALHALLA_API_URL = 'https://valhalla1.openstreetmap.de/route';
     const APPROACH_TRAVELED_SOURCE_ID = 'approach-nav-traveled-source';
+    const APPROACH_TRAVELED_CASING_LAYER_ID = 'approach-nav-traveled-casing';
     const APPROACH_TRAVELED_LINE_LAYER_ID = 'approach-nav-traveled-line';
+    const APPROACH_FUTURE_SOURCE_ID = 'approach-nav-future-source';
+    const APPROACH_FUTURE_LINE_LAYER_ID = 'approach-nav-future-line';
     const APPROACH_SOURCE_ID = 'approach-nav-route-source';
     const APPROACH_CASING_LAYER_ID = 'approach-nav-route-casing';
     const APPROACH_LINE_LAYER_ID = 'approach-nav-route-line';
+    const APPROACH_ARROWS_SOURCE_ID = 'approach-nav-arrows-source';
+    const APPROACH_ARROWS_LAYER_ID = 'approach-nav-arrows-layer';
+    const APPROACH_UTURN_SOURCE_ID = 'approach-nav-uturn-source';
+    const APPROACH_UTURN_LAYER_ID = 'approach-nav-uturn-layer';
+    const APPROACH_AHEAD_HIGHLIGHT_METERS = 350;
 
     // --- 模組私有狀態（完全獨立，不汙染正式路線狀態） ---
     let activeNavMode = null; // null | 'approach' | 'free'
@@ -89,7 +97,10 @@
     let freeNavDestMarker = null;
 
     let cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
+    let cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
     let cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
+    let cachedApproachArrowsGeoJSON = { type: 'FeatureCollection', features: [] };
+    let cachedApproachUTurnGeoJSON = { type: 'FeatureCollection', features: [] };
 
     // DOM 元素參考（建立／綁定一次後永久複用，杜絕重繪吃點擊）
     let statusPillContainerEl = null;
@@ -424,16 +435,49 @@
 
     // ==========================================
     // 3. 獨立地圖圖層（approach-nav-route-*）與自由點目的地標記
+    //    - 同步套用與主路線一致之雙層整路填滿道路帶、無底圖新路保底寬度、圓角平順、前方點亮距離、走過變灰與迴轉折返截斷／徽章機制
     // ==========================================
+    function smoothApproachCoordsSafe(coords) {
+        if (!Array.isArray(coords) || coords.length < 3) return coords;
+        if (typeof smoothRouteLineCoords === 'function') {
+            return smoothRouteLineCoords(coords);
+        }
+        return coords;
+    }
+
     function ensureApproachMapLayers() {
         if (typeof map === 'undefined' || !map) return;
         try {
             if (!map.getStyle()) return;
-            // 1. 已行駛路段（灰色底線，置於剩餘亮青色路線下方，絕不被未走過亮線覆蓋）
+            // 確保共用箭頭與迴轉 U 型徽章圖示（route-ribbon-chevron-icon / route-uturn-badge-*）已註冊於地圖樣式
+            if (typeof ensureCustomRouteSourcesAndLayers === 'function') {
+                ensureCustomRouteSourcesAndLayers();
+            }
+
+            const APPROACH_BG_CASING_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 7, 15, 10.5, 17, 16, 18.5, 22, 20, 28];
+            const APPROACH_BG_FILL_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 4.5, 15, 7, 17, 11.5, 18.5, 16, 20, 21];
+            const APPROACH_FUTURE_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 4.5, 15, 7.2, 17, 11, 18.5, 15, 20, 19.5];
+            const APPROACH_CASING_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 9, 15, 13.5, 17, 21, 18.5, 28.5, 20, 36];
+            const APPROACH_FILL_WIDTH = ['interpolate', ['exponential', 1.7], ['zoom'], 13, 5.8, 15, 9, 17, 15, 18.5, 21, 20, 27];
+
+            // 1. 已行駛路段（走過路線變灰：雙層平滑道路帶，置於未行駛路段下方）
             if (!map.getSource(APPROACH_TRAVELED_SOURCE_ID)) {
                 map.addSource(APPROACH_TRAVELED_SOURCE_ID, {
                     type: 'geojson',
                     data: cachedApproachTraveledGeoJSON
+                });
+            }
+            if (!map.getLayer(APPROACH_TRAVELED_CASING_LAYER_ID)) {
+                map.addLayer({
+                    id: APPROACH_TRAVELED_CASING_LAYER_ID,
+                    type: 'line',
+                    source: APPROACH_TRAVELED_SOURCE_ID,
+                    layout: { 'line-join': 'round', 'line-cap': 'round' },
+                    paint: {
+                        'line-color': '#475569',
+                        'line-width': APPROACH_BG_CASING_WIDTH,
+                        'line-opacity': 0.36
+                    }
                 });
             }
             if (!map.getLayer(APPROACH_TRAVELED_LINE_LAYER_ID)) {
@@ -444,11 +488,34 @@
                     layout: { 'line-join': 'round', 'line-cap': 'round' },
                     paint: {
                         'line-color': '#94a3b8',
-                        'line-width': 6,
-                        'line-opacity': 0.68
+                        'line-width': APPROACH_BG_FILL_WIDTH,
+                        'line-opacity': 0.60
                     }
                 });
             }
+
+            // 1.5 遠期未點亮路段（超過前方 350m 點亮距離或迴轉頂點後之回程，低透明度不干擾路口與折返判斷）
+            if (!map.getSource(APPROACH_FUTURE_SOURCE_ID)) {
+                map.addSource(APPROACH_FUTURE_SOURCE_ID, {
+                    type: 'geojson',
+                    data: cachedApproachFutureGeoJSON
+                });
+            }
+            if (!map.getLayer(APPROACH_FUTURE_LINE_LAYER_ID)) {
+                map.addLayer({
+                    id: APPROACH_FUTURE_LINE_LAYER_ID,
+                    type: 'line',
+                    source: APPROACH_FUTURE_SOURCE_ID,
+                    layout: { 'line-join': 'round', 'line-cap': 'round' },
+                    paint: {
+                        'line-color': '#06b6d4',
+                        'line-width': APPROACH_FUTURE_WIDTH,
+                        'line-opacity': 0.28
+                    }
+                });
+            }
+
+            // 2. 前方點亮高亮主色帶（雙層整路填滿道路帶：深青藍高對比外框 + 飽滿亮青主色帶，圓角平順）
             if (!map.getSource(APPROACH_SOURCE_ID)) {
                 map.addSource(APPROACH_SOURCE_ID, {
                     type: 'geojson',
@@ -462,9 +529,9 @@
                     source: APPROACH_SOURCE_ID,
                     layout: { 'line-join': 'round', 'line-cap': 'round' },
                     paint: {
-                        'line-color': '#ffffff',
-                        'line-width': 10,
-                        'line-opacity': 0.9
+                        'line-color': '#0e7490',
+                        'line-width': APPROACH_CASING_WIDTH,
+                        'line-opacity': 0.95
                     }
                 });
             }
@@ -476,8 +543,69 @@
                     layout: { 'line-join': 'round', 'line-cap': 'round' },
                     paint: {
                         'line-color': '#06b6d4',
-                        'line-width': 6,
-                        'line-opacity': 0.95
+                        'line-width': APPROACH_FILL_WIDTH,
+                        'line-opacity': 1.0
+                    }
+                });
+            }
+
+            // 3. 亮色填滿帶內順向白色流動小箭頭（>>>）
+            if (!map.getSource(APPROACH_ARROWS_SOURCE_ID)) {
+                map.addSource(APPROACH_ARROWS_SOURCE_ID, {
+                    type: 'geojson',
+                    data: cachedApproachArrowsGeoJSON
+                });
+            }
+            if (!map.getLayer(APPROACH_ARROWS_LAYER_ID) && map.hasImage('route-ribbon-chevron-icon')) {
+                map.addLayer({
+                    id: APPROACH_ARROWS_LAYER_ID,
+                    type: 'symbol',
+                    source: APPROACH_ARROWS_SOURCE_ID,
+                    layout: {
+                        'icon-image': 'route-ribbon-chevron-icon',
+                        'icon-size': [
+                            'interpolate', ['linear'], ['zoom'],
+                            14, 0.48,
+                            17, 0.72,
+                            19, 0.92
+                        ],
+                        'icon-rotate': ['get', 'bearing'],
+                        'icon-rotation-alignment': 'map',
+                        'icon-pitch-alignment': 'map',
+                        'icon-allow-overlap': true,
+                        'icon-ignore-placement': true
+                    },
+                    paint: {
+                        'icon-opacity': 0.95
+                    }
+                });
+            }
+
+            // 4. 迴轉（U-Turn）折返頂點高對比 U 型迴轉箭頭徽章
+            if (!map.getSource(APPROACH_UTURN_SOURCE_ID)) {
+                map.addSource(APPROACH_UTURN_SOURCE_ID, {
+                    type: 'geojson',
+                    data: cachedApproachUTurnGeoJSON
+                });
+            }
+            if (!map.getLayer(APPROACH_UTURN_LAYER_ID) && map.hasImage('route-uturn-badge-left')) {
+                map.addLayer({
+                    id: APPROACH_UTURN_LAYER_ID,
+                    type: 'symbol',
+                    source: APPROACH_UTURN_SOURCE_ID,
+                    layout: {
+                        'icon-image': ['coalesce', ['get', 'iconId'], 'route-uturn-badge-left'],
+                        'icon-size': [
+                            'interpolate', ['linear'], ['zoom'],
+                            14, 0.78,
+                            17, 1.0,
+                            19, 1.15
+                        ],
+                        'icon-allow-overlap': true,
+                        'icon-ignore-placement': true
+                    },
+                    paint: {
+                        'icon-opacity': 1.0
                     }
                 });
             }
@@ -491,7 +619,7 @@
                 features: [{
                     type: 'Feature',
                     properties: {},
-                    geometry: { type: 'LineString', coordinates: traveledCoords }
+                    geometry: { type: 'LineString', coordinates: smoothApproachCoordsSafe(traveledCoords) }
                 }]
             };
         } else {
@@ -509,27 +637,115 @@
             approachSnappedState = null;
             cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
         }
+        cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
+        cachedApproachArrowsGeoJSON = { type: 'FeatureCollection', features: [] };
+        cachedApproachUTurnGeoJSON = { type: 'FeatureCollection', features: [] };
+
         if (Array.isArray(coords) && coords.length >= 2) {
+            let immediateCoords = coords;
+            let futureCoords = null;
+            let activeAheadUTurn = null;
+
+            // 導航進行中嚴格遵守「前方點亮距離（350m）」與「遇大角度迴轉於頂點截斷停住」
+            if (isApproachActive && !isFallback) {
+                let splitIdx = coords.length - 1;
+                let cutCoord = null;
+                let accumM = 0;
+                for (let k = 1; k < coords.length; k++) {
+                    const segM = calcDistMeters(coords[k - 1][0], coords[k - 1][1], coords[k][0], coords[k][1]);
+                    const nextAccumM = accumM + segM;
+                    if (nextAccumM >= APPROACH_AHEAD_HIGHLIGHT_METERS) {
+                        if (segM > 0.5 && accumM < APPROACH_AHEAD_HIGHLIGHT_METERS && nextAccumM > APPROACH_AHEAD_HIGHLIGHT_METERS) {
+                            const ratio = Math.min(1, Math.max(0, (APPROACH_AHEAD_HIGHLIGHT_METERS - accumM) / segM));
+                            cutCoord = [
+                                coords[k - 1][0] + (coords[k][0] - coords[k - 1][0]) * ratio,
+                                coords[k - 1][1] + (coords[k][1] - coords[k - 1][1]) * ratio
+                            ];
+                        }
+                        splitIdx = k;
+                        break;
+                    }
+                    accumM = nextAccumM;
+                }
+
+                // 偵測前方 150° ~ 180° 大角度迴轉：未過頂點前於頂點截斷高亮，回程留作未點亮底色
+                if (typeof detectRouteUTurns === 'function' && coords.length >= 3) {
+                    const ptsForUTurn = coords.map(c => ({ lng: c[0], lat: c[1] }));
+                    const uturns = detectRouteUTurns(ptsForUTurn);
+                    if (uturns.length > 0 && uturns[0].apexIdx >= 1 && uturns[0].apexIdx <= splitIdx) {
+                        splitIdx = uturns[0].apexIdx;
+                        cutCoord = null;
+                        activeAheadUTurn = uturns[0];
+                    }
+                }
+
+                if (cutCoord) {
+                    immediateCoords = [...coords.slice(0, splitIdx), cutCoord];
+                    futureCoords = [cutCoord, ...coords.slice(splitIdx)];
+                } else if (splitIdx < coords.length - 1) {
+                    immediateCoords = coords.slice(0, splitIdx + 1);
+                    futureCoords = coords.slice(splitIdx);
+                }
+            }
+
+            const smoothedImmediate = smoothApproachCoordsSafe(immediateCoords);
+            const litFeature = {
+                type: 'Feature',
+                properties: { fallback: Boolean(isFallback) },
+                geometry: { type: 'LineString', coordinates: smoothedImmediate }
+            };
             cachedApproachGeoJSON = {
                 type: 'FeatureCollection',
-                features: [{
-                    type: 'Feature',
-                    properties: { fallback: Boolean(isFallback) },
-                    geometry: { type: 'LineString', coordinates: coords }
-                }]
+                features: [litFeature]
             };
+
+            if (Array.isArray(futureCoords) && futureCoords.length >= 2) {
+                cachedApproachFutureGeoJSON = {
+                    type: 'FeatureCollection',
+                    features: [{
+                        type: 'Feature',
+                        properties: {},
+                        geometry: { type: 'LineString', coordinates: smoothApproachCoordsSafe(futureCoords) }
+                    }]
+                };
+            }
+
+            if (isApproachActive && typeof buildRibbonDirectionArrowsGeoJSON === 'function') {
+                const flowOffsetM = (performance.now() * 0.006) % 22;
+                cachedApproachArrowsGeoJSON = buildRibbonDirectionArrowsGeoJSON([litFeature], flowOffsetM, Boolean(activeAheadUTurn));
+            }
+
+            if (activeAheadUTurn) {
+                const apexCoord = smoothedImmediate[smoothedImmediate.length - 1] || [activeAheadUTurn.lng, activeAheadUTurn.lat];
+                cachedApproachUTurnGeoJSON = {
+                    type: 'FeatureCollection',
+                    features: [{
+                        type: 'Feature',
+                        geometry: { type: 'Point', coordinates: apexCoord },
+                        properties: {
+                            iconId: activeAheadUTurn.dir === 'uturn-right' ? 'route-uturn-badge-right' : 'route-uturn-badge-left'
+                        }
+                    }]
+                };
+            }
         } else {
             cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
         }
+
         ensureApproachMapLayers();
         try {
             if (!keepTraveled) {
                 map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
             }
+            map.getSource(APPROACH_FUTURE_SOURCE_ID)?.setData(cachedApproachFutureGeoJSON);
             map.getSource(APPROACH_SOURCE_ID)?.setData(cachedApproachGeoJSON);
+            map.getSource(APPROACH_ARROWS_SOURCE_ID)?.setData(cachedApproachArrowsGeoJSON);
+            map.getSource(APPROACH_UTURN_SOURCE_ID)?.setData(cachedApproachUTurnGeoJSON);
+            if (map.getLayer(APPROACH_CASING_LAYER_ID)) {
+                map.setPaintProperty(APPROACH_CASING_LAYER_ID, 'line-color', isFallback ? '#0369a1' : '#0e7490');
+            }
             if (map.getLayer(APPROACH_LINE_LAYER_ID)) {
                 map.setPaintProperty(APPROACH_LINE_LAYER_ID, 'line-color', isFallback ? '#38bdf8' : '#06b6d4');
-                map.setPaintProperty(APPROACH_LINE_LAYER_ID, 'line-dasharray', isFallback ? [2, 2] : [1, 0]);
             }
         } catch (e) {}
     }
@@ -538,11 +754,17 @@
         approachTraveledSegIdx = 0;
         approachSnappedState = null;
         cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
+        cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
         cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
+        cachedApproachArrowsGeoJSON = { type: 'FeatureCollection', features: [] };
+        cachedApproachUTurnGeoJSON = { type: 'FeatureCollection', features: [] };
         try {
             if (typeof map !== 'undefined' && map) {
                 map.getSource(APPROACH_SOURCE_ID)?.setData(cachedApproachGeoJSON);
+                map.getSource(APPROACH_FUTURE_SOURCE_ID)?.setData(cachedApproachFutureGeoJSON);
                 map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
+                map.getSource(APPROACH_ARROWS_SOURCE_ID)?.setData(cachedApproachArrowsGeoJSON);
+                map.getSource(APPROACH_UTURN_SOURCE_ID)?.setData(cachedApproachUTurnGeoJSON);
             }
         } catch (e) {}
     }
@@ -578,12 +800,15 @@
     function attachStyleDataListener() {
         if (typeof map === 'undefined' || !map) return;
         map.on('styledata', () => {
-            if ((isApproachActive || freeNavPreviewRoute) && (cachedApproachGeoJSON.features.length > 0 || cachedApproachTraveledGeoJSON.features.length > 0)) {
+            if ((isApproachActive || freeNavPreviewRoute) && (cachedApproachGeoJSON.features.length > 0 || cachedApproachTraveledGeoJSON.features.length > 0 || cachedApproachFutureGeoJSON.features.length > 0)) {
                 setTimeout(() => {
                     ensureApproachMapLayers();
                     try {
                         map.getSource(APPROACH_TRAVELED_SOURCE_ID)?.setData(cachedApproachTraveledGeoJSON);
+                        map.getSource(APPROACH_FUTURE_SOURCE_ID)?.setData(cachedApproachFutureGeoJSON);
                         map.getSource(APPROACH_SOURCE_ID)?.setData(cachedApproachGeoJSON);
+                        map.getSource(APPROACH_ARROWS_SOURCE_ID)?.setData(cachedApproachArrowsGeoJSON);
+                        map.getSource(APPROACH_UTURN_SOURCE_ID)?.setData(cachedApproachUTurnGeoJSON);
                     } catch (e) {}
                 }, 120);
             }

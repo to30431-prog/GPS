@@ -41,6 +41,7 @@
     ];
 
     const DEFAULT_VEHICLE_COLORS = ['#3b82f6', '#eab308']; // 車 1 預設藍、車 2 預設黃
+    const DEFAULT_VEHICLE_SHAPE = 'truck'; // 預設立體貨車造型（相容舊版 'box' 長方體）
     const COLOR_PRESETS = [
         { name: '藍', hex: '#3b82f6' },
         { name: '黃', hex: '#eab308' },
@@ -78,6 +79,10 @@
 
     function normalizeWaitSec(val) {
         return Number(clamp(val, MIN_NODE_WAIT_SEC, MAX_NODE_WAIT_SEC, 0).toFixed(1));
+    }
+
+    function normalizeVehicleShape(raw) {
+        return raw === 'box' ? 'box' : DEFAULT_VEHICLE_SHAPE;
     }
 
     function isArrivalAutoPlayEnabled() {
@@ -176,6 +181,7 @@
                     id: (typeof v.id === 'string' && v.id.trim()) ? v.id.trim().slice(0, 16) : `v${slotIdx + 1}`,
                     label: (typeof v.label === 'string' && v.label.trim()) ? v.label.trim().slice(0, 12) : `車 ${slotIdx + 1}`,
                     color: normalizeHexColor(v.color, DEFAULT_VEHICLE_COLORS[slotIdx] || DEFAULT_VEHICLE_COLORS[0]),
+                    shape: normalizeVehicleShape(v.shape),
                     startDelay: normalizeStartDelay(v.startDelay !== undefined ? v.startDelay : v.waitRatio),
                     nodes
                 });
@@ -188,6 +194,7 @@
                     id: 'v1',
                     label: '車 1',
                     color: normalizeHexColor(raw.color, DEFAULT_VEHICLE_COLORS[0]),
+                    shape: normalizeVehicleShape(raw.shape),
                     startDelay: normalizeStartDelay(raw.startDelay !== undefined ? raw.startDelay : raw.waitRatio),
                     nodes
                 });
@@ -213,6 +220,7 @@
             id: v.id,
             label: v.label,
             color: v.color,
+            shape: normalizeVehicleShape(v.shape),
             startDelay: normalizeStartDelay(v.startDelay),
             nodes: v.nodes.map(n => ({ ...n }))
         }));
@@ -510,10 +518,12 @@
         ctx.restore();
     }
 
-    // 繪製 3D 透視半透明長方體（依各車顏色著色，倒車時保留明顯警示邊框與標籤）
+    // 繪製 3D 透視半透明車輛（支援 'truck' 前後艙體立體貨車 與 'box' 長方體；依各車顏色著色，倒車時保留明顯警示邊框與標籤）
     function drawPerspective3DBox(ctx, w, h, state, pitchDeg, vehicleColor = DEFAULT_VEHICLE_COLORS[0], options = {}) {
         const alphaScale = clamp(options.alphaScale, 0.1, 1, 1);
         const showLabel = typeof options.label === 'string' && options.label.length > 0;
+        const shape = normalizeVehicleShape(options.shape);
+        const isTruck = (shape === 'truck');
         const cx = state.x * w;
         const cy = state.y * h;
         const baseUnit = Math.min(w, h) * 0.14 * state.scale;
@@ -530,18 +540,6 @@
         const sinP = Math.sin(pitchRad);
         const cosP = Math.cos(pitchRad);
 
-        // 8 個頂點（局部座標：x 右、y 後、z 上；y = -halfL 為車頭）
-        const localVerts = [
-            [-halfW, -halfL, 0],     // 0: 底前左
-            [ halfW, -halfL, 0],     // 1: 底前右
-            [ halfW,  halfL, 0],     // 2: 底後右
-            [-halfW,  halfL, 0],     // 3: 底後左
-            [-halfW, -halfL, boxH],  // 4: 頂前左
-            [ halfW, -halfL, boxH],  // 5: 頂前右
-            [ halfW,  halfL, boxH],  // 6: 頂後右
-            [-halfW,  halfL, boxH]   // 7: 頂後左
-        ];
-
         const perspFocal = Math.max(w, h) * 1.15;
         const projectLocal = (lx, ly, lz) => {
             const rx = lx * cosY - ly * sinY;
@@ -555,35 +553,129 @@
             };
         };
 
-        const projected = localVerts.map(([lx, ly, lz]) => projectLocal(lx, ly, lz));
-
         const isRev = Boolean(state.reverse);
         const baseRgb = hexToRgb(vehicleColor);
         const roofRgb = mixRgb(baseRgb, 255, 255, 255, 0.24);
+        const cabBaseRgb = mixRgb(baseRgb, 255, 255, 255, 0.16);
         const frontRgb = isRev ? { r: 253, g: 224, b: 71 } : mixRgb(baseRgb, 255, 255, 255, 0.45);
         const edgeRgb = isRev ? { r: 251, g: 146, b: 60 } : mixRgb(baseRgb, 255, 255, 255, 0.65);
         const darkRgb = mixRgb(baseRgb, 15, 23, 42, 0.65);
 
         // 倒車時保留車輛本體色以便辨識哪一台車，同時融入強烈橘黃警示邊框與車頭高亮
         const bodyRgb = isRev ? mixRgb(baseRgb, 249, 115, 22, 0.35) : baseRgb;
-        const faceFill = rgbaStr(bodyRgb, 0.35 * alphaScale);
-        const roofFill = rgbaStr(isRev ? mixRgb(roofRgb, 251, 146, 60, 0.35) : roofRgb, 0.44 * alphaScale);
-        const frontFill = rgbaStr(frontRgb, 0.58 * alphaScale);
+        const cabRgb = isRev ? mixRgb(cabBaseRgb, 249, 115, 22, 0.32) : cabBaseRgb;
+        const faceFill = rgbaStr(bodyRgb, 0.36 * alphaScale);
+        const cabFaceFill = rgbaStr(cabRgb, 0.42 * alphaScale);
+        const roofFill = rgbaStr(isRev ? mixRgb(roofRgb, 251, 146, 60, 0.35) : roofRgb, 0.46 * alphaScale);
+        const cabRoofFill = rgbaStr(isRev ? mixRgb(roofRgb, 253, 224, 71, 0.35) : mixRgb(roofRgb, 255, 255, 255, 0.14), 0.50 * alphaScale);
+        const frontFill = rgbaStr(frontRgb, 0.60 * alphaScale);
+        const windshieldFill = `rgba(224, 242, 254, ${(0.72 * alphaScale).toFixed(3)})`;
+        const shadowFill = `rgba(15, 23, 42, ${(0.24 * alphaScale).toFixed(3)})`;
         const edgeStroke = rgbaStr(edgeRgb, 0.96 * alphaScale);
 
-        const faces = [
-            { idx: [0, 1, 2, 3], color: `rgba(15, 23, 42, ${(0.24 * alphaScale).toFixed(3)})`, isFront: false }, // 底面陰影
-            { idx: [2, 3, 7, 6], color: faceFill, isFront: false },  // 後面
-            { idx: [0, 3, 7, 4], color: faceFill, isFront: false },  // 左側面
-            { idx: [1, 2, 6, 5], color: faceFill, isFront: false },  // 右側面
-            { idx: [0, 1, 5, 4], color: frontFill, isFront: true },  // 車頭前面（高亮）
-            { idx: [4, 5, 6, 7], color: roofFill, isFront: false }   // 頂面
-        ];
+        const pushPrismFaces = (verts, projectedArr, offset, fills, isCab = false) => {
+            const o = offset;
+            return [
+                { pts: [0, 1, 2, 3].map(i => projectedArr[o + i]), color: shadowFill, isFront: false, stroke: edgeStroke, lw: 1.2 }, // 底面陰影
+                { pts: [2, 3, 7, 6].map(i => projectedArr[o + i]), color: fills.side, isFront: false, stroke: edgeStroke, lw: isRev ? 2.0 : 1.5 }, // 後面
+                { pts: [0, 3, 7, 4].map(i => projectedArr[o + i]), color: fills.side, isFront: false, stroke: edgeStroke, lw: isRev ? 2.0 : 1.5 }, // 左側面
+                { pts: [1, 2, 6, 5].map(i => projectedArr[o + i]), color: fills.side, isFront: false, stroke: edgeStroke, lw: isRev ? 2.0 : 1.5 }, // 右側面
+                { pts: [0, 1, 5, 4].map(i => projectedArr[o + i]), color: fills.front, isFront: isCab, stroke: edgeStroke, lw: isCab ? 2.4 : (isRev ? 2.0 : 1.5) }, // 前面
+                { pts: [4, 5, 6, 7].map(i => projectedArr[o + i]), color: fills.roof, isFront: false, stroke: edgeStroke, lw: isRev ? 2.0 : 1.5 }  // 頂面
+            ];
+        };
 
-        // 依深度由遠到近繪製（Painter's Algorithm）
+        let faces = [];
+        let topH = boxH;
+        let arrowFrontY = -halfL * 0.78;
+        let arrowWingY = -halfL * 0.15;
+        let arrowTailY = halfL * 0.45;
+        let arrowHalfW = halfW * 0.56;
+
+        if (isTruck) {
+            // 貨車造型：後段較高寬的貨斗（cargo）＋ 前段較低窄的車頭駕駛艙（cab）
+            const cargoHalfW = baseUnit * 0.36;
+            const cargoFrontY = -halfL * 0.30;
+            const cargoRearY = halfL;
+            const cargoH = baseUnit * 0.48;
+
+            const cabHalfW = baseUnit * 0.29;
+            const cabFrontY = -halfL;
+            const cabRearY = cargoFrontY;
+            const cabH = baseUnit * 0.33;
+
+            topH = cargoH;
+            arrowFrontY = cargoFrontY + (cargoRearY - cargoFrontY) * 0.14;
+            arrowWingY = cargoFrontY + (cargoRearY - cargoFrontY) * 0.52;
+            arrowTailY = cargoFrontY + (cargoRearY - cargoFrontY) * 0.84;
+            arrowHalfW = cargoHalfW * 0.52;
+
+            const cargoVerts = [
+                [-cargoHalfW, cargoFrontY, 0],      // 0: 貨斗底前左
+                [ cargoHalfW, cargoFrontY, 0],      // 1: 貨斗底前右
+                [ cargoHalfW, cargoRearY,  0],      // 2: 貨斗底後右
+                [-cargoHalfW, cargoRearY,  0],      // 3: 貨斗底後左
+                [-cargoHalfW, cargoFrontY, cargoH], // 4: 貨斗頂前左
+                [ cargoHalfW, cargoFrontY, cargoH], // 5: 貨斗頂前右
+                [ cargoHalfW, cargoRearY,  cargoH], // 6: 貨斗頂後右
+                [-cargoHalfW, cargoRearY,  cargoH]  // 7: 貨斗頂後左
+            ];
+            const cabVerts = [
+                [-cabHalfW, cabFrontY, 0],    // 8: 車頭底前左
+                [ cabHalfW, cabFrontY, 0],    // 9: 車頭底前右
+                [ cabHalfW, cabRearY,  0],    // 10: 車頭底後右
+                [-cabHalfW, cabRearY,  0],    // 11: 車頭底後左
+                [-cabHalfW, cabFrontY, cabH], // 12: 車頭頂前左
+                [ cabHalfW, cabFrontY, cabH], // 13: 車頭頂前右
+                [ cabHalfW, cabRearY,  cabH], // 14: 車頭頂後右
+                [-cabHalfW, cabRearY,  cabH]  // 15: 車頭頂後左
+            ];
+            // 車頭前擋風玻璃 4 頂點（略往前偏移 0.5 避免深度重疊）
+            const wsHalfW = cabHalfW * 0.78;
+            const wsZ0 = cabH * 0.46;
+            const wsZ1 = cabH * 0.86;
+            const wsVerts = [
+                [-wsHalfW, cabFrontY - 0.5, wsZ0],
+                [ wsHalfW, cabFrontY - 0.5, wsZ0],
+                [ wsHalfW, cabFrontY - 0.5, wsZ1],
+                [-wsHalfW, cabFrontY - 0.5, wsZ1]
+            ];
+
+            const allVerts = cargoVerts.concat(cabVerts, wsVerts);
+            const projected = allVerts.map(([lx, ly, lz]) => projectLocal(lx, ly, lz));
+
+            faces = faces.concat(
+                pushPrismFaces(cargoVerts, projected, 0, { side: faceFill, roof: roofFill, front: faceFill }, false),
+                pushPrismFaces(cabVerts, projected, 8, { side: cabFaceFill, roof: cabRoofFill, front: frontFill }, true),
+                [{
+                    pts: [16, 17, 18, 19].map(i => projected[i]),
+                    color: windshieldFill,
+                    isFront: true,
+                    stroke: `rgba(255, 255, 255, ${(0.92 * alphaScale).toFixed(3)})`,
+                    lw: 1.2,
+                    depthBias: 0.6
+                }]
+            );
+        } else {
+            // 傳統長方體造型（8 個頂點）
+            const localVerts = [
+                [-halfW, -halfL, 0],     // 0: 底前左
+                [ halfW, -halfL, 0],     // 1: 底前右
+                [ halfW,  halfL, 0],     // 2: 底後右
+                [-halfW,  halfL, 0],     // 3: 底後左
+                [-halfW, -halfL, boxH],  // 4: 頂前左
+                [ halfW, -halfL, boxH],  // 5: 頂前右
+                [ halfW,  halfL, boxH],  // 6: 頂後右
+                [-halfW,  halfL, boxH]   // 7: 頂後左
+            ];
+            const projected = localVerts.map(([lx, ly, lz]) => projectLocal(lx, ly, lz));
+            faces = pushPrismFaces(localVerts, projected, 0, { side: faceFill, roof: roofFill, front: frontFill }, true);
+        }
+
+        // 依深度由遠到近繪製（Painter's Algorithm，前後艙體統一排序）
         faces.sort((fa, fb) => {
-            const da = fa.idx.reduce((s, vi) => s + projected[vi].depth, 0) / fa.idx.length;
-            const db = fb.idx.reduce((s, vi) => s + projected[vi].depth, 0) / fb.idx.length;
+            const da = fa.pts.reduce((s, p) => s + p.depth, 0) / fa.pts.length + (fa.depthBias || 0);
+            const db = fb.pts.reduce((s, p) => s + p.depth, 0) / fb.pts.length + (fb.depthBias || 0);
             return da - db;
         });
 
@@ -593,24 +685,23 @@
 
         faces.forEach(f => {
             ctx.beginPath();
-            f.idx.forEach((vi, k) => {
-                const p = projected[vi];
+            f.pts.forEach((p, k) => {
                 if (k === 0) ctx.moveTo(p.x, p.y);
                 else ctx.lineTo(p.x, p.y);
             });
             ctx.closePath();
             ctx.fillStyle = f.color;
             ctx.fill();
-            ctx.strokeStyle = edgeStroke;
-            ctx.lineWidth = f.isFront ? 2.4 : (isRev ? 2.0 : 1.5);
+            ctx.strokeStyle = f.stroke;
+            ctx.lineWidth = f.lw;
             ctx.stroke();
         });
 
-        // 頂面車頭方向箭頭
-        const tipTop = projectLocal(0, -halfL * 0.78, boxH + 1);
-        const leftWing = projectLocal(-halfW * 0.56, -halfL * 0.15, boxH + 1);
-        const rightWing = projectLocal(halfW * 0.56, -halfL * 0.15, boxH + 1);
-        const tailMid = projectLocal(0, halfL * 0.45, boxH + 1);
+        // 頂面車頭方向箭頭（貨車繪於貨斗頂面、方塊繪於頂面）
+        const tipTop = projectLocal(0, arrowFrontY, topH + 1);
+        const leftWing = projectLocal(-arrowHalfW, arrowWingY, topH + 1);
+        const rightWing = projectLocal(arrowHalfW, arrowWingY, topH + 1);
+        const tailMid = projectLocal(0, arrowTailY, topH + 1);
 
         ctx.beginPath();
         ctx.moveTo(tipTop.x, tipTop.y);
@@ -646,7 +737,7 @@
         // 車輛識別標籤（雙車同時顯示、等待禮讓中或倒車時浮標提醒）
         if (showLabel) {
             const isWaiting = Boolean(state.waiting);
-            const topAnchor = projectLocal(0, 0, boxH * 1.38);
+            const topAnchor = projectLocal(0, 0, topH * 1.38);
             const tagText = isWaiting
                 ? `${options.label} ⏳等待中`
                 : (isRev ? `${options.label} ↺倒車` : options.label);
@@ -700,6 +791,7 @@
             if (sample.hidden) return;
             drawPerspective3DBox(ctx, w, h, sample, pitchDeg, vehicle.color, {
                 alphaScale: 1,
+                shape: vehicle.shape,
                 label: (showTags || sample.reverse || sample.waiting) ? vehicle.label : ''
             });
         });
@@ -1129,7 +1221,7 @@
         const pitchInit = initNorm ? initNorm.pitch : DEFAULT_PITCH;
         const vehiclesInit = initNorm
             ? initNorm.vehicles
-            : [{ id: 'v1', label: '車 1', color: DEFAULT_VEHICLE_COLORS[0], startDelay: 0, nodes: [] }];
+            : [{ id: 'v1', label: '車 1', color: DEFAULT_VEHICLE_COLORS[0], shape: DEFAULT_VEHICLE_SHAPE, startDelay: 0, nodes: [] }];
 
         if (!editorModalEl) {
             editorModalEl = document.createElement('div');
@@ -1168,15 +1260,21 @@
                         <button type="button" id="mbBtnRemoveVeh2" class="hidden px-2 py-1 rounded-lg text-[11px] font-bold bg-rose-950/70 hover:bg-rose-900 border border-rose-700/70 text-rose-200 active:scale-95">✕ 移除車 2</button>
                     </div>
 
-                    <!-- 目前選中車輛顏色選擇列 -->
-                    <div class="flex items-center justify-between gap-2 bg-slate-800/70 rounded-xl px-2.5 py-1.5 border border-slate-700/80">
+                    <!-- 目前選中車輛顏色與造型選擇列 -->
+                    <div class="flex items-center justify-between gap-2 bg-slate-800/70 rounded-xl px-2.5 py-1.5 border border-slate-700/80 flex-wrap">
                         <span id="mbColorLabel" class="text-[11px] font-black text-slate-200 flex-shrink-0">🎨 車 1 顏色</span>
-                        <div id="mbColorSwatches" class="flex items-center gap-1.5 flex-wrap justify-end">
-                            ${COLOR_PRESETS.map(p => `<button type="button" data-mb-color="${p.hex}" title="${p.name}" class="w-6 h-6 rounded-full border-2 border-white/40 active:scale-90 transition-transform" style="background:${p.hex};"></button>`).join('')}
-                            <label class="w-6 h-6 rounded-full border-2 border-white/60 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-700 relative" title="自訂顏色">
-                                <input id="mbColorInput" type="color" value="#3b82f6" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer">
-                                <span class="text-[10px] leading-none pointer-events-none">🎨</span>
-                            </label>
+                        <div class="flex items-center gap-1.5 flex-wrap justify-end">
+                            <div class="flex items-center gap-1 mr-1">
+                                <button type="button" id="mbBtnShapeTruck" class="px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-sky-400 bg-sky-600 text-white active:scale-95">🚚 貨車</button>
+                                <button type="button" id="mbBtnShapeBox" class="px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 active:scale-95">⬜ 方塊</button>
+                            </div>
+                            <div id="mbColorSwatches" class="flex items-center gap-1.5 flex-wrap justify-end">
+                                ${COLOR_PRESETS.map(p => `<button type="button" data-mb-color="${p.hex}" title="${p.name}" class="w-6 h-6 rounded-full border-2 border-white/40 active:scale-90 transition-transform" style="background:${p.hex};"></button>`).join('')}
+                                <label class="w-6 h-6 rounded-full border-2 border-white/60 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-700 relative" title="自訂顏色">
+                                    <input id="mbColorInput" type="color" value="#3b82f6" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer">
+                                    <span class="text-[10px] leading-none pointer-events-none">🎨</span>
+                                </label>
+                            </div>
                         </div>
                     </div>
 
@@ -1256,6 +1354,8 @@
         const colorLabelEl = editorModalEl.querySelector('#mbColorLabel');
         const colorSwatchesWrap = editorModalEl.querySelector('#mbColorSwatches');
         const colorInput = editorModalEl.querySelector('#mbColorInput');
+        const btnShapeTruck = editorModalEl.querySelector('#mbBtnShapeTruck');
+        const btnShapeBox = editorModalEl.querySelector('#mbBtnShapeBox');
         const delayLabelEl = editorModalEl.querySelector('#mbDelayLabel');
         const delayValEl = editorModalEl.querySelector('#mbDelayVal');
         const delayPresetsWrap = editorModalEl.querySelector('#mbDelayPresets');
@@ -1337,10 +1437,21 @@
                 btnRemoveVeh2.classList.add('hidden');
             }
 
-            // 2. 顏色與先等再動（起步延遲）選擇列
+            // 2. 顏色、造型與先等再動（起步延遲）選擇列
             const activeVeh = getActiveVehicle();
-            colorLabelEl.textContent = `🎨 ${activeVeh.label} 顏色`;
+            colorLabelEl.textContent = `🎨 ${activeVeh.label} 造型／顏色`;
             colorInput.value = activeVeh.color;
+            const activeShape = normalizeVehicleShape(activeVeh.shape);
+            if (btnShapeTruck) {
+                btnShapeTruck.className = activeShape === 'truck'
+                    ? 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-sky-400 bg-sky-600 text-white shadow active:scale-95'
+                    : 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 hover:bg-slate-800 active:scale-95';
+            }
+            if (btnShapeBox) {
+                btnShapeBox.className = activeShape === 'box'
+                    ? 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-sky-400 bg-sky-600 text-white shadow active:scale-95'
+                    : 'px-2 py-0.5 rounded-lg text-[10.5px] font-black border border-slate-600 bg-slate-900/80 text-slate-300 hover:bg-slate-800 active:scale-95';
+            }
             colorSwatchesWrap.querySelectorAll('[data-mb-color]').forEach(btn => {
                 const isSelected = btn.getAttribute('data-mb-color') === activeVeh.color;
                 btn.style.outline = isSelected ? '2px solid #ffffff' : 'none';
@@ -1500,6 +1611,7 @@
                     const refNode = veh.nodes[refIdx];
                     drawPerspective3DBox(ctx, dims.w, dims.h, refNode, st.pitch, veh.color, {
                         alphaScale: refNode.hidden ? 0.22 : 0.42,
+                        shape: veh.shape,
                         label: refNode.hidden ? `${veh.label} 👻隱藏` : veh.label
                     });
                 }
@@ -1534,6 +1646,7 @@
                 const selNode = activeVeh.nodes[selIdx];
                 drawPerspective3DBox(ctx, dims.w, dims.h, selNode, st.pitch, activeVeh.color, {
                     alphaScale: selNode.hidden ? 0.35 : 1,
+                    shape: activeVeh.shape,
                     label: selNode.hidden
                         ? `${activeVeh.label} 👻隱藏`
                         : (st.vehicles.length > 1 ? activeVeh.label : '')
@@ -1740,7 +1853,7 @@
             if (st.isPreviewing) stopPreview();
             const v1Color = st.vehicles[0]?.color || DEFAULT_VEHICLE_COLORS[0];
             const v2Color = (v1Color === DEFAULT_VEHICLE_COLORS[1]) ? '#22c55e' : DEFAULT_VEHICLE_COLORS[1];
-            st.vehicles.push({ id: 'v2', label: '車 2', color: v2Color, startDelay: 0, nodes: [] });
+            st.vehicles.push({ id: 'v2', label: '車 2', color: v2Color, shape: DEFAULT_VEHICLE_SHAPE, startDelay: 0, nodes: [] });
             st.selectedIdxByVeh[1] = -1;
             st.activeVehicleIdx = 1;
             syncControlsUI();
@@ -1772,6 +1885,24 @@
             syncControlsUI();
             if (!st.isPreviewing) renderEditorCanvas(null);
         };
+
+        // 造型切換（🚚 貨車 / ⬜ 方塊）
+        if (btnShapeTruck) {
+            btnShapeTruck.onclick = () => {
+                if (editorState !== st) return;
+                getActiveVehicle().shape = 'truck';
+                syncControlsUI();
+                if (!st.isPreviewing) renderEditorCanvas(null);
+            };
+        }
+        if (btnShapeBox) {
+            btnShapeBox.onclick = () => {
+                if (editorState !== st) return;
+                getActiveVehicle().shape = 'box';
+                syncControlsUI();
+                if (!st.isPreviewing) renderEditorCanvas(null);
+            };
+        }
 
         // 先等再動（起步延遲）快速按鈕與滑桿（純手動預覽，不自動播放）
         if (delayPresetsWrap) {

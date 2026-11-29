@@ -164,13 +164,16 @@ if (map.loaded()) {
     }, 30000);
 })();
 
-// 啟動時載入當日本機備份並每 6 秒從 Firebase 同步當日家具路線與「🔥 需垃圾車支援（純木頭）」火紅標記
+// 啟動時先秒讀當日本機備份；僅在「已開啟家具模式且位於前景」時才每 15 秒同步 Firebase（未啟用家具模式不送出背景輪詢，杜絕無效 401/403 讀取）
 (function initFurnitureCollabSystem() {
     const localData = loadLocalFurnitureBackup();
     if (localData) {
         furnitureActiveData = localData;
     }
     updateFurniturePanelUI();
-    fetchAndSyncTodayFurnitureCollab();
-    setInterval(fetchAndSyncTodayFurnitureCollab, 6000);
+    setInterval(() => {
+        if (typeof isFurnitureModeActive !== 'undefined' && isFurnitureModeActive && document.visibilityState === 'visible') {
+            fetchAndSyncTodayFurnitureCollab();
+        }
+    }, 15000);
 })();

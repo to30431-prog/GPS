@@ -2173,8 +2173,11 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
 }
 
 let isFetchingFurnitureCloud = false;
+let furnitureCollabBlockedUntil = 0;
 async function fetchAndSyncTodayFurnitureCollab() {
-    if (isFetchingFurnitureCloud) return;
+    if (isFetchingFurnitureCloud || !navigator.onLine) return;
+    if (document.visibilityState === 'hidden') return;
+    if (Date.now() < furnitureCollabBlockedUntil) return;
     isFetchingFurnitureCloud = true;
 
     const todayStr = getTodayDateString();
@@ -2195,6 +2198,11 @@ async function fetchAndSyncTodayFurnitureCollab() {
             return;
         }
         const res = await fetchWithTimeout(getFurnitureActiveFirebaseUrl(currentFurnitureDateStr), { cache: 'no-store' }, 5000);
+        if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
+            // 遇權限不足或鎖定立即熔斷 10 分鐘，杜絕 Permission Denied 死迴圈
+            furnitureCollabBlockedUntil = Date.now() + 10 * 60 * 1000;
+            return;
+        }
         if (!res.ok) return;
         const rawActive = await res.json();
 

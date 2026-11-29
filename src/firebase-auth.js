@@ -8,16 +8,76 @@
 // ==========================================
 const ADMIN_SETTINGS_PASSWORD = '888888';
 
-// --- 10.1 從 Firebase 讀取全隊系統參數設定（讀取不到時自動套用預設值） ---
-async function fetchSystemConfig() {
+// --- 10.1 從 Firebase 精準讀取純系統設定（只讀 /system_config/app_settings.json，絕不整棵下載 /system_config.json 夾帶對講機音訊、users 或測速照相） ---
+const SYSTEM_APP_SETTINGS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings.json`;
+const SYSTEM_APP_SETTINGS_TS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings/updatedAt.json`;
+const SYSTEM_CONFIG_PURE_KEYS = [
+    'radarIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
+    'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom',
+    'showOnlineFleetList', 'onlineFleetListDevOnly', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
+    'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',
+    'requireApproval', 'requireUserApproval', 'festivalTheme', 'festivalThemeEnabled',
+    'buildingManagerPassword', 'aiDispatchModel', 'aiApiKeys', 'activeAiKeyId', 'updatedAt'
+];
+let lastSystemConfigFetchAt = 0;
+let lastSystemConfigRemoteTs = '';
+let systemConfigBlockedUntil = 0;
+
+async function fetchSystemConfig(forceFull = false) {
+    if (!navigator.onLine) return normalizeSystemConfig(systemNavConfig);
+    const now = Date.now();
+    if (now < systemConfigBlockedUntil) return normalizeSystemConfig(systemNavConfig);
     try {
-        const res = await fetchWithTimeout(SYSTEM_CONFIG_URL, { cache: 'no-store' }, 5000);
+        // 1. 定期檢查先比對 13 bytes 的 updatedAt 時間戳，未變更則零下載設定本體
+        if (!forceFull && lastSystemConfigFetchAt > 0 && lastSystemConfigRemoteTs) {
+            const tsRes = await fetchWithTimeout(SYSTEM_APP_SETTINGS_TS_URL, { cache: 'no-store' }, 4000);
+            if (tsRes.status === 401 || tsRes.status === 403 || tsRes.status === 423 || tsRes.status === 429) {
+                systemConfigBlockedUntil = Date.now() + 5 * 60 * 1000;
+                return normalizeSystemConfig(systemNavConfig);
+            }
+            if (tsRes.ok) {
+                const tsVal = await tsRes.json();
+                if (tsVal && String(tsVal) === lastSystemConfigRemoteTs) {
+                    return normalizeSystemConfig(systemNavConfig);
+                }
+            }
+        }
+
+        // 2. 只讀取純設定子節點 /system_config/app_settings.json（< 1 KB，不含對講機音訊／users／speed_cameras／pin_photos）
+        const res = await fetchWithTimeout(SYSTEM_APP_SETTINGS_URL, { cache: 'no-store' }, 5000);
+        if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
+            systemConfigBlockedUntil = Date.now() + 5 * 60 * 1000;
+            return normalizeSystemConfig(systemNavConfig);
+        }
         if (!res.ok) return normalizeSystemConfig(systemNavConfig);
         const data = await res.json();
         if (data && typeof data === 'object') {
+            lastSystemConfigFetchAt = Date.now();
+            lastSystemConfigRemoteTs = data.updatedAt ? String(data.updatedAt) : String(lastSystemConfigFetchAt);
             return normalizeSystemConfig(data);
         }
-        return normalizeSystemConfig(DEFAULT_SYSTEM_CONFIG);
+
+        // 3. 首次自動遷移（舊資料庫尚無 app_settings 時）：逐欄平行讀取純設定純量欄位（絕不讀整棵 /system_config.json），並一次寫回 app_settings
+        const seeded = {};
+        await Promise.all(SYSTEM_CONFIG_PURE_KEYS.map(async (k) => {
+            try {
+                const r = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/${k}.json`, { cache: 'no-store' }, 4000);
+                if (r.ok) {
+                    const v = await r.json();
+                    if (v !== null && v !== undefined) seeded[k] = v;
+                }
+            } catch (e) {}
+        }));
+        const normalized = normalizeSystemConfig(seeded);
+        const seedTs = Number(seeded.updatedAt) || Date.now();
+        lastSystemConfigFetchAt = Date.now();
+        lastSystemConfigRemoteTs = String(seedTs);
+        fetchWithTimeout(SYSTEM_APP_SETTINGS_URL, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...normalized, updatedAt: seedTs })
+        }, 4000).catch(() => {});
+        return normalized;
     } catch (e) {
         return normalizeSystemConfig(systemNavConfig);
     }
@@ -641,16 +701,24 @@ async function saveAdminUserGateSettingsToCloud() {
     } catch (e) {}
 
     try {
+        const nowTs = Date.now();
         const res = await fetchWithTimeout(SYSTEM_CONFIG_URL, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 requireApproval: nextRequireApproval,
                 requireUserApproval: nextRequireApproval,
-                updatedAt: Date.now()
+                updatedAt: nowTs,
+                app_settings: {
+                    ...normalizeSystemConfig(systemNavConfig),
+                    requireApproval: nextRequireApproval,
+                    requireUserApproval: nextRequireApproval,
+                    updatedAt: nowTs
+                }
             })
         }, 5000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        lastSystemConfigRemoteTs = String(nowTs);
         showAdminUserActionToast(
             nextRequireApproval ? '🔒 已開啟全站門禁（需核准授權才可使用）' : '🔓 已關閉全站門禁（自由進入）',
             nextRequireApproval ? 'info' : 'success'

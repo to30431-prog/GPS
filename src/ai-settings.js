@@ -285,12 +285,14 @@ async function persistAdminAiSettingsImmediately() {
         localStorage.setItem('yingge_system_nav_config_v31', JSON.stringify(systemNavConfig));
     } catch (e) {}
     try {
+        const nowTs = Date.now();
+        const pureSettings = { ...normalizeSystemConfig(systemNavConfig), updatedAt: nowTs };
         await fetchWithTimeout(SYSTEM_CONFIG_URL, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                ...systemNavConfig,
-                updatedAt: Date.now()
+                ...pureSettings,
+                app_settings: pureSettings
             })
         }, 5000);
     } catch (e) {}
@@ -690,9 +692,14 @@ document.getElementById('btnSaveAdminSettings')?.addEventListener('click', async
 
     try {
         const newConfig = readAdminSettingsForm();
-        const payload = {
+        const nowTs = Date.now();
+        const pureSettings = {
             ...newConfig,
-            updatedAt: Date.now()
+            updatedAt: nowTs
+        };
+        const payload = {
+            ...pureSettings,
+            app_settings: pureSettings
         };
         const saveRes = await fetchWithTimeout(SYSTEM_CONFIG_URL, {
             method: 'PATCH',

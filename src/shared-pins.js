@@ -1031,6 +1031,7 @@ async function saveNewSharedMapPin() {
         ? createdAt + selectedRoadAlertExpiryHours * 3600 * 1000
         : 0;
 
+    const pinPhotoToUpload = currentMapPinPhotoBase64 || '';
     const pinData = {
         id: pinId,
         pinType: 'dirty',
@@ -1041,7 +1042,8 @@ async function saveNewSharedMapPin() {
         lng: Number(pendingMapPinLng.toFixed(6)),
         title: titleVal,
         note: noteVal,
-        photo: currentMapPinPhotoBase64 || '',
+        photo: '',
+        hasPhoto: Boolean(pinPhotoToUpload),
         author: authorName,
         createdAt: createdAt,
         updatedAt: createdAt
@@ -1054,6 +1056,17 @@ async function saveNewSharedMapPin() {
     }
 
     try {
+        // 照片與地標文字分離儲存：Base64 照片獨立存至 /system_config/pin_photos/{pinId}，檢視時才按需載入，大幅節省 /map_pins.json 流量
+        if (pinPhotoToUpload) {
+            const photoRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ photo: pinPhotoToUpload, updatedAt: createdAt })
+            }, 6000);
+            if (!photoRes.ok) throw new Error(`PHOTO_HTTP ${photoRes.status}`);
+            mapPinPhotoMemoryCache.set(pinId, pinPhotoToUpload);
+        }
+
         const res = await fetchWithTimeout(`${MAP_PINS_BASE_URL}/${encodeURIComponent(pinId)}.json`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -1064,7 +1077,7 @@ async function saveNewSharedMapPin() {
         upsertPinMarkerOnMap(pinId, pinData);
         updateRoadAlertMiniWidgetUI();
         closeCreateMapPinModal();
-        fetchAndRenderSharedMapPins();
+        fetchAndRenderSharedMapPins(true);
     } catch (err) {
         console.error('上傳路段警示失敗:', err);
         alert('❌ 新增警示失敗（網路不穩或 5 秒連線逾時），請稍後再試！');
@@ -1124,9 +1137,23 @@ function openViewMapPinModal(pin) {
         btnResolveMapPin.classList.toggle('hidden', isBuilding || !isAlertActive);
     }
 
-    if (!isBuilding && pin.photo) {
-        if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = pin.photo;
-        if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.remove('hidden');
+    if (!isBuilding && (pin.photo || pin.hasPhoto)) {
+        const cachedPhoto = pin.photo || mapPinPhotoMemoryCache.get(pin.id) || '';
+        if (cachedPhoto) {
+            if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = cachedPhoto;
+            if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.remove('hidden');
+        } else {
+            // 按需載入分離儲存的現場照片（僅點擊檢視詳情時單張下載一次並快取於記憶體）
+            if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = '';
+            if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.add('hidden');
+            fetchMapPinPhotoOnDemand(pin.id).then(loadedPhoto => {
+                if (!loadedPhoto) return;
+                if (activeViewingMapPin && activeViewingMapPin.id === pin.id) {
+                    if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = loadedPhoto;
+                    if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.remove('hidden');
+                }
+            });
+        }
     } else {
         if (viewMapPinPhotoImg) viewMapPinPhotoImg.src = '';
         if (viewMapPinPhotoWrap) viewMapPinPhotoWrap.classList.add('hidden');
@@ -1343,6 +1370,11 @@ if (btnDeleteMapPin) {
                 method: 'DELETE'
             }, 5000);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            // 同步清理分離儲存的現場照片節點
+            mapPinPhotoMemoryCache.delete(pinId);
+            fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, {
+                method: 'DELETE'
+            }, 4000).catch(() => {});
 
             if (pinsLayerGroup[pinId]) {
                 try { pinsLayerGroup[pinId].marker.remove(); } catch (e) {}
@@ -1353,7 +1385,7 @@ if (btnDeleteMapPin) {
             }
             updateRoadAlertMiniWidgetUI();
             closeViewMapPinModal();
-            fetchAndRenderSharedMapPins();
+            fetchAndRenderSharedMapPins(true);
         } catch (err) {
             console.error('刪除共享地標失敗:', err);
             alert('❌ 移除標記失敗（網路不穩或連線逾時），請稍後再試！');
@@ -1632,14 +1664,81 @@ function upsertPinMarkerOnMap(pinId, pinData) {
     }
 }
 
-// 🛡️ 地標流量優化：shallow=true 輕量差異檢查 ＋ 90 秒低頻輪詢 ＋ 離頁暫停 ＋ 401/403 熔斷
+// 🛡️ 地標流量優化：照片分離按需載入 ＋ 本機文字快取 ＋ shallow=true 輕量差異檢查 ＋ 90 秒低頻輪詢 ＋ 離頁暫停 ＋ 401/403 熔斷
 const MAP_PINS_POLL_INTERVAL_MS = 90000;
 const MAP_PINS_MIN_FETCH_GAP_MS = 30000;
 const MAP_PINS_FULL_REFRESH_TTL_MS = 10 * 60 * 1000;
+const STORAGE_KEY_MAP_PINS_META_CACHE = 'yingge_map_pins_meta_cache_v1';
+const mapPinPhotoMemoryCache = new Map();
 let lastMapPinsSyncAt = 0;
 let lastMapPinsFullFetchAt = 0;
 let lastMapPinsShallowSig = '';
 let mapPinsBlockedUntil = 0;
+
+async function fetchMapPinPhotoOnDemand(pinId) {
+    if (!pinId) return '';
+    if (mapPinPhotoMemoryCache.has(pinId)) return mapPinPhotoMemoryCache.get(pinId) || '';
+    if (!navigator.onLine || Date.now() < mapPinsBlockedUntil) return '';
+    try {
+        const res = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, { cache: 'no-store' }, 5000);
+        if (res.status === 401 || res.status === 403 || res.status === 423) {
+            mapPinsBlockedUntil = Date.now() + 5 * 60 * 1000;
+            return '';
+        }
+        if (!res.ok) return '';
+        const data = await res.json();
+        const photoStr = (typeof data === 'string') ? data : (data && typeof data.photo === 'string' ? data.photo : '');
+        if (photoStr) {
+            mapPinPhotoMemoryCache.set(pinId, photoStr);
+        }
+        return photoStr;
+    } catch (e) {
+        return '';
+    }
+}
+
+function saveMapPinsMetaCacheToLocal(rawMapObj) {
+    try {
+        if (!rawMapObj || typeof rawMapObj !== 'object') return;
+        const stripped = {};
+        Object.entries(rawMapObj).forEach(([k, p]) => {
+            if (!p || typeof p !== 'object') return;
+            const hasInlinePhoto = Boolean(p.photo && typeof p.photo === 'string' && p.photo.length > 0);
+            if (hasInlinePhoto && p.id) {
+                mapPinPhotoMemoryCache.set(p.id, p.photo);
+            }
+            stripped[k] = { ...p, photo: '', hasPhoto: Boolean(p.hasPhoto || hasInlinePhoto) };
+        });
+        localStorage.setItem(STORAGE_KEY_MAP_PINS_META_CACHE, JSON.stringify({
+            savedAt: Date.now(),
+            shallowSig: Object.keys(rawMapObj).sort().join(','),
+            pins: stripped
+        }));
+    } catch (e) {}
+}
+
+function hydrateMapPinsFromLocalCache() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY_MAP_PINS_META_CACHE);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.pins || typeof parsed.pins !== 'object') return;
+        const now = Date.now();
+        Object.entries(parsed.pins).forEach(([key, pin]) => {
+            if (!pin || typeof pin !== 'object') return;
+            const pinId = pin.id || key;
+            if (isNaN(Number(pin.lat)) || isNaN(Number(pin.lng))) return;
+            if (pin.pinType !== 'building' && !isRoadAlertPinActive(pin, now)) return;
+            upsertPinMarkerOnMap(pinId, { ...pin, id: pinId });
+        });
+        if (typeof parsed.shallowSig === 'string' && parsed.shallowSig) {
+            lastMapPinsShallowSig = parsed.shallowSig;
+        }
+        if (typeof parsed.savedAt === 'number' && parsed.savedAt > 0) {
+            lastMapPinsFullFetchAt = parsed.savedAt;
+        }
+    } catch (e) {}
+}
 
 async function fetchAndRenderSharedMapPins(forceFull = false) {
     if (!navigator.onLine || isFetchingMapPins) return;
@@ -1682,6 +1781,7 @@ async function fetchAndRenderSharedMapPins(forceFull = false) {
         lastMapPinsShallowSig = (data && typeof data === 'object')
             ? Object.keys(data).sort().join(',')
             : '';
+        saveMapPinsMetaCacheToLocal(data);
         const activePinIds = new Set();
         const now = Date.now();
 
@@ -1865,6 +1965,7 @@ function pauseSharedMapPinsPolling() {
 
 function startSharedMapPinsSystem() {
     pauseSharedMapPinsPolling();
+    hydrateMapPinsFromLocalCache();
     fetchAndRenderSharedMapPins(false);
     mapPinsPollTimer = setInterval(() => {
         if (document.visibilityState === 'hidden') return;

@@ -3654,6 +3654,59 @@ function computeNextTrackIndex(pts, prevTrackIndex, lng, lat, vehicleHeading, is
     };
 }
 
+// 🎵 音樂開／音樂關提醒沿線往後配對前方支線上限（支援提前較遠距離插點，同時避免誤跨其他獨立路段）
+const MUSIC_BRANCH_PAIR_MAX_DIST_METERS = 300;
+const MUSIC_BRANCH_PAIR_MAX_NODE_SPAN = 65;
+
+function isMusicToggleEventType(evtType) {
+    return evtType === 'on' || evtType === 'off' || evtType === 'music_on' || evtType === 'music_off';
+}
+
+function resolvePairedDayBranchForMusicEvent(evPtIdx, sortedDaySegs, pts, cumMeters, musicEventIndices) {
+    if (!Array.isArray(sortedDaySegs) || sortedDaySegs.length === 0) return null;
+
+    // 1. 若音樂開／關標記本身就落在某條支線區段內，直接配對該支線
+    for (let i = 0; i < sortedDaySegs.length; i++) {
+        const seg = sortedDaySegs[i];
+        if (evPtIdx >= seg.startIdx && evPtIdx <= seg.endIdx) {
+            return seg;
+        }
+    }
+
+    // 2. 位於支線外時，沿路線前進方向往後尋找「最近一條即將進入的前方支線」
+    let nextSeg = null;
+    for (let i = 0; i < sortedDaySegs.length; i++) {
+        if (sortedDaySegs[i].startIdx > evPtIdx) {
+            nextSeg = sortedDaySegs[i];
+            break;
+        }
+    }
+    if (!nextSeg) return null;
+
+    // 2a. 檢查合理搜尋上限（沿線距離 <= 300m 且節點跨度 <= 65）
+    const nodeSpan = nextSeg.startIdx - evPtIdx;
+    if (nodeSpan > MUSIC_BRANCH_PAIR_MAX_NODE_SPAN) return null;
+    const aheadDistM = (cumMeters[nextSeg.startIdx] || 0) - (cumMeters[evPtIdx] || 0);
+    if (aheadDistM > MUSIC_BRANCH_PAIR_MAX_DIST_METERS) return null;
+
+    // 2b. 遇到獨立手繪斷段（isSegmentStart）代表已跨入不同獨立路段，不予配對
+    for (let k = evPtIdx + 1; k <= nextSeg.startIdx; k++) {
+        if (pts[k]?.isSegmentStart) return null;
+    }
+
+    // 2c. 若本標記與前方支線入口之間已有其他音樂開／關事件，代表本標記屬於前段主線而非該支線，避免過度連坐
+    if (Array.isArray(musicEventIndices)) {
+        for (let m = 0; m < musicEventIndices.length; m++) {
+            const otherIdx = musicEventIndices[m];
+            if (otherIdx > evPtIdx && otherIdx < nextSeg.startIdx) {
+                return null;
+            }
+        }
+    }
+
+    return nextSeg;
+}
+
 // 整理並重置路線所有語音標記點（包含開關音樂與黃色提醒點），重置 played / prePlayed 狀態
 function prepareVoiceMarkerEvents(route, includeImplicitMusicTransitions = false) {
     if (window.PhotoMotionBox && typeof window.PhotoMotionBox.resetArrivalAutoPlaySession === 'function') {
@@ -3728,7 +3781,44 @@ function prepareVoiceMarkerEvents(route, includeImplicitMusicTransitions = false
         }
     }
 
-    return rawList.sort((a, b) => a.ptIdx - b.ptIdx);
+    rawList.sort((a, b) => a.ptIdx - b.ptIdx);
+
+    // 📅 音樂開／關提醒往後配對前方支線：若配對到的支線於當日（或目前模擬星期）為免進／跳過狀態，一併跳過該音樂提醒
+    if (
+        !window.isFurnitureNavOrReplayActive &&
+        Array.isArray(route?.daySegments) &&
+        route.daySegments.length > 0 &&
+        typeof normalizeRouteDaySegments === 'function'
+    ) {
+        const sortedDaySegs = normalizeRouteDaySegments(route.daySegments, pts.length)
+            .sort((a, b) => a.startIdx - b.startIdx);
+        if (sortedDaySegs.length > 0) {
+            const effectiveWeekday = (typeof getEffectiveRouteWeekday === 'function')
+                ? getEffectiveRouteWeekday()
+                : new Date().getDay();
+            const cumMeters = buildCumulativeRouteMeters(pts);
+            const musicEventIndices = rawList
+                .filter(e => isMusicToggleEventType(e.type))
+                .map(e => e.ptIdx);
+
+            return rawList.filter(ev => {
+                if (!isMusicToggleEventType(ev.type)) return true;
+                const pairedBranch = resolvePairedDayBranchForMusicEvent(
+                    ev.ptIdx,
+                    sortedDaySegs,
+                    pts,
+                    cumMeters,
+                    musicEventIndices
+                );
+                if (pairedBranch && !pairedBranch.days.includes(effectiveWeekday)) {
+                    return false;
+                }
+                return true;
+            });
+        }
+    }
+
+    return rawList;
 }
 
 // ==========================================

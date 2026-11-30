@@ -496,6 +496,7 @@ function populateAdminSettingsForm(cfg) {
     setVal('adminLowSpeedZoomInput', c.lowSpeedZoom);
     setVal('adminHighSpeedZoomInput', c.highSpeedZoom);
     setChecked('adminEnableDynamicZoomInput', c.enableDynamicZoom);
+    setChecked('adminEnableFleetRadarInput', c.enableFleetRadar);
     setChecked('adminShowOnlineFleetListInput', c.showOnlineFleetList);
     setChecked('adminOnlineFleetListDevOnlyInput', c.onlineFleetListDevOnly);
     setChecked('adminShowFleetSleepStatusInput', c.showFleetSleepStatus);
@@ -571,6 +572,7 @@ function readAdminSettingsForm() {
         lowSpeedZoom: getVal('adminLowSpeedZoomInput'),
         highSpeedZoom: getVal('adminHighSpeedZoomInput'),
         enableDynamicZoom: getChecked('adminEnableDynamicZoomInput'),
+        enableFleetRadar: getChecked('adminEnableFleetRadarInput'),
         showOnlineFleetList: getChecked('adminShowOnlineFleetListInput'),
         onlineFleetListDevOnly: getChecked('adminOnlineFleetListDevOnlyInput'),
         showFleetSleepStatus: getChecked('adminShowFleetSleepStatusInput'),

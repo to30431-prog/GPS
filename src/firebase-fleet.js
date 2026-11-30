@@ -1801,6 +1801,7 @@ let pendingForcedFleetUpload = null;
 async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
     if (!fleetUserName || typeof lat !== 'number' || typeof lng !== 'number' || isNaN(lat) || isNaN(lng)) return;
     if (!navigator.onLine) return;
+    if (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) return;
     // 若此裝置已被封鎖或處於門禁待核准狀態，立即停止同步與車隊雷達廣播
     if (isDeviceRestrictedByGatekeeper()) return;
     if (isUploadingFleetLocation) {
@@ -2129,8 +2130,8 @@ function renderOnlineFleetListUI() {
     const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
     const isHiddenByDevOnly = Boolean(systemNavConfig.onlineFleetListDevOnly && !isDevMode);
 
-    // 若管理員關閉「顯示左上角車隊在線名單」、開啟「僅開發者可見在線名單」且非開發者、或目前無其他同事在線，自動隱藏不佔空間
-    if (!systemNavConfig.showOnlineFleetList || isHiddenByDevOnly || !Array.isArray(onlineFleetMembersList) || onlineFleetMembersList.length === 0) {
+    // 若車隊雷達總開關關閉、管理員關閉在線名單、僅開發者可見且非開發者、或無其他同事在線，自動隱藏
+    if (systemNavConfig.enableFleetRadar === false || !systemNavConfig.showOnlineFleetList || isHiddenByDevOnly || !Array.isArray(onlineFleetMembersList) || onlineFleetMembersList.length === 0) {
         container.innerHTML = '';
         container.classList.add('hidden');
         return;
@@ -2218,6 +2219,7 @@ function createFleetTruckMarkerElement(memberName, updatedAt = Date.now(), peerC
 
 async function fetchAndRenderFleetRadar() {
     if (!fleetUserName || !navigator.onLine || isFetchingFleetRadar) return;
+    if (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) return;
     if (document.visibilityState === 'hidden') return;
     if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
     if (typeof isUserFeatureAllowed === 'function' && !isUserFeatureAllowed('fleetRadar')) return;
@@ -2631,6 +2633,12 @@ function startFleetRadarSystem() {
         }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
     }
 
+    // 若開發者關閉「車隊雷達總開關」，立即停止拉取 live_fleet.json 與定點心跳
+    if (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) {
+        pauseFleetRadarPolling();
+        return;
+    }
+
     // 靜默讀取 /live_fleet.json 更新友車圖層（依雲端動態秒數，下限 8 秒防爆量）
     fetchAndRenderFleetRadar();
     const pollIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
@@ -2713,10 +2721,12 @@ async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {
     const wakeupNow = Date.now();
     if (wakeupNow - lastForegroundWakeupSyncAt >= 10000) {
         lastForegroundWakeupSyncAt = wakeupNow;
-        if (fleetPollTimer === null && fleetUserName) {
-            startFleetRadarSystem();
-        } else {
-            fetchAndRenderFleetRadar();
+        if (typeof systemNavConfig === 'undefined' || systemNavConfig.enableFleetRadar !== false) {
+            if (fleetPollTimer === null && fleetUserName) {
+                startFleetRadarSystem();
+            } else {
+                fetchAndRenderFleetRadar();
+            }
         }
         if (typeof fetchAndRenderSharedMapPins === 'function') {
             fetchAndRenderSharedMapPins(false);

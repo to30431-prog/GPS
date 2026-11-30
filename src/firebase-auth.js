@@ -13,7 +13,7 @@ const SYSTEM_APP_SETTINGS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings
 const SYSTEM_APP_SETTINGS_TS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings/updatedAt.json`;
 const SYSTEM_CONFIG_PURE_KEYS = [
     'radarIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
-    'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom',
+    'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom', 'enableFleetRadar',
     'showOnlineFleetList', 'onlineFleetListDevOnly', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
     'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',
     'requireApproval', 'requireUserApproval', 'festivalTheme', 'festivalThemeEnabled',
@@ -353,6 +353,7 @@ function applySystemConfigToRuntime(newCfg) {
     const prevDynamicZoom = systemNavConfig.enableDynamicZoom;
     const prevLowZoom = systemNavConfig.lowSpeedZoom;
     const prevHighZoom = systemNavConfig.highSpeedZoom;
+    const prevEnableFleetRadar = systemNavConfig.enableFleetRadar !== false;
 
     systemNavConfig = normalized;
     try {
@@ -374,17 +375,35 @@ function applySystemConfigToRuntime(newCfg) {
     evaluateAndRenderAccessGateOverlay();
     syncAdminGateStatusBadgeUI(normalized.requireUserApproval);
 
-    // 1.5 左上角車隊雷達在線名單與地圖友車標記休眠／逾時移除狀態即時同步套用
-    if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
-        const now = Date.now();
-        if (typeof pruneOfflineFleetMarkers === 'function') {
-            pruneOfflineFleetMarkers(now);
+    // 1.5 左上角車隊雷達在線名單與地圖友車標記即時同步（總開關關閉時立即停用輪詢並清除地圖友車／在線名單）
+    if (normalized.enableFleetRadar === false) {
+        if (typeof pauseFleetRadarPolling === 'function') {
+            pauseFleetRadarPolling();
         }
-        Object.values(fleetLayerGroup).forEach(entry => {
-            if (entry && entry.el && entry.lastUpdatedAt) {
-                updateFleetTruckMarkerAppearance(entry.el, entry.name, entry.lastUpdatedAt, now);
+        if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
+            Object.keys(fleetLayerGroup).forEach(devId => {
+                try { fleetLayerGroup[devId].marker.remove(); } catch (e) {}
+                delete fleetLayerGroup[devId];
+            });
+        }
+        if (Array.isArray(onlineFleetMembersList)) {
+            onlineFleetMembersList = [];
+        }
+    } else {
+        if (!prevEnableFleetRadar && typeof startFleetRadarSystem === 'function' && fleetUserName && !isDeviceRestrictedByGatekeeper() && document.visibilityState === 'visible') {
+            startFleetRadarSystem();
+        }
+        if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
+            const now = Date.now();
+            if (typeof pruneOfflineFleetMarkers === 'function') {
+                pruneOfflineFleetMarkers(now);
             }
-        });
+            Object.values(fleetLayerGroup).forEach(entry => {
+                if (entry && entry.el && entry.lastUpdatedAt) {
+                    updateFleetTruckMarkerAppearance(entry.el, entry.name, entry.lastUpdatedAt, now);
+                }
+            });
+        }
     }
     if (typeof renderOnlineFleetListUI === 'function') {
         renderOnlineFleetListUI();
@@ -442,6 +461,10 @@ async function checkAndApplyRadarInterval() {
 // --- 10.4 以新秒數重新啟動車隊雷達輪詢（GPS 上傳 + 雷達讀取，下限 8 秒防爆量） ---
 function restartFleetRadarWithNewInterval(intervalSec) {
     if (!fleetUserName || isDeviceRestrictedByGatekeeper()) return;
+    if (systemNavConfig.enableFleetRadar === false) {
+        if (typeof pauseFleetRadarPolling === 'function') pauseFleetRadarPolling();
+        return;
+    }
     if (document.visibilityState === 'hidden') return;
 
     if (fleetPollTimer !== null) {

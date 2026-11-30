@@ -2237,3 +2237,79 @@ body[data-theme="night"] #fleetUserBadgeBtn {
     justify-content: center;
 }
 
+/* 🛠️ 開發者模式控制中心：統一滑動開關（Toggle Switch）＋明確開啟／關閉狀態文字 */
+.admin-toggle-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-left: 8px;
+    user-select: none;
+}
+.admin-toggle-input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+}
+.admin-toggle-track {
+    position: relative;
+    display: inline-block;
+    width: 46px;
+    height: 26px;
+    border-radius: 9999px;
+    background-color: #cbd5e1;
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.18);
+    transition: background-color 0.2s ease;
+    flex-shrink: 0;
+}
+.admin-toggle-track::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 20px;
+    height: 20px;
+    border-radius: 9999px;
+    background-color: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.3);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.admin-toggle-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    padding: 2px 7px;
+    border-radius: 9999px;
+    font-size: 10.5px;
+    font-weight: 900;
+    line-height: 1.25;
+    white-space: nowrap;
+    background-color: #e2e8f0;
+    color: #475569;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+.admin-toggle-status::after {
+    content: '關閉';
+}
+.admin-toggle-input:checked + .admin-toggle-track {
+    background-color: #10b981;
+}
+.admin-toggle-input:checked + .admin-toggle-track::after {
+    transform: translateX(20px);
+}
+.admin-toggle-input:checked ~ .admin-toggle-status {
+    background-color: #10b981;
+    color: #ffffff;
+}
+.admin-toggle-input:checked ~ .admin-toggle-status::after {
+    content: '開啟';
+}
+.admin-toggle-input:focus-visible + .admin-toggle-track {
+    outline: 2px solid #059669;
+    outline-offset: 2px;
+}
+

@@ -54,11 +54,55 @@ function isFleetActiveNavOrMoving() {
     return false;
 }
 
+let cachedCloudRoutesRemoteTs = '';
+let cachedCloudRoutesShallowSig = '';
+
 function markCloudRoutesSyncSignature(tsVal, shallowSig) {
     try {
-        if (tsVal) localStorage.setItem(STORAGE_KEY_CLOUD_ROUTES_TS, String(tsVal));
-        if (shallowSig !== undefined) localStorage.setItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW, String(shallowSig));
+        if (tsVal !== undefined) {
+            cachedCloudRoutesRemoteTs = String(tsVal || '').trim();
+            if (cachedCloudRoutesRemoteTs) {
+                localStorage.setItem(STORAGE_KEY_CLOUD_ROUTES_TS, cachedCloudRoutesRemoteTs);
+            } else {
+                localStorage.removeItem(STORAGE_KEY_CLOUD_ROUTES_TS);
+            }
+        }
+        if (shallowSig !== undefined) {
+            cachedCloudRoutesShallowSig = String(shallowSig || '').trim();
+            if (cachedCloudRoutesShallowSig) {
+                localStorage.setItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW, cachedCloudRoutesShallowSig);
+            } else {
+                localStorage.removeItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW);
+            }
+        }
     } catch (e) {}
+}
+
+function isCloudRoutesMetaUnchanged(meta, localTs, localShallow) {
+    if (!meta || meta.blocked) return false;
+    const rTs = String(meta.remoteTs || '').trim();
+    const lTs = String(localTs || '').trim();
+    const rShallow = String(meta.remoteShallowSig || '').trim();
+    const lShallow = String(localShallow || '').trim();
+
+    const tsBothPresent = Boolean(rTs && lTs);
+    const tsMatch = tsBothPresent && (rTs === lTs);
+    const shallowBothPresent = Boolean(rShallow && lShallow);
+    const shallowMatch = shallowBothPresent && (rShallow === lShallow);
+
+    // 1. 雲端與本機皆有版本戳與 shallow 清單：兩者皆一致即無異動
+    if (tsBothPresent && shallowBothPresent) {
+        return tsMatch && shallowMatch;
+    }
+    // 2. 版本戳一致且 shallow 未取回（例如網路逾時）：仍判定無異動，避免誤下載 6.8MB
+    if (tsMatch && !rShallow) {
+        return true;
+    }
+    // 3. 雲端尚未建立 routesUpdatedAt（null）但 shallow key 清單與本機完全一致：判定無異動
+    if (!rTs && shallowMatch) {
+        return true;
+    }
+    return false;
 }
 
 function bumpCloudRoutesVersionTimestamp() {
@@ -136,8 +180,8 @@ async function fetchCloudRoutesLightweightMeta() {
     let remoteTs = '';
     let remoteShallowSig = '';
     const [tsRes, shallowRes] = await Promise.all([
-        fetchWithTimeout(FIREBASE_ROUTES_VERSION_URL, { cache: 'no-store' }, 4000).catch(() => null),
-        fetchWithTimeout(`${FIREBASE_ROUTES_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null)
+        fetchWithTimeout(FIREBASE_ROUTES_VERSION_URL, { cache: 'no-store' }, 6000).catch(() => null),
+        fetchWithTimeout(`${FIREBASE_ROUTES_URL}?shallow=true`, { cache: 'no-store' }, 6000).catch(() => null)
     ]);
     if ((tsRes && (tsRes.status === 401 || tsRes.status === 403 || tsRes.status === 423)) ||
         (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423))) {
@@ -304,11 +348,9 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
                     ? Object.keys(shallowObj).sort().join(',')
                     : '';
             }
-            const localSyncedTs = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
-            const localShallowSig = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
-            const tsUnchanged = Boolean(remoteTs && localSyncedTs && remoteTs === localSyncedTs);
-            const keysUnchanged = Boolean(remoteShallowSig && localShallowSig && remoteShallowSig === localShallowSig);
-            if ((tsUnchanged && keysUnchanged) || (!remoteTs && keysUnchanged)) {
+            const localSyncedTs = cachedCloudRoutesRemoteTs || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
+            const localShallowSig = cachedCloudRoutesShallowSig || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
+            if (isCloudRoutesMetaUnchanged({ blocked: false, remoteTs, remoteShallowSig }, localSyncedTs, localShallowSig)) {
                 // 雲端路線無任何異動，直接沿用本機路線，完全免下載大型座標資料
                 return;
             }
@@ -323,10 +365,10 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
         cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
         lastCloudRoutesFetchAt = Date.now();
         const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
-        const syncedTs = remoteTs || String(lastCloudRoutesFetchAt);
+        const syncedTs = remoteTs || '';
         const syncedShallow = remoteShallowSig || computedShallowSig;
         markCloudRoutesSyncSignature(syncedTs, syncedShallow);
-        CloudRoutesIDB.save({
+        await CloudRoutesIDB.save({
             savedAt: lastCloudRoutesFetchAt,
             remoteTs: syncedTs,
             shallowSig: syncedShallow,
@@ -891,7 +933,8 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
         }
 
         // 2. 本機快取優先：不論開窗或手動點「重新整理」，皆先從 IndexedDB／記憶體渲染列表並比對輕量版本戳＋shallow key；
-        //    無變更即提示「目前已是最新路線」，絕不重複下載 6.8 MB 整包！
+        //    無變更即直接 return 使用本機快取，絕不重複下載 6.8 MB 整包！
+        let checkedMeta = null;
         if (!bypassVersionCheck && cachedCloudRoutes.length > 0) {
             if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
             syncRouteUpdateBadgesAndAllBar(false);
@@ -905,14 +948,22 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             }
             refreshCloudIcon?.classList.add('fa-spin');
             try {
-                const meta = await fetchCloudRoutesLightweightMeta();
-                if (meta.blocked) return;
-                const localSyncedTs = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
-                const localShallowSig = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
-                const tsUnchanged = Boolean(meta.remoteTs && localSyncedTs && meta.remoteTs === localSyncedTs);
-                const keysUnchanged = Boolean(meta.remoteShallowSig && localShallowSig && meta.remoteShallowSig === localShallowSig);
-                if ((tsUnchanged && keysUnchanged) || (!meta.remoteTs && keysUnchanged)) {
+                checkedMeta = await fetchCloudRoutesLightweightMeta();
+                if (checkedMeta.blocked) return;
+                const localSyncedTs = cachedCloudRoutesRemoteTs || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
+                const localShallowSig = cachedCloudRoutesShallowSig || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
+                if (isCloudRoutesMetaUnchanged(checkedMeta, localSyncedTs, localShallowSig)) {
                     lastCloudRoutesFetchAt = Date.now();
+                    const keptTs = checkedMeta.remoteTs || localSyncedTs;
+                    const keptShallow = checkedMeta.remoteShallowSig || localShallowSig;
+                    markCloudRoutesSyncSignature(keptTs, keptShallow);
+                    await CloudRoutesIDB.save({
+                        savedAt: lastCloudRoutesFetchAt,
+                        remoteTs: keptTs,
+                        shallowSig: keptShallow,
+                        sharedRoutes: cachedCloudRoutes,
+                        pendingRoutes: cachedPendingRoutes
+                    });
                     if (forceRefresh) {
                         cloudCountBadge.innerText = `✅ 目前已是最新路線（共 ${cachedCloudRoutes.length} 條）`;
                         if (currentCloudTab === 'pending') {
@@ -940,17 +991,18 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
         }
 
         try {
-            // 僅下載 shared_routes.json；pending_routes.json 改由切換至「待審核區」分頁時才按需拉取
-            const [meta, rawShared] = await Promise.all([
-                fetchCloudRoutesLightweightMeta().catch(() => ({ blocked: false, remoteTs: '', remoteShallowSig: '' })),
-                fetchRawFirebaseList(FIREBASE_ROUTES_URL)
-            ]);
+            // 若上方已取得輕量 meta 則直接複用，不再重複請求；否則先取得輕量 meta 再下載 shared_routes.json，
+            // 避免 6.8 MB 併發下載搶頻寬造成 meta 逾時寫入假時間戳
+            const meta = checkedMeta || await fetchCloudRoutesLightweightMeta().catch(() => ({ blocked: false, remoteTs: '', remoteShallowSig: '' }));
+            if (meta.blocked) return;
+
+            const rawShared = await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
 
             rawShared.sort((a, b) => getRouteUpdatedAt(b) - getRouteUpdatedAt(a));
             cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
             lastCloudRoutesFetchAt = Date.now();
             const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
-            const syncedTs = meta.remoteTs || String(lastCloudRoutesFetchAt);
+            const syncedTs = meta.remoteTs || '';
             const syncedShallow = meta.remoteShallowSig || computedShallowSig;
             markCloudRoutesSyncSignature(syncedTs, syncedShallow);
 
@@ -959,7 +1011,7 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             }
             if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
 
-            CloudRoutesIDB.save({
+            await CloudRoutesIDB.save({
                 savedAt: lastCloudRoutesFetchAt,
                 remoteTs: syncedTs,
                 shallowSig: syncedShallow,

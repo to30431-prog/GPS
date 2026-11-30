@@ -27,7 +27,8 @@
     const CLOCK_SKEW_TOLERANCE_MS = 15000; // 容忍發送端時鐘超前 15 秒
     const EXPIRED_CLOUD_CLEANUP_MS = 60000;// 雲端語音超過 60 秒自動清理 audio.json
     const CLOUD_CLEANUP_COOLDOWN_MS = 45000;
-    const POLL_INTERVAL_MS = 2500;         // 輕量 meta.json 輪詢間隔（平衡即時收訊與 Firebase 讀取額度）
+    const POLL_INTERVAL_MS = 12000;        // 前景輕量 meta.json 輪詢間隔（12 秒，兼顧對講機自動接收與降流量）
+    const PRIVATE_CHANNEL_STAGGER_MS = 2800; // 雙守候時錯開公頻／私頻 2.8 秒，避免同毫秒重疊連發
     const RADIO_AUTH_DENIED_BACKOFF_MS = 5 * 60 * 1000; // 遇 401/403/423 立即熔斷 5 分鐘，杜絕 Permission Denied 無限重試
     const MAX_AUDIO_DATAURL_LEN = 350000;
     const POLL_STUCK_TIMEOUT_MS = 12000;   // 輪詢旗標逾時自癒門檻
@@ -483,8 +484,18 @@
 
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
-            // 切至背景時立刻中止發話、停止所有麥克風音軌（track.stop()）並重置手勢狀態，避免系統持續佔用麥克風或鎖定通話音量
+            // 切至背景時立刻中止發話、停止麥克風音軌並暫停背景輪詢定時器，回到前景再恢復
             resetAllPttGestureAndRecordingState({ cancelRecording: true, persistLayout: true, releaseMic: true });
+            if (!(typeof isBlackScreenActive !== 'undefined' && isBlackScreenActive)) {
+                if (pollTimer !== null) {
+                    clearInterval(pollTimer);
+                    pollTimer = null;
+                }
+                if (privateStaggerTimer !== null) {
+                    clearTimeout(privateStaggerTimer);
+                    privateStaggerTimer = null;
+                }
+            }
             return;
         }
         if (document.visibilityState === 'visible' && isRadioEnabled) {
@@ -1436,16 +1447,31 @@
         }
     }
 
+    let privateStaggerTimer = null;
     function pollActiveRadioChannels(isInitialSeed = false) {
+        if (document.visibilityState === 'hidden' && !(typeof isBlackScreenActive !== 'undefined' && isBlackScreenActive)) return;
         const channels = getActiveListenChannels();
-        channels.forEach((ch) => {
-            pollChannelMeta(ch, isInitialSeed);
-        });
+        if (privateStaggerTimer !== null) {
+            clearTimeout(privateStaggerTimer);
+            privateStaggerTimer = null;
+        }
+        if (channels.length >= 2) {
+            pollChannelMeta(channels[0], isInitialSeed);
+            privateStaggerTimer = setTimeout(() => {
+                privateStaggerTimer = null;
+                pollChannelMeta(channels[1], isInitialSeed);
+            }, PRIVATE_CHANNEL_STAGGER_MS);
+        } else {
+            channels.forEach((ch) => {
+                pollChannelMeta(ch, isInitialSeed);
+            });
+        }
     }
 
     function startRadioPolling() {
         stopRadioPolling();
         if (!isRadioEnabled || !isFleetRadioAllowedByAdmin()) return;
+        if (document.visibilityState === 'hidden' && !(typeof isBlackScreenActive !== 'undefined' && isBlackScreenActive)) return;
         pollActiveRadioChannels(true);
         pollTimer = setInterval(() => pollActiveRadioChannels(false), POLL_INTERVAL_MS);
     }
@@ -1454,6 +1480,10 @@
         if (pollTimer !== null) {
             clearInterval(pollTimer);
             pollTimer = null;
+        }
+        if (privateStaggerTimer !== null) {
+            clearTimeout(privateStaggerTimer);
+            privateStaggerTimer = null;
         }
         clearPlaybackWatchdog();
         playbackQueue = [];

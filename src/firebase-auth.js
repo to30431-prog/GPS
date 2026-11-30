@@ -735,7 +735,7 @@ document.getElementById('adminRequireUserApprovalInput')?.addEventListener('chan
 
 document.getElementById('btnRefreshFleetUsers')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    fetchAndRenderAdminFleetUsersList();
+    fetchAndRenderAdminFleetUsersList(true);
 });
 
 let pendingAdminFleetUsersRefresh = false;
@@ -1315,7 +1315,7 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
                 ]);
                 showAdminUserActionToast(`🗑️ 已刪除「${targetLabel}」的使用者紀錄`, 'info');
             } finally {
-                await fetchAndRenderAdminFleetUsersList();
+                await fetchAndRenderAdminFleetUsersList(true);
             }
         });
 
@@ -1323,7 +1323,39 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
     });
 }
 
-async function fetchAndRenderAdminFleetUsersList() {
+const STORAGE_KEY_CLOUD_USERS_CACHE = 'yingge_cloud_users_cache_v1';
+const CLOUD_USERS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 分鐘本機快取冷卻，避免每次開頁／重連重複下載 9.9 kB users.json
+let lastCloudUsersFetchAt = 0;
+let lastCloudUsersShallowCount = -1;
+
+function loadCloudUsersFromLocalCache() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY_CLOUD_USERS_CACHE);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.users || typeof parsed.users !== 'object') return null;
+        return parsed;
+    } catch (e) {
+        return null;
+    }
+}
+
+function saveCloudUsersToLocalCache(usersMap) {
+    try {
+        if (!usersMap || typeof usersMap !== 'object') return;
+        const count = Object.keys(usersMap).length;
+        const now = Date.now();
+        lastCloudUsersFetchAt = now;
+        lastCloudUsersShallowCount = count;
+        localStorage.setItem(STORAGE_KEY_CLOUD_USERS_CACHE, JSON.stringify({
+            savedAt: now,
+            count,
+            users: usersMap
+        }));
+    } catch (e) {}
+}
+
+async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
     if (isFetchingAdminFleetUsers) {
         pendingAdminFleetUsersRefresh = true;
         return;
@@ -1331,6 +1363,38 @@ async function fetchAndRenderAdminFleetUsersList() {
     isFetchingAdminFleetUsers = true;
 
     try {
+        // 優先讀取 localStorage 本機快取（30 分鐘冷卻，且可透過 ?shallow=true 比對成員數量；僅於管理員主動重整、過期或成員數異動時重抓 users.json）
+        const cachedObj = loadCloudUsersFromLocalCache();
+        if (cachedObj && Object.keys(allCloudFleetUsersMap || {}).length === 0) {
+            allCloudFleetUsersMap = cachedObj.users;
+            lastCloudUsersFetchAt = Number(cachedObj.savedAt || 0);
+            lastCloudUsersShallowCount = Number(cachedObj.count ?? Object.keys(cachedObj.users).length);
+        }
+
+        const nowCheck = Date.now();
+        const isCacheFresh = Boolean(
+            cachedObj &&
+            lastCloudUsersFetchAt > 0 &&
+            (nowCheck - lastCloudUsersFetchAt < CLOUD_USERS_CACHE_TTL_MS)
+        );
+        if (!forceRefresh && isCacheFresh) {
+            let memberCountChanged = false;
+            if (navigator.onLine) {
+                const shallowRes = await fetchWithTimeout(`${FLEET_USERS_ALL_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null);
+                if (shallowRes && shallowRes.ok) {
+                    const shallowData = await shallowRes.json();
+                    const remoteCount = (shallowData && typeof shallowData === 'object') ? Object.keys(shallowData).length : 0;
+                    if (remoteCount !== lastCloudUsersShallowCount) {
+                        memberCountChanged = true;
+                    }
+                }
+            }
+            if (!memberCountChanged) {
+                renderAdminFleetUsersCardsFromMap(allCloudFleetUsersMap || {});
+                return;
+            }
+        }
+
         // 同時讀取 system_config/users（正式持久使用者權限節點）與 live_fleet（車隊即時雷達節點），確保所有使用者紀錄與權限狀態完整還原
         const [usersRes, liveRes] = await Promise.all([
             fetchWithTimeout(FLEET_USERS_ALL_URL, { cache: 'no-store' }, 5000).catch(() => null),
@@ -1407,6 +1471,7 @@ async function fetchAndRenderAdminFleetUsersList() {
         }
 
         allCloudFleetUsersMap = mergedMap;
+        saveCloudUsersToLocalCache(mergedMap);
         if (fleetDeviceId && mergedMap[fleetDeviceId]) {
             myCloudUserProfile = mergedMap[fleetDeviceId];
             syncAdminCurrentRoleBadgeUI();

@@ -1932,9 +1932,9 @@ async function fetchAndRenderSharedMapPins(forceFull = false) {
     isFetchingMapPins = true;
     lastMapPinsSyncAt = reqNow;
     try {
-        // 1. 非強制重整且 10 分鐘內已抓過完整地標時，先用 ?shallow=true 輕量比對 key 清單（不含 Base64 照片），無異動則零下載
+        // 1. 非強制重整且本機已有快取（含跨重整還原）時，一律先用 ?shallow=true 輕量比對 key 清單，無新增／刪除即不再重抓整包 map_pins.json
         let remoteShallowSig = '';
-        if (!forceFull && lastMapPinsFullFetchAt > 0 && (reqNow - lastMapPinsFullFetchAt < MAP_PINS_FULL_REFRESH_TTL_MS)) {
+        if (!forceFull && lastMapPinsFullFetchAt > 0) {
             const shallowRes = await fetchWithTimeout(`${MAP_PINS_ALL_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null);
             if (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423)) {
                 mapPinsBlockedUntil = Date.now() + 5 * 60 * 1000;

@@ -40,6 +40,19 @@ let firebaseRoutesBlockedUntil = 0;
 let firebaseRadarBlockedUntil = 0;
 let lastFleetRadarFetchAt = 0;
 let lastForegroundWakeupSyncAt = 0;
+let lastSignificantFleetMoveAt = 0;
+const IDLE_HEARTBEAT_INTERVAL_MS = 50000; // 待機靜止時裝置心跳拉長至 50 秒（45~60s）
+const IDLE_RADAR_POLL_INTERVAL_MS = 50000; // 停留首頁待機／長時間靜止時雷達降頻至 50 秒（45~60s）
+
+function isFleetActiveNavOrMoving() {
+    const inRecording = typeof isRecording !== 'undefined' && Boolean(isRecording);
+    const inFollowNav = typeof followWatchId !== 'undefined' && followWatchId !== null;
+    const inFurniture = typeof isFurnitureModeActive !== 'undefined' && Boolean(isFurnitureModeActive);
+    const inApproachOrFree = typeof window.ApproachNav?.isActive === 'function' && Boolean(window.ApproachNav.isActive());
+    if (inRecording || inFollowNav || inFurniture || inApproachOrFree) return true;
+    if (lastSignificantFleetMoveAt > 0 && (Date.now() - lastSignificantFleetMoveAt) < 60000) return true;
+    return false;
+}
 
 function markCloudRoutesSyncSignature(tsVal, shallowSig) {
     try {
@@ -1798,12 +1811,19 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
     }
 
     const now = Date.now();
+    const isActiveDuty = isFleetActiveNavOrMoving();
     const minUploadIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
-    if (!forceUpload && lastUploadedFleetLat !== null && lastUploadedFleetLng !== null) {
-        if (now - lastFleetUploadTime < minUploadIntervalMs) return; // 依雲端設定秒數（下限 8 秒）節流上傳
+    if (lastUploadedFleetLat !== null && lastUploadedFleetLng !== null) {
         const distMeters = getDistanceKm(lastUploadedFleetLng, lastUploadedFleetLat, lng, lat) * 1000;
-        // 靜止或位移未達 12 公尺時，拉長至每 30 秒才補傳一次在線心跳，大幅減少無效寫入
-        if (distMeters <= 12 && (now - lastFleetUploadTime < 30000)) return;
+        if (distMeters > 12) {
+            lastSignificantFleetMoveAt = now;
+        }
+        if (!forceUpload) {
+            if (now - lastFleetUploadTime < minUploadIntervalMs) return; // 依雲端設定秒數（下限 8 秒）節流上傳
+            // 待機且靜止（位移 <= 12m）拉長至 50 秒才補傳一次心跳；導航／收運中靜止則 30 秒補傳一次
+            const stationaryGapMs = isActiveDuty ? 30000 : IDLE_HEARTBEAT_INTERVAL_MS;
+            if (distMeters <= 12 && (now - lastFleetUploadTime < stationaryGapMs)) return;
+        }
     }
 
     const prevLat = lastUploadedFleetLat;
@@ -2205,7 +2225,10 @@ async function fetchAndRenderFleetRadar() {
     if (isPowerSaveMapPaused()) return;
     const reqNow = Date.now();
     if (reqNow < firebaseRadarBlockedUntil) return;
-    if (reqNow - lastFleetRadarFetchAt < 4000) return;
+    // 導航／收運／移動中維持 8~10 秒拉取；停留首頁待機且長時間靜止時自動降頻為 50 秒一次
+    const isActiveDuty = isFleetActiveNavOrMoving();
+    const minRadarGapMs = isActiveDuty ? 4000 : IDLE_RADAR_POLL_INTERVAL_MS;
+    if (lastFleetRadarFetchAt > 0 && (reqNow - lastFleetRadarFetchAt < minRadarGapMs)) return;
     lastFleetRadarFetchAt = reqNow;
     isFetchingFleetRadar = true;
     try {
@@ -2613,15 +2636,16 @@ function startFleetRadarSystem() {
     const pollIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
     fleetPollTimer = setInterval(fetchAndRenderFleetRadar, pollIntervalMs);
 
-    // 前景活躍定點心跳機制：僅當手機處於前景顯示且近期有收到有效 GPS 時，每 30 秒補送一次 updatedAt 保持在線（若鎖屏休眠則停止補送）
+    // 前景活躍定點心跳機制：導航／收運中每 30 秒補送，停留首頁待機靜止時拉長至每 50 秒補送一次（減少 dev_*.json 寫入與 preflight）
     fleetHeartbeatTimer = setInterval(() => {
         if (!fleetUserName || currentFleetLat === null || currentFleetLng === null) return;
         if (document.visibilityState !== 'visible') return;
         const now = Date.now();
-        if (lastGpsUpdateTime > 0 && (now - lastGpsUpdateTime) <= 25000 && (now - lastFleetUploadTime) >= 30000) {
+        const heartbeatGapMs = isFleetActiveNavOrMoving() ? 30000 : IDLE_HEARTBEAT_INTERVAL_MS;
+        if (lastGpsUpdateTime > 0 && (now - lastGpsUpdateTime) <= 25000 && (now - lastFleetUploadTime) >= heartbeatGapMs) {
             uploadMyFleetLocation(currentFleetLat, currentFleetLng, true);
         }
-    }, 10000);
+    }, 15000);
 }
 
 function pauseFleetRadarPolling() {

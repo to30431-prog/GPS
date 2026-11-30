@@ -13,7 +13,7 @@ const SYSTEM_APP_SETTINGS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings
 const SYSTEM_APP_SETTINGS_TS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings/updatedAt.json`;
 const SYSTEM_CONFIG_PURE_KEYS = [
     'radarIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
-    'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom', 'enableFleetRadar',
+    'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom', 'enableFleetRadar', 'enableFleetRadio',
     'showOnlineFleetList', 'onlineFleetListDevOnly', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
     'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',
     'requireApproval', 'requireUserApproval', 'festivalTheme', 'festivalThemeEnabled',
@@ -144,6 +144,10 @@ function normalizeUserAllowedFeatures(rawFeatures, fallbackFeatures = null) {
 
 function isUserFeatureAllowed(featureKey) {
     if (!featureKey) return true;
+    // 若開發者關閉全站「車隊對講機（語音功能）總開關」，立即統一停用所有裝置的對講機按鈕與頻道面板
+    if (featureKey === 'fleetRadio' && typeof systemNavConfig !== 'undefined' && systemNavConfig && systemNavConfig.enableFleetRadio === false) {
+        return false;
+    }
     if (!myCloudUserProfile || typeof myCloudUserProfile !== 'object') return true;
     const af = myCloudUserProfile.allowedFeatures;
     if (!af || typeof af !== 'object') return true;
@@ -369,6 +373,11 @@ function applySystemConfigToRuntime(newCfg) {
     }
     if (typeof renderMapLayerMenuOptions === 'function') {
         renderMapLayerMenuOptions();
+    }
+
+    // 1.15 📻 車隊對講機（語音功能）總開關即時同步：關閉時立即徹底停止公頻／私頻輪詢、語音下載並隱藏按鈕與頻道面板
+    if (window.FleetRadioPTT && typeof window.FleetRadioPTT.syncFeaturePermission === 'function') {
+        window.FleetRadioPTT.syncFeaturePermission();
     }
 
     // 1.2 全站門禁總開關狀態同步檢查

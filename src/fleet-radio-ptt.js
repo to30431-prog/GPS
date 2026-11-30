@@ -274,6 +274,9 @@
     }
 
     function isFleetRadioAllowedByAdmin() {
+        if (typeof systemNavConfig !== 'undefined' && systemNavConfig && systemNavConfig.enableFleetRadio === false) {
+            return false;
+        }
         return typeof isUserFeatureAllowed !== 'function' || isUserFeatureAllowed('fleetRadio');
     }
 

@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.27';
+const APP_VERSION = 'v4.28';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.27
+// 確保畫面上所有版本號膠囊同步顯示為 v4.28
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -366,6 +366,7 @@ const DEFAULT_SYSTEM_CONFIG = {
     highSpeedZoom: 14.5,
     enableDynamicZoom: true,
     enableFleetRadar: true,
+    enableFleetRadio: true,
     showOnlineFleetList: true,
     onlineFleetListDevOnly: false,
     showFleetSleepStatus: true,
@@ -443,6 +444,7 @@ function normalizeSystemConfig(raw) {
         highSpeedZoom: Number(clampNum(src.highSpeedZoom, 10, 20, DEFAULT_SYSTEM_CONFIG.highSpeedZoom).toFixed(2)),
         enableDynamicZoom: typeof src.enableDynamicZoom === 'boolean' ? src.enableDynamicZoom : DEFAULT_SYSTEM_CONFIG.enableDynamicZoom,
         enableFleetRadar: typeof src.enableFleetRadar === 'boolean' ? src.enableFleetRadar : DEFAULT_SYSTEM_CONFIG.enableFleetRadar,
+        enableFleetRadio: typeof src.enableFleetRadio === 'boolean' ? src.enableFleetRadio : DEFAULT_SYSTEM_CONFIG.enableFleetRadio,
         showOnlineFleetList: typeof src.showOnlineFleetList === 'boolean' ? src.showOnlineFleetList : DEFAULT_SYSTEM_CONFIG.showOnlineFleetList,
         onlineFleetListDevOnly: typeof src.onlineFleetListDevOnly === 'boolean' ? src.onlineFleetListDevOnly : DEFAULT_SYSTEM_CONFIG.onlineFleetListDevOnly,
         showFleetSleepStatus: typeof src.showFleetSleepStatus === 'boolean' ? src.showFleetSleepStatus : DEFAULT_SYSTEM_CONFIG.showFleetSleepStatus,

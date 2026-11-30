@@ -2147,7 +2147,7 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
     };
 
     try {
-        const res = await fetchWithTimeout(getFurnitureActiveFirebaseUrl(currentFurnitureDateStr), {
+        const res = await fetchWithTimeout(`${getFurnitureActiveFirebaseUrl(currentFurnitureDateStr)}?print=silent`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)

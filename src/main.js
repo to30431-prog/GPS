@@ -118,11 +118,9 @@
     }
 })();
 
-// 初始化檢查使用者名稱與啟動車隊雷達
+// 初始化檢查使用者名稱（車隊雷達延至 initSystemConfigSync 讀完總開關後再依設定決定是否啟動，避免關閉時偷跑首輪請求）
 syncFleetUserNameUI();
-if (fleetUserName) {
-    startFleetRadarSystem();
-} else {
+if (!fleetUserName) {
     openFleetUserNameModal(true);
 }
 
@@ -133,7 +131,7 @@ if (map.loaded()) {
     map.once('load', startSharedMapPinsSystem);
 }
 
-// --- 10.5 初始化：啟動時立即讀取雲端系統參數、門禁狀態、公告橫幅與雲端路線版本比對 ---
+// --- 10.5 初始化：啟動時先讀取純系統設定（含雷達／對講機總開關）、門禁狀態與公告橫幅，再啟動對應輪詢 ---
 (async function initSystemConfigSync() {
     const cloudCfg = await fetchSystemConfig();
     currentRadarIntervalSec = cloudCfg.radarIntervalSec;
@@ -145,8 +143,8 @@ if (map.loaded()) {
     }
     await checkMyFleetUserAccessStatus();
 
-    if (fleetRadarStarted && fleetUserName && !isDeviceRestrictedByGatekeeper()) {
-        restartFleetRadarWithNewInterval(cloudCfg.radarIntervalSec);
+    if (cloudCfg.enableFleetRadar !== false && fleetUserName && !isDeviceRestrictedByGatekeeper()) {
+        startFleetRadarSystem();
     }
     if (typeof checkCloudRouteUpdatesInBackground === 'function') {
         checkCloudRouteUpdatesInBackground(true);

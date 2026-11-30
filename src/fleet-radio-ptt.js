@@ -2222,11 +2222,10 @@
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => {
             mountFleetRadioUI();
-            if (isRadioEnabled) startRadioPolling();
+            // 延後至 initSystemConfigSync 載入完畢並呼叫 syncFeaturePermission() 後再啟動輪詢，避免總開關關閉時偷跑首輪 meta.json 請求
         });
     } else {
         mountFleetRadioUI();
-        if (isRadioEnabled) startRadioPolling();
     }
 
     function syncFeaturePermission() {

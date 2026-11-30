@@ -7,11 +7,12 @@
     const STORAGE_KEY_VISIBLE = 'yingge_show_speed_cameras_v1';
     const STORAGE_KEY_CALIBRATION = 'yingge_dev_speed_cam_calibration_v1';
     const STORAGE_KEY_CACHE = 'yingge_speed_cameras_cache_v1';
+    const STORAGE_KEY_LAST_SYNC_AT = 'yingge_speed_cameras_synced_at_v1';
     const TRIGGER_DISTANCE_M = 300;
     const RESET_DISTANCE_M = 400;
     const COOLDOWN_MS = 3 * 60 * 1000; // 3 分鐘內同點位不重複播報
     const BEARING_TOLERANCE_DEG = 60;  // 行進方向朝向測速點容許誤差 ±60 度
-    const CLOUD_SYNC_INTERVAL_MS = 60 * 1000;
+    const CLOUD_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000; // 本機快取優先：每 24 小時最多檢查更新一次
 
     // 新北市政府警察局交通警察大隊公開資料佐證之鶯歌區固定式測速照相預設基底清單
     const DEFAULT_SPEED_CAMERAS = [
@@ -273,11 +274,16 @@
         syncSpeedCameraMarkersZoomScale();
     }
 
-    // ☁️ 從 Firebase system_config/speed_cameras 同步全車隊測速照相點位
+    // ☁️ 從 Firebase system_config/speed_cameras 同步全車隊測速照相點位（本機快取優先，24 小時內免重複拉取）
     async function syncSpeedCamerasFromCloud(force = false) {
         if (!navigator.onLine || isSyncingSpeedCameras) return;
         const now = Date.now();
-        if (!force && (now - lastCloudSyncAt < CLOUD_SYNC_INTERVAL_MS)) return;
+        if (!lastCloudSyncAt) {
+            try {
+                lastCloudSyncAt = Number(localStorage.getItem(STORAGE_KEY_LAST_SYNC_AT) || 0) || 0;
+            } catch (e) {}
+        }
+        if (!force && lastCloudSyncAt > 0 && (now - lastCloudSyncAt < CLOUD_SYNC_INTERVAL_MS)) return;
         isSyncingSpeedCameras = true;
         try {
             const url = `${getSpeedCamerasCloudBaseUrl()}.json`;
@@ -287,6 +293,7 @@
             if (!res.ok) return;
             const data = await res.json();
             lastCloudSyncAt = Date.now();
+            try { localStorage.setItem(STORAGE_KEY_LAST_SYNC_AT, String(lastCloudSyncAt)); } catch (e) {}
 
             if (data && typeof data === 'object') {
                 const parsedList = [];
@@ -333,7 +340,7 @@
                 updatedAt: cam.updatedAt || Date.now()
             };
         });
-        const url = `${getSpeedCamerasCloudBaseUrl()}.json`;
+        const url = `${getSpeedCamerasCloudBaseUrl()}.json?print=silent`;
         const opts = {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -345,6 +352,7 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         hasCloudSpeedCameraData = true;
         lastCloudSyncAt = Date.now();
+        try { localStorage.setItem(STORAGE_KEY_LAST_SYNC_AT, String(lastCloudSyncAt)); } catch (e) {}
         persistLocalCache();
     }
 

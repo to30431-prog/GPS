@@ -65,7 +65,7 @@ function bumpCloudRoutesVersionTimestamp() {
     const ts = Date.now();
     markCloudRoutesSyncSignature(ts);
     try {
-        fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config.json`, {
+        fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config.json?print=silent`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ routesUpdatedAt: ts })
@@ -538,7 +538,7 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         cleanPayload.uploadedAtText = uploadedAtText;
         cleanPayload.date = uploadedAtText;
 
-        const putRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/shared_routes/${primaryKey}.json`, {
+        const putRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/shared_routes/${primaryKey}.json?print=silent`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(cleanPayload)
@@ -812,6 +812,28 @@ adminToggleBtn.onclick = () => {
     }
 };
 
+let isFetchingCloudRoutesNow = false;
+let lastManualCloudRefreshAt = 0;
+let lastPendingRoutesFetchAt = 0;
+const CLOUD_REFRESH_BTN_COOLDOWN_MS = 30000; // 重新整理按鈕 30 秒防連點冷卻鎖
+
+async function fetchPendingRoutesLazy(forceRefresh = false) {
+    if (!navigator.onLine) return;
+    if (!forceRefresh && lastPendingRoutesFetchAt > 0 && (Date.now() - lastPendingRoutesFetchAt < 60000)) {
+        return;
+    }
+    try {
+        const rawPending = await fetchRawFirebaseList(FIREBASE_PENDING_URL).catch(() => []);
+        rawPending.sort((a, b) => getRouteUpdatedAt(b) - getRouteUpdatedAt(a));
+        cachedPendingRoutes = rawPending;
+        lastPendingRoutesFetchAt = Date.now();
+        if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
+        if (currentCloudTab === 'pending') {
+            renderCloudRoutesList();
+        }
+    } catch (e) {}
+}
+
 tabSharedRoutesBtn.onclick = () => {
     currentCloudTab = 'shared';
     updateCloudTabButtons();
@@ -822,137 +844,149 @@ tabPendingRoutesBtn.onclick = () => {
     currentCloudTab = 'pending';
     updateCloudTabButtons();
     renderCloudRoutesList();
+    // 僅於使用者切換至「待審核區」分頁時按需拉取 pending_routes.json
+    fetchPendingRoutesLazy(false);
 };
 
-async function fetchCloudRoutes(forceRefresh = false) {
-    // 1. 若記憶體快取為空（如剛重整頁面），先從本機 IndexedDB 還原雲端路線快取清單，避免單純開窗就下載 6.79 MB
-    if (cachedCloudRoutes.length === 0) {
-        const idbSnap = await CloudRoutesIDB.load();
-        if (idbSnap && Array.isArray(idbSnap.sharedRoutes) && idbSnap.sharedRoutes.length > 0) {
-            cachedCloudRoutes = idbSnap.sharedRoutes;
-            if (Array.isArray(idbSnap.pendingRoutes)) {
-                cachedPendingRoutes = idbSnap.pendingRoutes;
-            }
-            if (typeof idbSnap.savedAt === 'number' && idbSnap.savedAt > 0) {
-                lastCloudRoutesFetchAt = idbSnap.savedAt;
-            }
-            markCloudRoutesSyncSignature(idbSnap.remoteTs || '', idbSnap.shallowSig || '');
-        }
-    }
+async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false) {
+    if (isFetchingCloudRoutesNow) return;
+    isFetchingCloudRoutesNow = true;
+    const refreshBtnEl = document.getElementById('refreshCloudBtn');
+    if (refreshBtnEl) refreshBtnEl.disabled = true;
 
-    if (!navigator.onLine) {
-        if (cachedCloudRoutes.length > 0) {
+    try {
+        // 1. 若記憶體快取為空（如剛重整頁面），先從本機 IndexedDB 還原雲端路線快取清單，避免單純開窗就下載 6.8 MB
+        if (cachedCloudRoutes.length === 0) {
+            const idbSnap = await CloudRoutesIDB.load();
+            if (idbSnap && Array.isArray(idbSnap.sharedRoutes) && idbSnap.sharedRoutes.length > 0) {
+                cachedCloudRoutes = idbSnap.sharedRoutes;
+                if (Array.isArray(idbSnap.pendingRoutes)) {
+                    cachedPendingRoutes = idbSnap.pendingRoutes;
+                }
+                if (typeof idbSnap.savedAt === 'number' && idbSnap.savedAt > 0) {
+                    lastCloudRoutesFetchAt = idbSnap.savedAt;
+                }
+                markCloudRoutesSyncSignature(idbSnap.remoteTs || '', idbSnap.shallowSig || '');
+            }
+        }
+
+        if (!navigator.onLine) {
+            if (cachedCloudRoutes.length > 0) {
+                if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
+                syncRouteUpdateBadgesAndAllBar(false);
+                renderCloudRoutesList();
+                cloudCountBadge.innerText = `📦 離線快取（共 ${cachedCloudRoutes.length} 條）`;
+                return;
+            }
+            cloudCountBadge.innerText = '⚠️ 目前離線中';
+            importAllCloudBtn.classList.add('hidden');
+            cloudRoutesList.innerHTML = `
+                <div class="text-center text-gray-400 py-14">
+                    <i class="fa-solid fa-wifi text-3xl mb-3 text-red-400"></i>
+                    <p class="text-sm font-extrabold text-gray-600">偵測不到網路連線</p>
+                    <p class="text-xs text-gray-400 mt-1">請開啟行動數據或 Wi-Fi 後點擊右上角重新整理</p>
+                </div>`;
+            alert('⚠️ 目前無網路連線，無法讀取雲端路線庫！');
+            return;
+        }
+
+        // 2. 本機快取優先：不論開窗或手動點「重新整理」，皆先從 IndexedDB／記憶體渲染列表並比對輕量版本戳＋shallow key；
+        //    無變更即提示「目前已是最新路線」，絕不重複下載 6.8 MB 整包！
+        if (!bypassVersionCheck && cachedCloudRoutes.length > 0) {
             if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
             syncRouteUpdateBadgesAndAllBar(false);
             renderCloudRoutesList();
-            cloudCountBadge.innerText = `📦 離線快取（共 ${cachedCloudRoutes.length} 條）`;
-            return;
-        }
-        cloudCountBadge.innerText = '⚠️ 目前離線中';
-        importAllCloudBtn.classList.add('hidden');
-        cloudRoutesList.innerHTML = `
-            <div class="text-center text-gray-400 py-14">
-                <i class="fa-solid fa-wifi text-3xl mb-3 text-red-400"></i>
-                <p class="text-sm font-extrabold text-gray-600">偵測不到網路連線</p>
-                <p class="text-xs text-gray-400 mt-1">請開啟行動數據或 Wi-Fi 後點擊右上角重新整理</p>
-            </div>`;
-        alert('⚠️ 目前無網路連線，無法讀取雲端路線庫！');
-        return;
-    }
 
-    // 2. 本機快取優先：非使用者點擊「重新整理」且已有本機快取時，先秒顯示列表並僅做超輕量版本／key 比對，未變更即不下載 shared_routes.json
-    if (!forceRefresh && cachedCloudRoutes.length > 0) {
-        if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
-        syncRouteUpdateBadgesAndAllBar(false);
-        renderCloudRoutesList();
-
-        // 若距上次同步在 5 分鐘內直接略過檢查；超過 5 分鐘僅檢查輕量時間戳 (~13B) 與 ?shallow=true (~300B)
-        if (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS) {
-            return;
-        }
-        if (Date.now() < firebaseRoutesBlockedUntil) {
-            return;
-        }
-        try {
-            const meta = await fetchCloudRoutesLightweightMeta();
-            if (meta.blocked) return;
-            const localSyncedTs = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
-            const localShallowSig = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
-            const tsUnchanged = Boolean(meta.remoteTs && localSyncedTs && meta.remoteTs === localSyncedTs);
-            const keysUnchanged = Boolean(meta.remoteShallowSig && localShallowSig && meta.remoteShallowSig === localShallowSig);
-            if ((tsUnchanged && keysUnchanged) || (!meta.remoteTs && keysUnchanged)) {
-                lastCloudRoutesFetchAt = Date.now();
+            if (!forceRefresh && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS)) {
                 return;
             }
-        } catch (e) {
-            return;
+            if (Date.now() < firebaseRoutesBlockedUntil) {
+                return;
+            }
+            refreshCloudIcon?.classList.add('fa-spin');
+            try {
+                const meta = await fetchCloudRoutesLightweightMeta();
+                if (meta.blocked) return;
+                const localSyncedTs = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
+                const localShallowSig = localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
+                const tsUnchanged = Boolean(meta.remoteTs && localSyncedTs && meta.remoteTs === localSyncedTs);
+                const keysUnchanged = Boolean(meta.remoteShallowSig && localShallowSig && meta.remoteShallowSig === localShallowSig);
+                if ((tsUnchanged && keysUnchanged) || (!meta.remoteTs && keysUnchanged)) {
+                    lastCloudRoutesFetchAt = Date.now();
+                    if (forceRefresh) {
+                        cloudCountBadge.innerText = `✅ 目前已是最新路線（共 ${cachedCloudRoutes.length} 條）`;
+                        if (currentCloudTab === 'pending') {
+                            await fetchPendingRoutesLazy(true);
+                        }
+                    }
+                    return;
+                }
+            } catch (e) {
+                return;
+            } finally {
+                refreshCloudIcon?.classList.remove('fa-spin');
+            }
         }
-    }
 
-    cloudCountBadge.innerText = '⏳ 正在連線雲端資料庫...';
-    importAllCloudBtn.classList.add('hidden');
-    refreshCloudIcon?.classList.add('fa-spin');
-    if (cachedCloudRoutes.length === 0) {
-        cloudRoutesList.innerHTML = `
-            <div class="text-center text-gray-400 py-14">
-                <i class="fa-solid fa-circle-notch fa-spin text-3xl mb-3 text-blue-500"></i>
-                <p class="text-sm font-extrabold text-gray-600">正在載入車隊雲端路線...</p>
-            </div>`;
-    }
-
-    try {
-        const [meta, rawShared, rawPending] = await Promise.all([
-            fetchCloudRoutesLightweightMeta().catch(() => ({ blocked: false, remoteTs: '', remoteShallowSig: '' })),
-            fetchRawFirebaseList(FIREBASE_ROUTES_URL),
-            fetchRawFirebaseList(FIREBASE_PENDING_URL).catch(() => [])
-        ]);
-
-        // 排序正式庫（由新到舊）並自動去重
-        rawShared.sort((a, b) => {
-            const tA = getRouteUpdatedAt(a);
-            const tB = getRouteUpdatedAt(b);
-            return tB - tA;
-        });
-        cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
-        lastCloudRoutesFetchAt = Date.now();
-        const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
-        const syncedTs = meta.remoteTs || String(lastCloudRoutesFetchAt);
-        const syncedShallow = meta.remoteShallowSig || computedShallowSig;
-        markCloudRoutesSyncSignature(syncedTs, syncedShallow);
-
-        // 排序待審核區（由新到舊）
-        rawPending.sort((a, b) => {
-            const tA = getRouteUpdatedAt(a);
-            const tB = getRouteUpdatedAt(b);
-            return tB - tA;
-        });
-        cachedPendingRoutes = rawPending;
-        if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
-
-        CloudRoutesIDB.save({
-            savedAt: lastCloudRoutesFetchAt,
-            remoteTs: syncedTs,
-            shallowSig: syncedShallow,
-            sharedRoutes: cachedCloudRoutes,
-            pendingRoutes: cachedPendingRoutes
-        });
-
-        syncRouteUpdateBadgesAndAllBar(false);
-        renderHistoryList();
-        renderCloudRoutesList();
-    } catch (err) {
-        console.error('讀取雲端路線失敗:', err);
-        cloudCountBadge.innerText = '❌ 讀取失敗';
+        cloudCountBadge.innerText = '⏳ 正在連線雲端資料庫...';
         importAllCloudBtn.classList.add('hidden');
-        cloudRoutesList.innerHTML = `
-            <div class="text-center text-gray-400 py-14">
-                <i class="fa-solid fa-triangle-exclamation text-3xl mb-3 text-amber-500"></i>
-                <p class="text-sm font-extrabold text-gray-600">無法讀取雲端路線庫</p>
-                <p class="text-xs text-gray-400 mt-1">請確認網路連線正常，再點擊右上角重新整理</p>
-            </div>`;
-        alert('❌ 無法連線至雲端路線庫（連線逾時或網路不穩），請稍後再試！');
+        refreshCloudIcon?.classList.add('fa-spin');
+        if (cachedCloudRoutes.length === 0) {
+            cloudRoutesList.innerHTML = `
+                <div class="text-center text-gray-400 py-14">
+                    <i class="fa-solid fa-circle-notch fa-spin text-3xl mb-3 text-blue-500"></i>
+                    <p class="text-sm font-extrabold text-gray-600">正在載入車隊雲端路線...</p>
+                </div>`;
+        }
+
+        try {
+            // 僅下載 shared_routes.json；pending_routes.json 改由切換至「待審核區」分頁時才按需拉取
+            const [meta, rawShared] = await Promise.all([
+                fetchCloudRoutesLightweightMeta().catch(() => ({ blocked: false, remoteTs: '', remoteShallowSig: '' })),
+                fetchRawFirebaseList(FIREBASE_ROUTES_URL)
+            ]);
+
+            rawShared.sort((a, b) => getRouteUpdatedAt(b) - getRouteUpdatedAt(a));
+            cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
+            lastCloudRoutesFetchAt = Date.now();
+            const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
+            const syncedTs = meta.remoteTs || String(lastCloudRoutesFetchAt);
+            const syncedShallow = meta.remoteShallowSig || computedShallowSig;
+            markCloudRoutesSyncSignature(syncedTs, syncedShallow);
+
+            if (currentCloudTab === 'pending') {
+                await fetchPendingRoutesLazy(true);
+            }
+            if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
+
+            CloudRoutesIDB.save({
+                savedAt: lastCloudRoutesFetchAt,
+                remoteTs: syncedTs,
+                shallowSig: syncedShallow,
+                sharedRoutes: cachedCloudRoutes,
+                pendingRoutes: cachedPendingRoutes
+            });
+
+            syncRouteUpdateBadgesAndAllBar(false);
+            renderHistoryList();
+            renderCloudRoutesList();
+        } catch (err) {
+            console.error('讀取雲端路線失敗:', err);
+            cloudCountBadge.innerText = '❌ 讀取失敗';
+            importAllCloudBtn.classList.add('hidden');
+            cloudRoutesList.innerHTML = `
+                <div class="text-center text-gray-400 py-14">
+                    <i class="fa-solid fa-triangle-exclamation text-3xl mb-3 text-amber-500"></i>
+                    <p class="text-sm font-extrabold text-gray-600">無法讀取雲端路線庫</p>
+                    <p class="text-xs text-gray-400 mt-1">請確認網路連線正常，再點擊右上角重新整理</p>
+                </div>`;
+            alert('❌ 無法連線至雲端路線庫（連線逾時或網路不穩），請稍後再試！');
+        } finally {
+            refreshCloudIcon?.classList.remove('fa-spin');
+        }
     } finally {
-        refreshCloudIcon?.classList.remove('fa-spin');
+        isFetchingCloudRoutesNow = false;
+        if (refreshBtnEl) refreshBtnEl.disabled = false;
     }
 }
 
@@ -1315,7 +1349,7 @@ async function deleteSharedCloudRoute(sharedIdx, btnEl) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         bumpCloudRoutesVersionTimestamp();
         alert(`🗑️ 已從正式雲端路線庫刪除【${cr.name}】。`);
-        await fetchCloudRoutes(true);
+        await fetchCloudRoutes(true, true);
     } catch (err) {
         console.error('刪除雲端路線失敗:', err);
         alert('❌ 刪除失敗（網路不穩或逾時），請檢查網路連線後再試！');
@@ -1612,7 +1646,19 @@ document.getElementById('openCloudModalBtn').onclick = () => {
     cloudRoutesModal.classList.remove('hidden');
     fetchCloudRoutes(false);
 };
-document.getElementById('refreshCloudBtn').onclick = () => fetchCloudRoutes(true);
+document.getElementById('refreshCloudBtn').onclick = () => {
+    if (isFetchingCloudRoutesNow) return;
+    const now = Date.now();
+    const remainSec = Math.ceil((CLOUD_REFRESH_BTN_COOLDOWN_MS - (now - lastManualCloudRefreshAt)) / 1000);
+    if (lastManualCloudRefreshAt > 0 && remainSec > 0) {
+        if (cloudCountBadge) {
+            cloudCountBadge.innerText = `⏳ 請稍候 ${remainSec} 秒後再重新整理`;
+        }
+        return;
+    }
+    lastManualCloudRefreshAt = now;
+    fetchCloudRoutes(true);
+};
 document.getElementById('closeCloudModalBtn').onclick = () => cloudRoutesModal.classList.add('hidden');
 
 document.getElementById('settingsBtn').onclick = () => document.getElementById('settingsModal').classList.remove('hidden');
@@ -2023,8 +2069,8 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
     };
 
     try {
-        // 重要：使用 PATCH 而非 PUT，避免覆蓋 live_fleet/{deviceId} 上的 canManageRoute / canEditCommunity / realName 等擴充屬性
-        await fetchWithTimeout(`${LIVE_FLEET_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json`, {
+        // 重要：使用 PATCH + ?print=silent（回傳 204 No Content 消除多餘下載流量），且不覆蓋 live_fleet/{deviceId} 擴充屬性
+        await fetchWithTimeout(`${LIVE_FLEET_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json?print=silent`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -2032,7 +2078,7 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
         }, 5000);
         // 順便每 60 秒更新一次 system_config/users 的 lastSeen/lastActiveAt 與 displayName（僅局部更新，絕不覆蓋權限欄位）
         if (!myCloudUserProfile || (now - Number(myCloudUserProfile.lastSeen || myCloudUserProfile.lastActiveAt || 0) >= 60000)) {
-            fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json`, {
+            fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json?print=silent`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

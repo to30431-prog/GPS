@@ -1060,7 +1060,7 @@ async function saveNewSharedMapPin() {
     try {
         // 照片與地標文字分離儲存：Base64 照片獨立存至 /system_config/pin_photos/{pinId}，並寫入本機 IndexedDB 版本快取
         if (pinPhotoToUpload) {
-            const photoRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json`, {
+            const photoRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config/pin_photos/${encodeURIComponent(pinId)}.json?print=silent`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ photo: pinPhotoToUpload, version: pinPhotoVer, updatedAt: createdAt })
@@ -1071,7 +1071,7 @@ async function saveNewSharedMapPin() {
             MapPinPhotoIDB.put(pinId, pinPhotoVer, pinPhotoToUpload);
         }
 
-        const res = await fetchWithTimeout(`${MAP_PINS_BASE_URL}/${encodeURIComponent(pinId)}.json`, {
+        const res = await fetchWithTimeout(`${MAP_PINS_BASE_URL}/${encodeURIComponent(pinId)}.json?print=silent`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(pinData)

@@ -72,7 +72,7 @@ async function fetchSystemConfig(forceFull = false) {
         const seedTs = Number(seeded.updatedAt) || Date.now();
         lastSystemConfigFetchAt = Date.now();
         lastSystemConfigRemoteTs = String(seedTs);
-        fetchWithTimeout(SYSTEM_APP_SETTINGS_URL, {
+        fetchWithTimeout(`${SYSTEM_APP_SETTINGS_URL}?print=silent`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...normalized, updatedAt: seedTs })
@@ -734,7 +734,7 @@ async function saveAdminUserGateSettingsToCloud() {
 
     try {
         const nowTs = Date.now();
-        const res = await fetchWithTimeout(SYSTEM_CONFIG_URL, {
+        const res = await fetchWithTimeout(`${SYSTEM_CONFIG_URL}?print=silent`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1493,7 +1493,7 @@ async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
                     }, null);
 
                     // 自動將新發現的線上裝置寫入 system_config/users/{devId} 建檔持久化
-                    fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(devId)}.json`, {
+                    fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(devId)}.json?print=silent`, {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(mergedMap[devId])

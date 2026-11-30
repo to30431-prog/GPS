@@ -287,7 +287,7 @@ async function persistAdminAiSettingsImmediately() {
     try {
         const nowTs = Date.now();
         const pureSettings = { ...normalizeSystemConfig(systemNavConfig), updatedAt: nowTs };
-        await fetchWithTimeout(SYSTEM_CONFIG_URL, {
+        await fetchWithTimeout(`${SYSTEM_CONFIG_URL}?print=silent`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -705,7 +705,7 @@ document.getElementById('btnSaveAdminSettings')?.addEventListener('click', async
             ...pureSettings,
             app_settings: pureSettings
         };
-        const saveRes = await fetchWithTimeout(SYSTEM_CONFIG_URL, {
+        const saveRes = await fetchWithTimeout(`${SYSTEM_CONFIG_URL}?print=silent`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)

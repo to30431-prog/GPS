@@ -1726,6 +1726,13 @@ window.setMode = function(sec, meters, text) {
 // ==========================================
 const LIVE_FLEET_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app/live_fleet';
 const LIVE_FLEET_ALL_URL = `${LIVE_FLEET_BASE_URL}.json`;
+const ONLINE_ROSTER_BASE_URL = `${FIREBASE_BASE_URL}/online_roster`;
+const ONLINE_ROSTER_ALL_URL = `${ONLINE_ROSTER_BASE_URL}.json`;
+const ONLINE_ROSTER_POLL_INTERVAL_MS = 30000;
+let onlineRosterPollTimer = null;
+let onlineRosterHeartbeatTimer = null;
+let isFetchingOnlineRoster = false;
+let lastOnlineRosterHeartbeatAt = 0;
 // 使用 Firebase RTDB 已開放讀寫權限的 /system_config/users 作為正式使用者權限節點（並同步寫入 live_fleet/{uid} 確保多端點一致）
 const FLEET_USERS_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app/system_config/users';
 const FLEET_USERS_ALL_URL = `${FLEET_USERS_BASE_URL}.json`;
@@ -2128,6 +2135,8 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
             body: JSON.stringify(payload),
             keepalive: true
         }, 5000);
+        // 同步寫入極輕量在線名單節點 /online_roster/{deviceId}.json（僅精簡 4 欄位、?print=silent 回傳 204 零下載）
+        uploadMyOnlineRosterHeartbeat(false);
         // 順便每 60 秒更新一次 system_config/users 的 lastSeen/lastActiveAt 與 displayName（僅局部更新，絕不覆蓋權限欄位）
         if (!myCloudUserProfile || (now - Number(myCloudUserProfile.lastSeen || myCloudUserProfile.lastActiveAt || 0) >= 60000)) {
             fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json?print=silent`, {
@@ -2377,8 +2386,8 @@ function renderOnlineFleetListUI() {
     const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
     const isHiddenByDevOnly = Boolean(systemNavConfig.onlineFleetListDevOnly && !isDevMode);
 
-    // 若車隊雷達總開關關閉、管理員關閉在線名單、僅開發者可見且非開發者、或無其他同事在線，自動隱藏
-    if (systemNavConfig.enableFleetRadar === false || !systemNavConfig.showOnlineFleetList || isHiddenByDevOnly || !Array.isArray(onlineFleetMembersList) || onlineFleetMembersList.length === 0) {
+    // 若管理員關閉在線名單、僅開發者可見且非開發者、或無其他同事在線，自動隱藏（雷達關閉但名單開啟時由輕量名單驅動顯示）
+    if (!systemNavConfig.showOnlineFleetList || isHiddenByDevOnly || !Array.isArray(onlineFleetMembersList) || onlineFleetMembersList.length === 0) {
         container.innerHTML = '';
         container.classList.add('hidden');
         return;
@@ -2401,9 +2410,12 @@ function renderOnlineFleetListUI() {
         pillBtn.className = isStale
             ? 'bg-slate-100/90 hover:bg-slate-200/90 backdrop-blur px-3 py-1.5 rounded-xl shadow-sm text-xs font-extrabold text-slate-500 border border-slate-300 flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap opacity-75'
             : 'bg-white/95 hover:bg-emerald-50 backdrop-blur px-3 py-1.5 rounded-xl shadow-md text-xs font-extrabold text-gray-800 border border-emerald-200 flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap';
-        pillBtn.title = isStale
-            ? `${member.name} 目前可能鎖屏休眠，點擊查看最後回報位置`
-            : `點擊追蹤 ${member.name} 的即時位置`;
+        const hasMemberCoords = typeof member.lng === 'number' && typeof member.lat === 'number' && isFinite(member.lng) && isFinite(member.lat);
+        pillBtn.title = !hasMemberCoords
+            ? `${member.name}（輕量在線名單）`
+            : (isStale
+                ? `${member.name} 目前可能鎖屏休眠，點擊查看最後回報位置`
+                : `點擊追蹤 ${member.name} 的即時位置`);
 
         const dotSpan = document.createElement('span');
         dotSpan.textContent = isStale ? '⚪' : '🟢';
@@ -2419,6 +2431,7 @@ function renderOnlineFleetListUI() {
 
         pillBtn.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (!hasMemberCoords) return;
             // 暫時解除自己的車頭鎖定（按右側「置中」按鈕即可切回自己）
             setCameraFollow(false);
             map.flyTo({
@@ -2639,11 +2652,184 @@ async function fetchAndRenderFleetRadar() {
     }
 }
 
+// ==========================================
+// 📡 極輕量在線名單節點（/online_roster/{deviceId}.json）與三段式開關自動連動
+// - 僅寫入 { name, speed, updatedAt, isDev }（?print=silent 回傳 204 零下載，整包 < 1 kB）
+// - 模式一（雷達開）：走 live_fleet.json，嚴禁同時輪詢 online_roster.json
+// - 模式二（雷達關 ＋ 名單開）：停用 live_fleet.json 並隱藏地圖友車，每 30 秒輪詢 online_roster.json（非開發者在 devOnly 模式下不送請求）
+// - 模式三（雷達關 ＋ 名單關）：兩者皆停止輪詢並隱藏名單（零下載流量）
+// ==========================================
+async function uploadMyOnlineRosterHeartbeat(force = false) {
+    if (!fleetUserName || !fleetDeviceId || !navigator.onLine) return;
+    if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
+    const now = Date.now();
+    if (!force && (now - lastOnlineRosterHeartbeatAt) < 20000) return;
+    if (now < firebaseRadarBlockedUntil) return;
+    lastOnlineRosterHeartbeatAt = now;
+
+    const currentSpeedRounded = Math.round(Math.max(0, lastRecordedSpeedKmh || 0));
+    const isDev = Boolean(typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
+    const lightPayload = {
+        name: fleetUserName,
+        speed: currentSpeedRounded,
+        updatedAt: now,
+        isDev
+    };
+
+    try {
+        await fetchWithTimeout(`${ONLINE_ROSTER_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json?print=silent`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(lightPayload),
+            keepalive: true
+        }, 4000);
+    } catch (e) {}
+}
+
+function stopOnlineRosterPolling() {
+    if (onlineRosterPollTimer !== null) {
+        clearInterval(onlineRosterPollTimer);
+        onlineRosterPollTimer = null;
+    }
+    if (onlineRosterHeartbeatTimer !== null) {
+        clearInterval(onlineRosterHeartbeatTimer);
+        onlineRosterHeartbeatTimer = null;
+    }
+}
+
+async function fetchAndRenderOnlineRoster() {
+    if (!fleetUserName || !navigator.onLine || isFetchingOnlineRoster) return;
+    if (document.visibilityState === 'hidden') return;
+    if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
+    // 嚴禁於雷達總開關開啟時重複拉取 online_roster.json；名單關閉時亦直接跳過
+    if (typeof systemNavConfig === 'undefined' || systemNavConfig.enableFleetRadar !== false || !systemNavConfig.showOnlineFleetList) {
+        return;
+    }
+    // 完整繼承「僅開發者可見在線名單」規則：非開發者裝置絕不發送 online_roster.json 輪詢請求
+    const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
+    if (systemNavConfig.onlineFleetListDevOnly && !isDevMode) {
+        onlineFleetMembersList = [];
+        renderOnlineFleetListUI();
+        return;
+    }
+    const reqNow = Date.now();
+    if (reqNow < firebaseRadarBlockedUntil) return;
+
+    isFetchingOnlineRoster = true;
+    try {
+        const res = await fetchWithTimeout(ONLINE_ROSTER_ALL_URL, { cache: 'no-store' }, 5000);
+        if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
+            firebaseRadarBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
+            return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        const now = Date.now();
+        const nextOnlineMembers = [];
+
+        if (data && typeof data === 'object') {
+            Object.entries(data).forEach(([devId, info]) => {
+                if (!info || devId === fleetDeviceId) return;
+                const updatedAt = Number(info.updatedAt) || 0;
+                const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
+                const isBlocked = Boolean(cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
+                const isHidden = Boolean(cloudUserRecord?.hiddenFromRadar === true);
+                if (isHidden || !isFleetHeartbeatOnline(updatedAt, now, isBlocked)) return;
+
+                const memberName = String(info.name || cloudUserRecord?.displayName || '隊員').trim() || '隊員';
+                const memberSpeedKmh = Math.round(Math.max(0, Number(info.speed) || 0));
+                const { isStale } = getFleetStaleStatus(updatedAt, now);
+                nextOnlineMembers.push({
+                    devId,
+                    name: memberName,
+                    speedKmh: memberSpeedKmh,
+                    updatedAt,
+                    isStale,
+                    isDev: Boolean(info.isDev)
+                });
+            });
+        }
+
+        nextOnlineMembers.sort((a, b) => {
+            if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
+            return a.name.localeCompare(b.name, 'zh-Hant');
+        });
+        onlineFleetMembersList = nextOnlineMembers;
+        renderOnlineFleetListUI();
+    } catch (e) {
+        const now = Date.now();
+        pruneOfflineFleetMarkers(now);
+        renderOnlineFleetListUI();
+    } finally {
+        isFetchingOnlineRoster = false;
+    }
+}
+
+function syncFleetRadarAndRosterMode() {
+    const radarOn = (typeof systemNavConfig === 'undefined') ? true : (systemNavConfig.enableFleetRadar !== false);
+    const rosterOn = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.showOnlineFleetList);
+    const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
+    const blockedByDevOnly = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.onlineFleetListDevOnly && !isDevMode);
+    const canRunForeground = Boolean(
+        fleetUserName &&
+        document.visibilityState === 'visible' &&
+        (typeof isDeviceRestrictedByGatekeeper !== 'function' || !isDeviceRestrictedByGatekeeper())
+    );
+
+    if (radarOn) {
+        // 模式一：雷達總開關開啟 -> 僅由 live_fleet.json 提供完整雷達與名單，嚴禁同時輪詢 online_roster.json
+        stopOnlineRosterPolling();
+        if (canRunForeground && fleetPollTimer === null) {
+            startFleetRadarSystem();
+        }
+        return;
+    }
+
+    // 雷達總開關關閉 -> 立即停止 live_fleet.json 輪詢並清除地圖友車圖示
+    pauseFleetRadarPolling();
+    if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
+        Object.keys(fleetLayerGroup).forEach(devId => {
+            try { fleetLayerGroup[devId].marker.remove(); } catch (e) {}
+            delete fleetLayerGroup[devId];
+        });
+    }
+
+    if (rosterOn) {
+        // 模式二：雷達關閉 ＋ 顯示在線名單開啟 -> 改走每 30 秒極輕量 online_roster.json（啟動前先 clearInterval 防疊加）
+        stopOnlineRosterPolling();
+        if (canRunForeground) {
+            uploadMyOnlineRosterHeartbeat(true);
+            onlineRosterHeartbeatTimer = setInterval(() => {
+                if (document.visibilityState !== 'visible') return;
+                uploadMyOnlineRosterHeartbeat(true);
+            }, ONLINE_ROSTER_POLL_INTERVAL_MS);
+
+            if (!blockedByDevOnly) {
+                fetchAndRenderOnlineRoster();
+                onlineRosterPollTimer = setInterval(fetchAndRenderOnlineRoster, ONLINE_ROSTER_POLL_INTERVAL_MS);
+            } else {
+                onlineFleetMembersList = [];
+                renderOnlineFleetListUI();
+            }
+        }
+    } else {
+        // 模式三：雷達關閉 ＋ 顯示在線名單關閉 -> 兩者皆停、零下載流量並隱藏名單
+        stopOnlineRosterPolling();
+        onlineFleetMembersList = [];
+        renderOnlineFleetListUI();
+    }
+}
+
 function removeMyFleetLocationOnUnload() {
     if (!fleetDeviceId) return;
     const targetUrl = `${LIVE_FLEET_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json`;
+    const rosterUrl = `${ONLINE_ROSTER_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json`;
     try {
         fetchWithTimeout(targetUrl, {
+            method: 'DELETE',
+            keepalive: true
+        }, 5000).catch(() => {});
+        fetchWithTimeout(rosterUrl, {
             method: 'DELETE',
             keepalive: true
         }, 5000).catch(() => {});
@@ -2880,11 +3066,14 @@ function startFleetRadarSystem() {
         }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
     }
 
-    // 若開發者關閉「車隊雷達總開關」，立即停止拉取 live_fleet.json 與定點心跳
+    // 若開發者關閉「車隊雷達總開關」，立即停止拉取 live_fleet.json，並依「顯示在線名單」自動切入模式二或模式三
     if (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) {
-        pauseFleetRadarPolling();
+        syncFleetRadarAndRosterMode();
         return;
     }
+
+    // 模式一啟動時確保關閉輕量名單輪詢，絕不與 live_fleet.json 重複拉取
+    stopOnlineRosterPolling();
 
     // 靜默讀取 /live_fleet.json 更新友車圖層（依雲端動態秒數，下限 8 秒防爆量）
     fetchAndRenderFleetRadar();
@@ -2974,6 +3163,8 @@ async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {
             } else {
                 fetchAndRenderFleetRadar();
             }
+        } else {
+            syncFleetRadarAndRosterMode();
         }
         if (typeof fetchAndRenderSharedMapPins === 'function') {
             fetchAndRenderSharedMapPins(false);
@@ -2985,8 +3176,9 @@ document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
         handlePageForegroundWakeup('visibilitychange');
     } else if (document.visibilityState === 'hidden') {
-        // 離頁／切背景立即停止車隊雷達輪詢與心跳，避免背景無效流量消耗
+        // 離頁／切背景立即停止車隊雷達與輕量在線名單輪詢／心跳，避免背景無效流量消耗
         pauseFleetRadarPolling();
+        stopOnlineRosterPolling();
     }
 });
 

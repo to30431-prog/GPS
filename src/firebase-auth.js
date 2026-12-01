@@ -384,35 +384,20 @@ function applySystemConfigToRuntime(newCfg) {
     evaluateAndRenderAccessGateOverlay();
     syncAdminGateStatusBadgeUI(normalized.requireUserApproval);
 
-    // 1.5 左上角車隊雷達在線名單與地圖友車標記即時同步（總開關關閉時立即停用輪詢並清除地圖友車／在線名單）
-    if (normalized.enableFleetRadar === false) {
-        if (typeof pauseFleetRadarPolling === 'function') {
-            pauseFleetRadarPolling();
+    // 1.5 左上角車隊雷達在線名單與地圖友車標記三段式自動連動（模式一完整雷達 / 模式二 30 秒輕量名單 / 模式三雙停零流量）
+    if (typeof syncFleetRadarAndRosterMode === 'function') {
+        syncFleetRadarAndRosterMode();
+    }
+    if (normalized.enableFleetRadar !== false && typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
+        const now = Date.now();
+        if (typeof pruneOfflineFleetMarkers === 'function') {
+            pruneOfflineFleetMarkers(now);
         }
-        if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
-            Object.keys(fleetLayerGroup).forEach(devId => {
-                try { fleetLayerGroup[devId].marker.remove(); } catch (e) {}
-                delete fleetLayerGroup[devId];
-            });
-        }
-        if (Array.isArray(onlineFleetMembersList)) {
-            onlineFleetMembersList = [];
-        }
-    } else {
-        if (!prevEnableFleetRadar && typeof startFleetRadarSystem === 'function' && fleetUserName && !isDeviceRestrictedByGatekeeper() && document.visibilityState === 'visible') {
-            startFleetRadarSystem();
-        }
-        if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
-            const now = Date.now();
-            if (typeof pruneOfflineFleetMarkers === 'function') {
-                pruneOfflineFleetMarkers(now);
+        Object.values(fleetLayerGroup).forEach(entry => {
+            if (entry && entry.el && entry.lastUpdatedAt) {
+                updateFleetTruckMarkerAppearance(entry.el, entry.name, entry.lastUpdatedAt, now);
             }
-            Object.values(fleetLayerGroup).forEach(entry => {
-                if (entry && entry.el && entry.lastUpdatedAt) {
-                    updateFleetTruckMarkerAppearance(entry.el, entry.name, entry.lastUpdatedAt, now);
-                }
-            });
-        }
+        });
     }
     if (typeof renderOnlineFleetListUI === 'function') {
         renderOnlineFleetListUI();

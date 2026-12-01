@@ -143,7 +143,9 @@ if (map.loaded()) {
     }
     await checkMyFleetUserAccessStatus();
 
-    if (cloudCfg.enableFleetRadar !== false && fleetUserName && !isDeviceRestrictedByGatekeeper()) {
+    if (typeof syncFleetRadarAndRosterMode === 'function') {
+        syncFleetRadarAndRosterMode();
+    } else if (cloudCfg.enableFleetRadar !== false && fleetUserName && !isDeviceRestrictedByGatekeeper()) {
         startFleetRadarSystem();
     }
     if (typeof checkCloudRouteUpdatesInBackground === 'function') {

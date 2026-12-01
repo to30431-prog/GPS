@@ -2354,15 +2354,23 @@ function syncRouteMarkersAndIndicesAfterSpline(route, preservedStops = null, dro
     if (!route || !Array.isArray(route.points) || route.points.length === 0) return;
     const pts = route.points;
 
-    // 若未傳入 preservedStops，自動由現有 points 收集
+    // 若未傳入 preservedStops，自動由現有 points 收集（保留原始進度比例供雙向重疊路段防誤吸）
     const stopsToRestore = Array.isArray(preservedStops)
         ? preservedStops
-        : pts.filter(p => p.is_stop).map(p => ({
-            lng: p.lng,
-            lat: p.lat,
-            stop_name: p.stop_name,
-            scheduled_time: p.scheduled_time
-        }));
+        : pts.reduce((acc, p, idx) => {
+            if (p && p.is_stop) {
+                acc.push({
+                    lng: p.lng,
+                    lat: p.lat,
+                    stop_name: p.stop_name,
+                    scheduled_time: p.scheduled_time,
+                    _origProgressRatio: (typeof p._origProgressRatio === 'number' && Number.isFinite(p._origProgressRatio))
+                        ? p._origProgressRatio
+                        : (idx / Math.max(1, pts.length - 1))
+                });
+            }
+            return acc;
+        }, []);
 
     // 1. 重新計算每個點的 bearing、遞增時間戳記與總距離 (km)
     let curTime = pts[0].time || Date.now();
@@ -2399,45 +2407,62 @@ function syncRouteMarkersAndIndicesAfterSpline(route, preservedStops = null, dro
     }
     route.distance = totalDistKm.toFixed(2);
 
-    // 2. 重新匹配時刻站牌 (is_stop) 至最近的路線節點
+    // 2. 重新匹配時刻站牌 (is_stop) 至最近的路線節點（優先精準座標配對，次採相對進度加權防對向誤吸）
     pts.forEach(p => {
         delete p.is_stop;
         delete p.stop_name;
         delete p.scheduled_time;
+        delete p._origProgressRatio;
     });
     if (stopsToRestore.length > 0) {
         stopsToRestore.forEach(st => {
-            let minD = Infinity, bestIdx = 0;
-            for (let i = 0; i < pts.length; i++) {
-                const d = getDistanceKm(st.lng, st.lat, pts[i].lng, pts[i].lat);
-                if (d < minD) { minD = d; bestIdx = i; }
-            }
-            if (dropTrimmedOutliers && minD * 1000 > 55) return;
+            const stRatio = (typeof st._origProgressRatio === 'number' && Number.isFinite(st._origProgressRatio))
+                ? st._origProgressRatio
+                : null;
+            const snapped = findNearestRoutePointIndexForReminder(pts, st.lng, st.lat, -1, stRatio);
+            if (!snapped) return;
+            if (dropTrimmedOutliers && snapped.distMeters > 55) return;
+            const bestIdx = snapped.idx;
             pts[bestIdx].is_stop = true;
             pts[bestIdx].stop_name = st.stop_name;
             pts[bestIdx].scheduled_time = st.scheduled_time;
+            if (stRatio !== null) {
+                pts[bestIdx]._origProgressRatio = stRatio;
+            }
         });
     }
 
-    // 3. 重新匹配黃色提醒點 (alert) 的最近路線點索引，並依新的 musicActive 狀態自動重建 A/B 音樂開關事件與索引
+    // 3. 重新匹配黃色提醒點 (alert) 的最近路線點索引（優先精準座標 0 誤差配對，次採相對進度加權防對向誤吸）
     const updatedAlerts = [];
     (route.events || []).forEach(ev => {
         if (!ev || ev.type !== 'alert') return;
-        const preferredIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < pts.length)
+        const prevIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < pts.length)
             ? ev.pointIndex
             : ((typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < pts.length) ? ev.ptIdx : -1);
-        const snapped = findNearestRoutePointIndexForReminder(pts, ev.lng, ev.lat, preferredIdx);
+        const origLng = Number(ev.lng);
+        const origLat = Number(ev.lat);
+        const targetLng = Number.isFinite(origLng) ? origLng : (prevIdx >= 0 ? pts[prevIdx].lng : NaN);
+        const targetLat = Number.isFinite(origLat) ? origLat : (prevIdx >= 0 ? pts[prevIdx].lat : NaN);
+        if (!Number.isFinite(targetLng) || !Number.isFinite(targetLat)) return;
+        const preferredRatio = (typeof ev._origProgressRatio === 'number' && Number.isFinite(ev._origProgressRatio))
+            ? ev._origProgressRatio
+            : (prevIdx >= 0 ? (prevIdx / Math.max(1, pts.length - 1)) : null);
+        const snapped = findNearestRoutePointIndexForReminder(pts, targetLng, targetLat, -1, preferredRatio);
         if (!snapped) return;
         if (dropTrimmedOutliers && snapped.distMeters > 55) return;
         const bestIdx = snapped.idx;
-        updatedAlerts.push({
+        const nextEv = {
             ...ev,
             lng: pts[bestIdx].lng,
             lat: pts[bestIdx].lat,
             ptIdx: bestIdx,
             pointIndex: bestIdx,
             bearing: pts[bestIdx].bearing || 0
-        });
+        };
+        if (preferredRatio !== null) {
+            nextEv._origProgressRatio = preferredRatio;
+        }
+        updatedAlerts.push(nextEv);
     });
 
     const rebuiltMusicEvents = [];
@@ -3114,12 +3139,20 @@ function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTr
 
     const stopsToRestore = Array.isArray(preservedStops)
         ? preservedStops
-        : pts.filter(p => p.is_stop).map(p => ({
-            lng: p.lng,
-            lat: p.lat,
-            stop_name: p.stop_name,
-            scheduled_time: p.scheduled_time
-        }));
+        : pts.reduce((acc, p, idx) => {
+            if (p && p.is_stop) {
+                acc.push({
+                    lng: p.lng,
+                    lat: p.lat,
+                    stop_name: p.stop_name,
+                    scheduled_time: p.scheduled_time,
+                    _origProgressRatio: (typeof p._origProgressRatio === 'number' && Number.isFinite(p._origProgressRatio))
+                        ? p._origProgressRatio
+                        : (idx / Math.max(1, pts.length - 1))
+                });
+            }
+            return acc;
+        }, []);
 
     // 1. 僅重算受影響相鄰區段的方位角，並計算總里程（完全不更動任何既有座標經緯度）
     const fromIdx = Math.max(1, Number(affectedStartIdx) || 1);
@@ -3146,59 +3179,67 @@ function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTr
     }
     route.distance = totalDistKm.toFixed(2);
 
-    // 2. 依原始經緯度重新匹配時刻站牌 (is_stop) 至最近節點
+    // 2. 依原始經緯度重新匹配時刻站牌 (is_stop) 至最近節點（優先精準座標配對，次採相對進度加權防對向誤吸）
     pts.forEach(p => {
         delete p.is_stop;
         delete p.stop_name;
         delete p.scheduled_time;
+        delete p._origProgressRatio;
     });
     if (stopsToRestore.length > 0) {
         stopsToRestore.forEach(st => {
-            let minD = Infinity;
-            let bestIdx = 0;
-            for (let i = 0; i < pts.length; i++) {
-                const d = getDistanceKm(st.lng, st.lat, pts[i].lng, pts[i].lat);
-                if (d < minD) { minD = d; bestIdx = i; }
-            }
-            if (dropTrimmedOutliers && minD * 1000 > 55) return;
+            const stRatio = (typeof st._origProgressRatio === 'number' && Number.isFinite(st._origProgressRatio))
+                ? st._origProgressRatio
+                : null;
+            const snapped = (typeof findNearestRoutePointIndexForReminder === 'function')
+                ? findNearestRoutePointIndexForReminder(pts, st.lng, st.lat, -1, stRatio)
+                : null;
+            if (!snapped) return;
+            if (dropTrimmedOutliers && snapped.distMeters > 55) return;
+            const bestIdx = snapped.idx;
             pts[bestIdx].is_stop = true;
             pts[bestIdx].stop_name = st.stop_name;
             pts[bestIdx].scheduled_time = st.scheduled_time;
+            if (stRatio !== null) {
+                pts[bestIdx]._origProgressRatio = stRatio;
+            }
         });
     }
 
-    // 3. 依原始經緯度重新匹配黃色提醒點 (alert) 之最近節點索引（傳入 preferredIdx = -1，杜絕舊索引偏移誤配）
+    // 3. 依原始經緯度重新匹配黃色提醒點 (alert) 之最近節點索引（優先精準座標 0 誤差配對，次採相對進度加權防對向誤吸）
     const updatedAlerts = [];
     (route.events || []).forEach(ev => {
         if (!ev || ev.type !== 'alert') return;
+        const prevIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < pts.length)
+            ? ev.pointIndex
+            : ((typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < pts.length) ? ev.ptIdx : -1);
         const origLng = Number(ev.lng);
         const origLat = Number(ev.lat);
-        if (isNaN(origLng) || isNaN(origLat)) return;
+        const targetLng = Number.isFinite(origLng) ? origLng : (prevIdx >= 0 ? pts[prevIdx].lng : NaN);
+        const targetLat = Number.isFinite(origLat) ? origLat : (prevIdx >= 0 ? pts[prevIdx].lat : NaN);
+        if (!Number.isFinite(targetLng) || !Number.isFinite(targetLat)) return;
+        const preferredRatio = (typeof ev._origProgressRatio === 'number' && Number.isFinite(ev._origProgressRatio))
+            ? ev._origProgressRatio
+            : (prevIdx >= 0 ? (prevIdx / Math.max(1, pts.length - 1)) : null);
         const snapped = (typeof findNearestRoutePointIndexForReminder === 'function')
-            ? findNearestRoutePointIndexForReminder(pts, origLng, origLat, -1)
+            ? findNearestRoutePointIndexForReminder(pts, targetLng, targetLat, -1, preferredRatio)
             : null;
-        let bestIdx = 0;
-        let distMeters = Infinity;
-        if (snapped) {
-            bestIdx = snapped.idx;
-            distMeters = snapped.distMeters;
-        } else {
-            let minD = Infinity;
-            for (let i = 0; i < pts.length; i++) {
-                const d = getDistanceKm(origLng, origLat, pts[i].lng, pts[i].lat);
-                if (d < minD) { minD = d; bestIdx = i; }
-            }
-            distMeters = minD * 1000;
-        }
+        if (!snapped) return;
+        const bestIdx = snapped.idx;
+        const distMeters = snapped.distMeters;
         if (dropTrimmedOutliers && distMeters > 55) return;
-        updatedAlerts.push({
+        const nextEv = {
             ...ev,
             lng: pts[bestIdx].lng,
             lat: pts[bestIdx].lat,
             ptIdx: bestIdx,
             pointIndex: bestIdx,
             bearing: pts[bestIdx].bearing || 0
-        });
+        };
+        if (preferredRatio !== null) {
+            nextEv._origProgressRatio = preferredRatio;
+        }
+        updatedAlerts.push(nextEv);
     });
 
     // 4. 依各點既有 musicActive 狀態重建音樂開關事件索引
@@ -3239,12 +3280,20 @@ async function applyStrictLocalAdjacentSnapAfterNodeDrag(route, ptIdx) {
     const reqSeq = ++editorLocalSnapRequestSeq;
     const pts = route.points;
 
-    const preservedStops = pts.filter(p => p.is_stop).map(p => ({
-        lng: p.lng,
-        lat: p.lat,
-        stop_name: p.stop_name,
-        scheduled_time: p.scheduled_time
-    }));
+    const preservedStops = pts.reduce((acc, p, idx) => {
+        if (p && p.is_stop) {
+            acc.push({
+                lng: p.lng,
+                lat: p.lat,
+                stop_name: p.stop_name,
+                scheduled_time: p.scheduled_time,
+                _origProgressRatio: (typeof p._origProgressRatio === 'number' && Number.isFinite(p._origProgressRatio))
+                    ? p._origProgressRatio
+                    : (idx / Math.max(1, pts.length - 1))
+            });
+        }
+        return acc;
+    }, []);
 
     const centerOrig = pts[ptIdx];
     const hasPrev = ptIdx > 0 && !centerOrig.isSegmentStart;
@@ -3736,9 +3785,20 @@ function applyPureFreehandCoordsToRoute(route, explicitStartIdx, rawCoords, expl
     const pts = route.points;
     const n = pts.length;
     const visualPts = computeVisualRightOffsetCoords(pts);
-    const preservedStops = pts
-        .filter(p => p.is_stop)
-        .map(p => ({ lng: p.lng, lat: p.lat, stop_name: p.stop_name, scheduled_time: p.scheduled_time }));
+    const preservedStops = pts.reduce((acc, p, idx) => {
+        if (p && p.is_stop) {
+            acc.push({
+                lng: p.lng,
+                lat: p.lat,
+                stop_name: p.stop_name,
+                scheduled_time: p.scheduled_time,
+                _origProgressRatio: (typeof p._origProgressRatio === 'number' && Number.isFinite(p._origProgressRatio))
+                    ? p._origProgressRatio
+                    : (idx / Math.max(1, pts.length - 1))
+            });
+        }
+        return acc;
+    }, []);
 
     // 記錄編輯快照，確保「↩️ 上一步」可完整撤銷本次手繪覆蓋
     pushEditUndoSnapshot(route);
@@ -3921,12 +3981,20 @@ async function executeDeleteSingleSelectedNode() {
 
     pushEditUndoSnapshot(route);
 
-    const preservedStops = pts.filter(p => p.is_stop).map(p => ({
-        lng: p.lng,
-        lat: p.lat,
-        stop_name: p.stop_name,
-        scheduled_time: p.scheduled_time
-    }));
+    const preservedStops = pts.reduce((acc, p, idx) => {
+        if (p && p.is_stop) {
+            acc.push({
+                lng: p.lng,
+                lat: p.lat,
+                stop_name: p.stop_name,
+                scheduled_time: p.scheduled_time,
+                _origProgressRatio: (typeof p._origProgressRatio === 'number' && Number.isFinite(p._origProgressRatio))
+                    ? p._origProgressRatio
+                    : (idx / Math.max(1, pts.length - 1))
+            });
+        }
+        return acc;
+    }, []);
 
     const removedNodeNum = delIdx + 1;
     const canBridgeWithOsrm = Boolean(
@@ -4550,6 +4618,7 @@ document.getElementById('editRouteBtn').onclick = () => {
     // 以獨立深拷貝副本作為編輯期間的工作物件，確保任何拖曳或增刪節點皆不會污染原始快照
     savedRoutes[selectedRouteIdx] = JSON.parse(JSON.stringify(originalRouteSnapshot));
     const workingRoute = savedRoutes[selectedRouteIdx];
+    lockRouteMarkersOriginalCoordsAndProgress(workingRoute);
 
     document.getElementById('routeDetailUI').classList.add('hidden');
     document.getElementById('editRouteBar').classList.remove('hidden');
@@ -4560,21 +4629,107 @@ document.getElementById('editRouteBtn').onclick = () => {
     renderEditableRouteMarkers(workingRoute);
 };
 
-function findNearestRoutePointIndexForReminder(pts, lng, lat, preferredIdx = -1) {
+// 🔒 編輯前鎖定所有附屬標記（黃色提醒點 / 時刻站牌）的原始經緯度與相對進度比例，避免節點增刪導致陣列索引位移
+function lockRouteMarkersOriginalCoordsAndProgress(route) {
+    if (!route || !Array.isArray(route.points) || route.points.length === 0) return;
+    const pts = route.points;
+    const maxIdx = Math.max(1, pts.length - 1);
+
+    for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (p && p.is_stop && (typeof p._origProgressRatio !== 'number' || !Number.isFinite(p._origProgressRatio))) {
+            p._origProgressRatio = i / maxIdx;
+        }
+    }
+
+    (route.events || []).forEach(ev => {
+        if (!ev || ev.type !== 'alert') return;
+        const evIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < pts.length)
+            ? ev.pointIndex
+            : ((typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < pts.length) ? ev.ptIdx : -1);
+        const lngNum = Number(ev.lng);
+        const latNum = Number(ev.lat);
+        if ((!Number.isFinite(lngNum) || !Number.isFinite(latNum)) && evIdx >= 0) {
+            ev.lng = pts[evIdx].lng;
+            ev.lat = pts[evIdx].lat;
+        }
+        if (typeof ev._origProgressRatio !== 'number' || !Number.isFinite(ev._origProgressRatio)) {
+            if (evIdx >= 0) {
+                ev._origProgressRatio = evIdx / maxIdx;
+            } else if (Number.isFinite(Number(ev.lng)) && Number.isFinite(Number(ev.lat))) {
+                const snapped = findNearestRoutePointIndexForReminder(pts, Number(ev.lng), Number(ev.lat), -1, null);
+                if (snapped) {
+                    ev._origProgressRatio = snapped.idx / maxIdx;
+                }
+            }
+        }
+    });
+}
+
+// 🧹 儲存前清除編輯期暫存的 _origProgressRatio 欄位，保持路線資料結構乾淨
+function cleanupRouteMarkersTempEditorMeta(route) {
+    if (!route) return;
+    if (Array.isArray(route.points)) {
+        route.points.forEach(p => {
+            if (p && '_origProgressRatio' in p) delete p._origProgressRatio;
+        });
+    }
+    if (Array.isArray(route.events)) {
+        route.events.forEach(ev => {
+            if (ev && '_origProgressRatio' in ev) delete ev._origProgressRatio;
+        });
+    }
+}
+
+// 🎯 兩階段「精準座標優先」節點重綁定：
+// 1) 未更動路段優先找經緯度誤差 < 1e-6 的完全吻合節點（0 誤差鎖定，多點重合時取最接近原進度比例者）
+// 2) 若原節點已被刪除或重畫，改找最近節點並以相對進度比例加權，防止雙向／折返重疊路段誤吸至對向車道
+function findNearestRoutePointIndexForReminder(pts, lng, lat, preferredIdx = -1, preferredRatio = null) {
     if (!Array.isArray(pts) || pts.length === 0) return null;
-    const hasPreferred = (typeof preferredIdx === 'number' && preferredIdx >= 0 && preferredIdx < pts.length);
+    const targetLng = Number(lng);
+    const targetLat = Number(lat);
+    if (!Number.isFinite(targetLng) || !Number.isFinite(targetLat)) return null;
+
+    const maxIdx = Math.max(1, pts.length - 1);
+    const hasPreferredIdx = (typeof preferredIdx === 'number' && preferredIdx >= 0 && preferredIdx < pts.length);
+    const effectiveRatio = (typeof preferredRatio === 'number' && Number.isFinite(preferredRatio) && preferredRatio >= 0 && preferredRatio <= 1)
+        ? preferredRatio
+        : (hasPreferredIdx ? (preferredIdx / maxIdx) : null);
+
+    // 階段 1：精準座標完全吻合優先（誤差 < 0.000001 度，約 10 公分內），確保未修改路段的提醒點零位移
+    const EXACT_COORD_EPS = 1e-6;
+    let exactBestIdx = -1;
+    let exactBestRatioDiff = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+        if (Math.abs(pts[i].lng - targetLng) < EXACT_COORD_EPS && Math.abs(pts[i].lat - targetLat) < EXACT_COORD_EPS) {
+            if (effectiveRatio !== null) {
+                const ratioDiff = Math.abs((i / maxIdx) - effectiveRatio);
+                if (ratioDiff < exactBestRatioDiff) {
+                    exactBestRatioDiff = ratioDiff;
+                    exactBestIdx = i;
+                }
+            } else {
+                exactBestIdx = i;
+                break;
+            }
+        }
+    }
+    if (exactBestIdx !== -1) {
+        return { idx: exactBestIdx, pt: pts[exactBestIdx], distMeters: 0, exactMatch: true };
+    }
+
+    // 階段 2：原節點已刪除或重畫時，吸附至最近節點並搭配相對進度比例懲罰，避免去回程雙向路段跨趟誤吸
     let bestScore = Infinity;
     let bestIdx = 0;
     let bestDistM = Infinity;
 
     for (let i = 0; i < pts.length; i++) {
-        const dMeters = getDistanceKm(lng, lat, pts[i].lng, pts[i].lat) * 1000;
+        const dMeters = getDistanceKm(targetLng, targetLat, pts[i].lng, pts[i].lat) * 1000;
         let score = dMeters;
-        // 若同一路線有去回程重疊且距離接近，優先吸附至鄰近既有／選取區段的節點，避免跨趟吸附錯位
-        if (hasPreferred) {
-            const idxGap = Math.abs(i - preferredIdx);
-            if (idxGap > 25) {
-                score += Math.min(18, 6 + idxGap * 0.05);
+        if (effectiveRatio !== null) {
+            const ratioDiff = Math.abs((i / maxIdx) - effectiveRatio);
+            if (ratioDiff > 0.12) {
+                score += Math.min(25, (ratioDiff - 0.12) * 60);
             }
         }
         if (score < bestScore) {
@@ -4583,7 +4738,7 @@ function findNearestRoutePointIndexForReminder(pts, lng, lat, preferredIdx = -1)
             bestDistM = dMeters;
         }
     }
-    return { idx: bestIdx, pt: pts[bestIdx], distMeters: bestDistM };
+    return { idx: bestIdx, pt: pts[bestIdx], distMeters: bestDistM, exactMatch: false };
 }
 
 function renderEditableRouteMarkers(route, autoFocusCalloutId = null) {
@@ -7275,8 +7430,9 @@ document.getElementById('saveEditBtn').onclick = () => {
         if (!Array.isArray(editedRoute.textLabels)) {
             editedRoute.textLabels = [];
         }
-        // 自動重新計算總距離 (km) 與各語音標記點的對應路徑索引
+        // 自動重新計算總距離 (km) 與各語音標記點的對應路徑索引，並清除編輯暫存欄位
         syncRouteMarkersAndIndicesAfterSpline(editedRoute, null, true);
+        cleanupRouteMarkersTempEditorMeta(editedRoute);
 
         // 本機儲存版本控制：在同一次編輯基準（baseVersion，尚未成功同步寫入雲端成為新版本前），
         // 就算使用者在本機重複按多次儲存，也不可把版本號無限制累加（固定為 baseVersion + 1），防止連按 5 次變成 v6

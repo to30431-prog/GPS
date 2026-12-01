@@ -1565,6 +1565,96 @@ function findDetourReattachMatchSegment(matchSegments, currentMatchIdx, lng, lat
     return bestResult;
 }
 
+// 🧲 強制拉回線上專用投影搜尋（往前及鄰近區段優先，避免在迴轉／雙向路段誤吸到對向車道）
+function findForceSnapBackMatchSegment(matchSegments, currentMatchIdx, lng, lat, gpsHeading, isMoving) {
+    if (!Array.isArray(matchSegments) || matchSegments.length === 0) return null;
+    const anchorIdx = Math.min(Math.max(currentMatchIdx || 0, 0), matchSegments.length - 1);
+    const anchorSeg = matchSegments[anchorIdx];
+    const anchorCumM = anchorSeg.cumM;
+
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+        return {
+            matchIdx: anchorIdx,
+            origIdx: anchorSeg.origIdx,
+            projLng: anchorSeg.aLng,
+            projLat: anchorSeg.aLat,
+            distMeters: 0,
+            bearing: anchorSeg.bearing,
+            musicActive: anchorSeg.musicActive,
+            angleDiff: 0,
+            hasHeading: false,
+            headingAligned: true,
+            t: 0
+        };
+    }
+
+    let startIdx = anchorIdx;
+    while (startIdx > 0 && (anchorCumM - matchSegments[startIdx - 1].cumM) <= 60 && (anchorIdx - startIdx) < 12) {
+        startIdx--;
+    }
+    let endIdx = anchorIdx;
+    while (endIdx < matchSegments.length - 1 && (matchSegments[endIdx + 1].cumM - anchorCumM) <= 450 && (endIdx - anchorIdx) < 120) {
+        endIdx++;
+    }
+
+    const hasHeading = isMoving && typeof gpsHeading === 'number' && !isNaN(gpsHeading);
+    let bestScore = Infinity;
+    let bestResult = null;
+
+    for (let i = startIdx; i <= endIdx; i++) {
+        const seg = matchSegments[i];
+        const proj = projectPointOntoSegment(lng, lat, seg);
+        let score = proj.distMeters;
+        let angleDiff = 0;
+
+        if (hasHeading && seg.lenM >= 1.2) {
+            angleDiff = Math.abs(getAngleDiff(gpsHeading, seg.bearing));
+            if (angleDiff > 110) {
+                score += 80;
+            } else if (angleDiff > FOLLOW_MAX_HEADING_DIFF_DEG) {
+                score += 30;
+            }
+        }
+        if (i < anchorIdx) {
+            score += 12;
+        } else {
+            const segAdvanceM = Math.max(0, seg.cumM - anchorCumM);
+            score += Math.min(25, segAdvanceM * 0.04);
+        }
+
+        if (score < bestScore) {
+            bestScore = score;
+            bestResult = {
+                matchIdx: i,
+                origIdx: seg.origIdx,
+                projLng: proj.projLng,
+                projLat: proj.projLat,
+                distMeters: proj.distMeters,
+                bearing: seg.bearing,
+                musicActive: seg.musicActive,
+                angleDiff,
+                hasHeading,
+                headingAligned: true,
+                t: proj.t
+            };
+        }
+    }
+
+    return bestResult || {
+        matchIdx: anchorIdx,
+        origIdx: anchorSeg.origIdx,
+        projLng: anchorSeg.aLng,
+        projLat: anchorSeg.aLat,
+        distMeters: 0,
+        bearing: anchorSeg.bearing,
+        musicActive: anchorSeg.musicActive,
+        angleDiff: 0,
+        hasHeading: false,
+        headingAligned: true,
+        t: 0
+    };
+}
+
 function findInitialMatchSegmentIdx(matchSegments, origTrackIdx) {
     if (!Array.isArray(matchSegments) || matchSegments.length === 0) return 0;
     for (let i = 0; i < matchSegments.length; i++) {
@@ -1793,6 +1883,37 @@ function getOrCreateTacticalUndoProgressBtn() {
     btn.innerHTML = '<span>↩️</span><span>進度回退</span>';
     document.body.appendChild(btn);
     return btn;
+}
+
+function getOrCreateTacticalSnapBackBtn() {
+    let btn = document.getElementById('tacticalSnapBackBtn');
+    if (btn) return btn;
+    btn = document.createElement('button');
+    btn.id = 'tacticalSnapBackBtn';
+    btn.type = 'button';
+    btn.className = 'hidden absolute bottom-[5.75rem] left-[7.6rem] z-[60] bg-sky-600/90 hover:bg-sky-500 text-white px-3 py-2 rounded-full shadow-2xl flex items-center gap-1.5 text-xs font-extrabold active:scale-95 pointer-events-auto border-2 border-white whitespace-nowrap transition-colors';
+    btn.title = '強制拉回路線並啟動 20 秒抗 GPS 飄移鎖線';
+    btn.innerHTML = '<span>🧲</span><span>拉回線上</span>';
+    document.body.appendChild(btn);
+    return btn;
+}
+
+function updateTacticalSnapBackBtnUI(mode = 'normal', remainSec = 0) {
+    const btn = document.getElementById('tacticalSnapBackBtn');
+    if (!btn) return;
+    const baseCls = 'absolute bottom-[5.75rem] left-[7.6rem] z-[60] text-white px-3 py-2 rounded-full shadow-2xl flex items-center gap-1.5 text-xs font-extrabold active:scale-95 pointer-events-auto border-2 whitespace-nowrap transition-colors';
+    const hiddenCls = btn.classList.contains('hidden') ? 'hidden ' : '';
+    if (mode === 'locked') {
+        const sec = Math.max(1, Math.ceil(remainSec));
+        btn.className = `${hiddenCls}${baseCls} bg-emerald-600/95 hover:bg-emerald-500 border-emerald-200 ring-2 ring-emerald-300/70`;
+        btn.innerHTML = `<span>🔒</span><span>鎖線 ${sec}s</span>`;
+    } else if (mode === 'offroute') {
+        btn.className = `${hiddenCls}${baseCls} bg-rose-600 hover:bg-rose-500 border-amber-300 ring-4 ring-rose-400/70 animate-pulse`;
+        btn.innerHTML = '<span>🧲</span><span>拉回線上</span>';
+    } else {
+        btn.className = `${hiddenCls}${baseCls} bg-sky-600/90 hover:bg-sky-500 border-white`;
+        btn.innerHTML = '<span>🧲</span><span>拉回線上</span>';
+    }
 }
 
 function ensureFollowDirectionArrowsLayer() {
@@ -2052,6 +2173,24 @@ document.getElementById('startFollowBtn').onclick = async () => {
     const warnedSkipGapKeys = new Set();
     const progressCheckpoints = [];
 
+    // 🧲 強制拉回線上（20 秒抗 GPS 飄移鎖線）狀態
+    const FORCE_SNAP_LOCK_DURATION_MS = 20000;
+    const FORCE_SNAP_STABLE_RELEASE_MS = 3000;
+    let forceSnapLockUntilMs = 0;
+    let forceSnapStableStartMs = 0;
+    let lastRawFollowGpsLngLat = null;
+    let lastFollowIsStationary = false;
+
+    const releaseForceSnapLock = (isOffRouteNow = false) => {
+        forceSnapLockUntilMs = 0;
+        forceSnapStableStartMs = 0;
+        if (window.followSnapLockUiTimer) {
+            clearInterval(window.followSnapLockUiTimer);
+            window.followSnapLockUiTimer = null;
+        }
+        updateTacticalSnapBackBtnUI(isOffRouteNow ? 'offroute' : 'normal', 0);
+    };
+
     const markSegmentActuallyVisited = (segIdx) => {
         if (!visitedSegFlags || segIdx < 0 || segIdx >= visitedSegFlags.length) return;
         visitedSegFlags[segIdx] = 1;
@@ -2198,6 +2337,109 @@ document.getElementById('startFollowBtn').onclick = async () => {
         undoProgressBtn.onclick = null;
     }
 
+    const snapBackBtn = getOrCreateTacticalSnapBackBtn();
+    if (isGeneralFollowNav) {
+        snapBackBtn.classList.remove('hidden');
+        updateTacticalSnapBackBtnUI('normal', 0);
+        snapBackBtn.onclick = () => {
+            if (!followMatchSegments.length) return;
+            const nowMs = Date.now();
+            // 1. 立即清除偏離狀態與警示語音
+            offRouteStreakCount = 0;
+            offRouteFirstExceedMs = 0;
+            wasOffRoute = false;
+            offRouteWarning.classList.add('hidden');
+            VoiceQueue.clear();
+            window.lastOffRouteTime = nowMs;
+
+            // 2. 依當前進度（往前及鄰近區段優先、避開對向車道）計算最近路線投影點並強制歸位
+            const refLngLat = (Array.isArray(lastRawFollowGpsLngLat) && lastRawFollowGpsLngLat.length >= 2)
+                ? lastRawFollowGpsLngLat
+                : lastKnownLngLat;
+            const refLng = Array.isArray(refLngLat) ? refLngLat[0] : NaN;
+            const refLat = Array.isArray(refLngLat) ? refLngLat[1] : NaN;
+            const snapped = findForceSnapBackMatchSegment(
+                followMatchSegments,
+                currentMatchIdx,
+                refLng,
+                refLat,
+                currentHeading,
+                !lastFollowIsStationary
+            );
+
+            if (snapped) {
+                currentMatchIdx = snapped.matchIdx;
+                currentTrackIndex = snapped.origIdx;
+                window.activeFollowCurrentTrackIndex = currentTrackIndex;
+                isSnappedToRoute = true;
+
+                const snappedLngLat = [snapped.projLng, snapped.projLat];
+                const snappedHeading = snapped.bearing;
+                lastKnownLngLat = snappedLngLat;
+                currentHeading = snappedHeading;
+
+                if (!isPowerSaveMapPaused()) {
+                    if (vehicleMarker) {
+                        if (isEcoFollowNavEnabled) {
+                            if (typeof vehicleAnimFrameId !== 'undefined' && vehicleAnimFrameId !== null) {
+                                cancelAnimationFrame(vehicleAnimFrameId);
+                                vehicleAnimFrameId = null;
+                            }
+                            vehicleVisualLngLat = [snappedLngLat[0], snappedLngLat[1]];
+                            vehicleVisualHeading = snappedHeading;
+                            vehicleMarker.setLngLat(snappedLngLat);
+                            window.syncCarMovingState?.(false);
+                        } else {
+                            smoothMoveVehicleMarker(snappedLngLat, snappedHeading, 350);
+                        }
+                    }
+                    const targetBearing = isHeadingUpMode ? snappedHeading : map.getBearing();
+                    map.easeTo({
+                        center: snappedLngLat,
+                        bearing: targetBearing,
+                        pitch: isEcoFollowNavEnabled ? 0 : 50,
+                        offset: [0, 100],
+                        duration: isEcoFollowNavEnabled ? 250 : 500
+                    });
+                    window.syncCarHeading?.(snappedHeading, targetBearing);
+
+                    updateProgressRouteLayers(
+                        pts,
+                        currentTrackIndex,
+                        { lng: snapped.projLng, lat: snapped.projLat, musicActive: snapped.musicActive },
+                        0
+                    );
+                    updateFollowDirectionArrows(followMatchSegments, currentMatchIdx, 0);
+                    const progHud = computeFollowActiveProgress(currentTrackIndex);
+                    updateRouteProgressHud(progHud.idx, progHud.total);
+                }
+            }
+
+            // 3. 啟動 20 秒抗 GPS 飄移鎖線緩衝期與按鈕倒數顯示
+            forceSnapLockUntilMs = nowMs + FORCE_SNAP_LOCK_DURATION_MS;
+            forceSnapStableStartMs = 0;
+            updateTacticalSnapBackBtnUI('locked', FORCE_SNAP_LOCK_DURATION_MS / 1000);
+            if (window.followSnapLockUiTimer) {
+                clearInterval(window.followSnapLockUiTimer);
+                window.followSnapLockUiTimer = null;
+            }
+            window.followSnapLockUiTimer = setInterval(() => {
+                const remainMs = forceSnapLockUntilMs - Date.now();
+                if (remainMs <= 0) {
+                    releaseForceSnapLock(wasOffRoute);
+                } else {
+                    updateTacticalSnapBackBtnUI('locked', remainMs / 1000);
+                }
+            }, 1000);
+
+            vibrate([60, 40, 60]);
+            showNavAlert('🧲', '已強制拉回線上（啟動 20 秒抗飄移鎖線）', 'bg-emerald-600');
+        };
+    } else {
+        snapBackBtn.classList.add('hidden');
+        snapBackBtn.onclick = null;
+    }
+
     window.activeFollowCurrentTrackIndex = chainEntryIdx;
     updateProgressRouteLayers(route.points, chainEntryIdx, null, 0);
     clearFollowSkippedSegmentsLayer();
@@ -2256,6 +2498,8 @@ document.getElementById('startFollowBtn').onclick = async () => {
         if (!filtered) return; // 剔除 accuracy > 45m 低精度與 > 160km/h 衛星反射瞬移
 
         const lng = filtered.lng, lat = filtered.lat;
+        lastRawFollowGpsLngLat = [lng, lat];
+        lastFollowIsStationary = Boolean(filtered.isStationary);
         const rawGpsHeading = (typeof pos?.coords?.heading === 'number' && !isNaN(pos.coords.heading) && pos.coords.heading >= 0)
             ? pos.coords.heading
             : null;
@@ -2613,62 +2857,120 @@ document.getElementById('startFollowBtn').onclick = async () => {
 
         if (isGeneralFollowNav) {
             const rawDistToTrack = matchResult ? matchResult.distMeters : minDist;
-            const gpsAcc = (typeof filtered.accuracy === 'number' && !isNaN(filtered.accuracy)) ? filtered.accuracy : 0;
-            const accBufferM = gpsAcc > 15
-                ? Math.min(FOLLOW_OFF_ROUTE_MAX_METERS - FOLLOW_OFF_ROUTE_BASE_METERS, (gpsAcc - 15) * 0.5)
-                : 0;
-            const offRouteThresholdM = Math.min(FOLLOW_OFF_ROUTE_MAX_METERS, FOLLOW_OFF_ROUTE_BASE_METERS + accBufferM);
-            const rawHardwareKmh = (typeof pos?.coords?.speed === 'number' && !isNaN(pos.coords.speed) && pos.coords.speed > 0)
-                ? pos.coords.speed * 3.6
-                : 0;
-            const speedKmhForOffRoute = Math.max(typeof filtered.speedKmh === 'number' ? filtered.speedKmh : 0, rawHardwareKmh);
 
+            // 🧲 20 秒抗 GPS 飄移鎖線檢查：若期間實際 GPS 誤差已穩定回到正常路線範圍（<= 35m）連續 3 秒以上，自動無縫解除鎖線
+            if (forceSnapLockUntilMs > nowGpsMs) {
+                if (rawDistToTrack <= FOLLOW_VISIT_RADIUS_METERS) {
+                    if (forceSnapStableStartMs === 0) {
+                        forceSnapStableStartMs = nowGpsMs;
+                    } else if ((nowGpsMs - forceSnapStableStartMs) >= FORCE_SNAP_STABLE_RELEASE_MS) {
+                        releaseForceSnapLock(false);
+                    }
+                } else {
+                    forceSnapStableStartMs = 0;
+                }
+            } else if (forceSnapLockUntilMs > 0) {
+                releaseForceSnapLock(false);
+            }
+
+            const isForceSnapLocked = forceSnapLockUntilMs > nowGpsMs;
             const wasAlreadySnapped = isSnappedToRoute;
-            if (matchResult && rawDistToTrack <= FOLLOW_SNAP_RADIUS_METERS) {
+
+            if (isForceSnapLocked) {
+                // 鎖線緩衝期間：無論 GPS 是否橫向飄移，皆強制投影貼齊路線、維持正常前進與轉彎提醒，暫不觸發偏離警報
+                if (!matchResult || matchResult.distMeters > FOLLOW_SNAP_RADIUS_METERS || !matchResult.headingAligned) {
+                    const lockedMatch = findForceSnapBackMatchSegment(
+                        followMatchSegments,
+                        currentMatchIdx,
+                        lng,
+                        lat,
+                        heading,
+                        !filtered.isStationary
+                    );
+                    if (lockedMatch) {
+                        matchResult = lockedMatch;
+                        if (lockedMatch.matchIdx >= currentMatchIdx && (lockedMatch.matchIdx - currentMatchIdx) <= 40) {
+                            currentMatchIdx = lockedMatch.matchIdx;
+                            currentTrackIndex = Math.max(currentTrackIndex, lockedMatch.origIdx);
+                            window.activeFollowCurrentTrackIndex = currentTrackIndex;
+                        }
+                    }
+                }
                 isSnappedToRoute = true;
                 offRouteStreakCount = 0;
                 offRouteFirstExceedMs = 0;
                 isOffRoute = false;
+                wasOffRoute = false;
                 offRouteWarning.classList.add('hidden');
-                if (wasOffRoute) {
-                    speakText("已重新回到原定路線。");
-                    wasOffRoute = false;
+
+                if (matchResult) {
+                    const snappedLngLat = [matchResult.projLng, matchResult.projLat];
+                    const snappedHeading = matchResult.bearing;
+                    lastKnownLngLat = snappedLngLat;
+                    currentHeading = snappedHeading;
+                    updateFollowVehicleAndCamera(snappedLngLat, snappedHeading, !wasAlreadySnapped);
+                } else {
+                    updateFollowVehicleAndCamera(lastKnownLngLat, currentHeading, false);
                 }
-            } else if (rawDistToTrack > offRouteThresholdM) {
-                if (speedKmhForOffRoute > FOLLOW_OFF_ROUTE_MIN_SPEED_KMH) {
-                    offRouteStreakCount++;
-                    if (offRouteFirstExceedMs === 0) offRouteFirstExceedMs = Date.now();
-                    const offRouteElapsedMs = Date.now() - offRouteFirstExceedMs;
-                    if (offRouteStreakCount >= FOLLOW_OFF_ROUTE_STREAK_LIMIT || offRouteElapsedMs >= FOLLOW_OFF_ROUTE_DURATION_MS) {
-                        isSnappedToRoute = false;
-                        isOffRoute = true;
-                        wasOffRoute = true;
-                        offRouteWarning.classList.remove('hidden');
-                        if (Date.now() - window.lastOffRouteTime > 15000) {
-                            speakText("已偏離路線，請注意。");
-                            vibrate([200, 100, 200]);
-                            autoWakeScreen();
-                            window.lastOffRouteTime = Date.now();
+            } else {
+                const gpsAcc = (typeof filtered.accuracy === 'number' && !isNaN(filtered.accuracy)) ? filtered.accuracy : 0;
+                const accBufferM = gpsAcc > 15
+                    ? Math.min(FOLLOW_OFF_ROUTE_MAX_METERS - FOLLOW_OFF_ROUTE_BASE_METERS, (gpsAcc - 15) * 0.5)
+                    : 0;
+                const offRouteThresholdM = Math.min(FOLLOW_OFF_ROUTE_MAX_METERS, FOLLOW_OFF_ROUTE_BASE_METERS + accBufferM);
+                const rawHardwareKmh = (typeof pos?.coords?.speed === 'number' && !isNaN(pos.coords.speed) && pos.coords.speed > 0)
+                    ? pos.coords.speed * 3.6
+                    : 0;
+                const speedKmhForOffRoute = Math.max(typeof filtered.speedKmh === 'number' ? filtered.speedKmh : 0, rawHardwareKmh);
+
+                if (matchResult && rawDistToTrack <= FOLLOW_SNAP_RADIUS_METERS) {
+                    isSnappedToRoute = true;
+                    offRouteStreakCount = 0;
+                    offRouteFirstExceedMs = 0;
+                    isOffRoute = false;
+                    offRouteWarning.classList.add('hidden');
+                    if (wasOffRoute) {
+                        speakText("已重新回到原定路線。");
+                        wasOffRoute = false;
+                    }
+                } else if (rawDistToTrack > offRouteThresholdM) {
+                    if (speedKmhForOffRoute > FOLLOW_OFF_ROUTE_MIN_SPEED_KMH) {
+                        offRouteStreakCount++;
+                        if (offRouteFirstExceedMs === 0) offRouteFirstExceedMs = Date.now();
+                        const offRouteElapsedMs = Date.now() - offRouteFirstExceedMs;
+                        if (offRouteStreakCount >= FOLLOW_OFF_ROUTE_STREAK_LIMIT || offRouteElapsedMs >= FOLLOW_OFF_ROUTE_DURATION_MS) {
+                            isSnappedToRoute = false;
+                            isOffRoute = true;
+                            wasOffRoute = true;
+                            offRouteWarning.classList.remove('hidden');
+                            if (Date.now() - window.lastOffRouteTime > 15000) {
+                                speakText("已偏離路線，請注意。");
+                                vibrate([200, 100, 200]);
+                                autoWakeScreen();
+                                window.lastOffRouteTime = Date.now();
+                            }
+                        } else {
+                            isOffRoute = wasOffRoute;
                         }
                     } else {
                         isOffRoute = wasOffRoute;
                     }
                 } else {
-                    isOffRoute = wasOffRoute;
+                    // 磁吸滯後緩衝區（45m ~ offRouteThresholdM）：維持原吸附狀態不抖動
+                    isOffRoute = !isSnappedToRoute && wasOffRoute;
                 }
-            } else {
-                // 磁吸滯後緩衝區（45m ~ offRouteThresholdM）：維持原吸附狀態不抖動
-                isOffRoute = !isSnappedToRoute && wasOffRoute;
-            }
 
-            if (isSnappedToRoute && matchResult && matchResult.headingAligned) {
-                const snappedLngLat = [matchResult.projLng, matchResult.projLat];
-                const snappedHeading = matchResult.bearing;
-                lastKnownLngLat = snappedLngLat;
-                currentHeading = snappedHeading;
-                updateFollowVehicleAndCamera(snappedLngLat, snappedHeading, !wasAlreadySnapped);
-            } else {
-                updateFollowVehicleAndCamera([lng, lat], heading, wasAlreadySnapped);
+                updateTacticalSnapBackBtnUI(isOffRoute ? 'offroute' : 'normal', 0);
+
+                if (isSnappedToRoute && matchResult && matchResult.headingAligned) {
+                    const snappedLngLat = [matchResult.projLng, matchResult.projLat];
+                    const snappedHeading = matchResult.bearing;
+                    lastKnownLngLat = snappedLngLat;
+                    currentHeading = snappedHeading;
+                    updateFollowVehicleAndCamera(snappedLngLat, snappedHeading, !wasAlreadySnapped);
+                } else {
+                    updateFollowVehicleAndCamera([lng, lat], heading, wasAlreadySnapped);
+                }
             }
         }
 
@@ -2974,6 +3276,15 @@ const endFollowAction = () => {
     if (undoBtnEl) {
         undoBtnEl.classList.add('hidden');
         undoBtnEl.onclick = null;
+    }
+    if (window.followSnapLockUiTimer) {
+        clearInterval(window.followSnapLockUiTimer);
+        window.followSnapLockUiTimer = null;
+    }
+    const snapBackBtnEl = document.getElementById('tacticalSnapBackBtn');
+    if (snapBackBtnEl) {
+        snapBackBtnEl.classList.add('hidden');
+        snapBackBtnEl.onclick = null;
     }
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
     activeFollowGpsHandler = null;

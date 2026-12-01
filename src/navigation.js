@@ -779,6 +779,59 @@ document.getElementById('stopPlaybackBtn').onclick = () => {
     restoreRealGpsAfterReplay(true);
 };
 
+// 🔋 遵循導航「省電導航」快速開關（localStorage 記憶：開啟時 2D 平面視角 pitch:0、靜態車標、減少重繪，語音與轉彎／偏離提醒 100% 維持）
+const ECO_FOLLOW_NAV_STORAGE_KEY = 'yingge_eco_follow_nav_v1';
+let isEcoFollowNavEnabled = (() => {
+    try { return localStorage.getItem(ECO_FOLLOW_NAV_STORAGE_KEY) === 'true'; } catch (e) { return false; }
+})();
+window.isEcoFollowNavActive = false;
+
+function syncEcoFollowNavButtonUI() {
+    const btn = document.getElementById('tacticalEcoNavBtn');
+    const label = document.getElementById('tacticalEcoNavLabel');
+    if (!btn) return;
+    if (isEcoFollowNavEnabled) {
+        btn.className = 'absolute bottom-[5.6rem] left-4 z-[60] bg-emerald-600/95 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-full shadow-xl flex items-center gap-1 active:scale-95 pointer-events-auto border-2 border-white text-[11px] font-black whitespace-nowrap';
+        if (label) label.textContent = '省電開';
+    } else {
+        btn.className = 'absolute bottom-[5.6rem] left-4 z-[60] bg-slate-800/90 hover:bg-slate-700 text-white px-2.5 py-1.5 rounded-full shadow-xl flex items-center gap-1 active:scale-95 pointer-events-auto border border-white/70 text-[11px] font-black whitespace-nowrap';
+        if (label) label.textContent = '省電';
+    }
+    if (followWatchId === null) {
+        btn.classList.add('hidden');
+    }
+}
+
+function toggleEcoFollowNavMode() {
+    isEcoFollowNavEnabled = !isEcoFollowNavEnabled;
+    try { localStorage.setItem(ECO_FOLLOW_NAV_STORAGE_KEY, isEcoFollowNavEnabled ? 'true' : 'false'); } catch (e) {}
+    window.isEcoFollowNavActive = Boolean(isEcoFollowNavEnabled && followWatchId !== null);
+    syncEcoFollowNavButtonUI();
+    if (followWatchId !== null && typeof map !== 'undefined' && map) {
+        try {
+            map.easeTo({ pitch: isEcoFollowNavEnabled ? 0 : 50, duration: 350 });
+        } catch (e) {}
+        if (isEcoFollowNavEnabled) {
+            if (typeof vehicleAnimFrameId !== 'undefined' && vehicleAnimFrameId !== null) {
+                cancelAnimationFrame(vehicleAnimFrameId);
+                vehicleAnimFrameId = null;
+            }
+            window.syncCarMovingState?.(false);
+        }
+    }
+    if (typeof showNavAlert === 'function') {
+        showNavAlert('🔋', isEcoFollowNavEnabled ? '省電導航已開啟（2D 平面＋靜態車標）' : '省電導航已關閉（3D 動態視角）', isEcoFollowNavEnabled ? 'bg-emerald-600' : 'bg-slate-700');
+    }
+}
+
+const tacticalEcoNavBtnEl = document.getElementById('tacticalEcoNavBtn');
+if (tacticalEcoNavBtnEl) {
+    tacticalEcoNavBtnEl.onclick = (e) => {
+        e.stopPropagation();
+        toggleEcoFollowNavMode();
+    };
+}
+
 // --- 7. 🔥 Pro Max 級實戰導航引擎 ＆ 全螢幕純黑智慧省電模式 ---
 let triggeredMusicIndices = new Set(), triggeredTurnIndices = new Set();
 
@@ -1850,8 +1903,15 @@ document.getElementById('startFollowBtn').onclick = async () => {
         document.getElementById('furnitureLeftConnectControls')?.classList.add('hidden');
         document.getElementById('topBackBtn')?.classList.add('hidden');
     }
-    // 顯示右下角的獨立結束按鈕與左下角的一鍵標記黃色注意點按鈕
+    // 顯示右下角的獨立結束按鈕、左下角的一鍵標記黃色注意點按鈕與省電導航切換鈕
     document.getElementById('tacticalStopBtn').classList.remove('hidden');
+    window.isEcoFollowNavActive = Boolean(isEcoFollowNavEnabled);
+    syncEcoFollowNavButtonUI();
+    if (!window.isFurnitureNavOrReplayActive) {
+        document.getElementById('tacticalEcoNavBtn')?.classList.remove('hidden');
+    } else {
+        document.getElementById('tacticalEcoNavBtn')?.classList.add('hidden');
+    }
     if (window.isFurnitureNavOrReplayActive) {
         document.getElementById('tacticalQuickAlertBtn')?.classList.add('hidden');
     } else {
@@ -2164,20 +2224,31 @@ document.getElementById('startFollowBtn').onclick = async () => {
         : null;
     window.ApproachNav?.onFollowStart(route, lastKnownLngLat, chainEntryLngLat, Boolean(chainStartInfo?.fromChain));
 
-    // 🚀 按下導航瞬間，強制將鏡頭拉近到「實戰特寫視角」並傾斜
+    // 🚀 按下導航瞬間，強制將鏡頭拉近到「實戰特寫視角」（省電模式改為 2D 平面 pitch: 0）
     const initBearing = isHeadingUpMode ? currentHeading : 0;
     vehicleVisualHeading = currentHeading;
+    if (isEcoFollowNavEnabled) {
+        window.syncCarMovingState?.(false);
+    }
     map.flyTo({
         center: lastKnownLngLat,
         zoom: 19.5, // 💡 導航專用的超近巷弄特寫視角（較原 18.5 再放大 +1.0 級）
-        pitch: 50,  // 💡 視角稍微傾斜 50 度，看起來更像專業車載 3D 導航
+        pitch: isEcoFollowNavEnabled ? 0 : 50,
         bearing: initBearing,
         offset: [0, 100],
-        duration: 1500 // 飛行過場動畫 1.5 秒
+        duration: isEcoFollowNavEnabled ? 600 : 1500
     });
     window.syncCarHeading?.(currentHeading, initBearing);
 
     await requestScreenWakeLock();
+
+    // 🔋 低功耗防發燙節流狀態：鏡頭至少間隔 1.5s 或位移 >= 3m 才重繪；路線圖層僅進度推進時才呼叫 setData()
+    let lastFollowCamUpdateMs = 0;
+    let lastFollowCamLngLat = null;
+    let lastRenderedRouteTrackIdx = chainEntryIdx;
+    let lastRenderedRouteSnapLngLat = null;
+    let lastRenderedSkippedMatchIdx = -1;
+    let lastRenderedArrowsMatchIdx = chainEntryMatchIdx;
 
     activeFollowGpsHandler = pos => {
         markGpsUpdateReceived();
@@ -2198,24 +2269,65 @@ document.getElementById('startFollowBtn').onclick = async () => {
             window.onFleetPositionUpdate(lat, lng);
         }
 
+        const rawPosSpeedMps = (typeof pos?.coords?.speed === 'number' && !isNaN(pos.coords.speed) && pos.coords.speed >= 0)
+            ? pos.coords.speed
+            : null;
+        const isEffectivelyStationary = Boolean(
+            filtered.isStationary ||
+            ((typeof filtered.speedKmh === 'number' && filtered.speedKmh < 1.0) && (rawPosSpeedMps === null || rawPosSpeedMps < 0.3))
+        );
+
         const updateFollowVehicleAndCamera = (targetLngLat, targetHeading, forceUpdate = false) => {
             if (isPowerSaveMapPaused()) return;
-            if (forceUpdate || !filtered.isStationary || filtered.isWakeupFix) {
-                if (vehicleMarker) {
+            // 車速為 0 或靜止停等時，暫停不必要鏡頭重繪與旋轉，避免 GPU 60fps 空轉發燙
+            if (!forceUpdate && !filtered.isWakeupFix && isEffectivelyStationary) {
+                if (isEcoFollowNavEnabled) {
+                    window.syncCarMovingState?.(false);
+                }
+                return;
+            }
+
+            if (vehicleMarker) {
+                if (isEcoFollowNavEnabled) {
+                    // 省電模式：直接更新靜態車標座標與朝向，停止 60fps 補間與動態幀動畫
+                    if (typeof vehicleAnimFrameId !== 'undefined' && vehicleAnimFrameId !== null) {
+                        cancelAnimationFrame(vehicleAnimFrameId);
+                        vehicleAnimFrameId = null;
+                    }
+                    vehicleVisualLngLat = [targetLngLat[0], targetLngLat[1]];
+                    vehicleVisualHeading = targetHeading;
+                    vehicleMarker.setLngLat(targetLngLat);
+                    window.syncCarMovingState?.(false);
+                } else {
                     smoothMoveVehicleMarker(targetLngLat, targetHeading, 750);
                 }
+            }
 
-                const allowPullBack = (typeof canAutoPullBack === 'function') ? canAutoPullBack() : isFollowingCamera;
-                if (allowPullBack && !isTemporarilyPanning) {
+            const allowPullBack = (typeof canAutoPullBack === 'function') ? canAutoPullBack() : isFollowingCamera;
+            if (allowPullBack && !isTemporarilyPanning) {
+                const camNow = Date.now();
+                const camElapsedMs = camNow - lastFollowCamUpdateMs;
+                const camMovedM = lastFollowCamLngLat
+                    ? getDistanceKm(lastFollowCamLngLat[0], lastFollowCamLngLat[1], targetLngLat[0], targetLngLat[1]) * 1000
+                    : Infinity;
+                // 鏡頭節流：至少間隔 1.5 秒以上，或位移超過 3 公尺才更新地圖中心與旋轉角度
+                if (forceUpdate || filtered.isWakeupFix || camElapsedMs >= 1500 || camMovedM >= 3) {
+                    lastFollowCamUpdateMs = camNow;
+                    lastFollowCamLngLat = [targetLngLat[0], targetLngLat[1]];
                     const targetZoom = getDynamicZoomBySpeed(filtered.speedKmh);
                     const targetBearing = isHeadingUpMode ? targetHeading : map.getBearing();
-                    map.easeTo({
+                    const camOpts = {
                         center: targetLngLat,
                         zoom: targetZoom,
                         bearing: targetBearing,
                         offset: [0, 100],
-                        duration: 600
-                    });
+                        ...(isEcoFollowNavEnabled ? { pitch: 0 } : {})
+                    };
+                    if (isEcoFollowNavEnabled) {
+                        map.easeTo({ ...camOpts, duration: 350 });
+                    } else {
+                        map.easeTo({ ...camOpts, duration: 600 });
+                    }
                 }
             }
             window.syncCarHeading?.(targetHeading, map ? map.getBearing() : 0);
@@ -2225,12 +2337,22 @@ document.getElementById('startFollowBtn').onclick = async () => {
             updateFollowVehicleAndCamera(lastKnownLngLat, heading, false);
         }
 
-        // 計算距起點與距正式路線最短距離（一般清運同時計算細分線段垂直投影距離，避免節點較疏時在路線上卻誤判離線而卡在前往起點階段）
+        // 計算距起點與距正式路線最短距離：優先僅在尚未啟動正式任務或偏離時掃描，避免每秒全路線遍歷耗 CPU
         const distToStart = getDistanceKm(lng, lat, pts[0].lng, pts[0].lat) * 1000;
         let minDistToFormalRoute = Infinity;
-        for (let i = 0; i < pts.length; i++) {
-            const dM = getDistanceKm(lng, lat, pts[i].lng, pts[i].lat) * 1000;
-            if (dM < minDistToFormalRoute) minDistToFormalRoute = dM;
+        if (!hasAnnouncedStart) {
+            for (let i = 0; i < pts.length; i++) {
+                const dM = getDistanceKm(lng, lat, pts[i].lng, pts[i].lat) * 1000;
+                if (dM < minDistToFormalRoute) minDistToFormalRoute = dM;
+            }
+        } else {
+            // 已進入正式任務：優先比對目前索引前後局部區段（-15 ~ +35），大幅降低每秒運算量
+            const localLo = Math.max(0, currentTrackIndex - 15);
+            const localHi = Math.min(pts.length - 1, currentTrackIndex + 35);
+            for (let i = localLo; i <= localHi; i++) {
+                const dM = getDistanceKm(lng, lat, pts[i].lng, pts[i].lat) * 1000;
+                if (dM < minDistToFormalRoute) minDistToFormalRoute = dM;
+            }
         }
         const preStartRouteMatch = (isGeneralFollowNav && !hasAnnouncedStart && followMatchSegments.length > 0)
             ? findInitialBestMatchSegment(followMatchSegments, lng, lat, heading, !filtered.isStationary, distToStart <= 80)
@@ -2550,17 +2672,38 @@ document.getElementById('startFollowBtn').onclick = async () => {
             }
         }
 
-        // 👾 動態軌跡變色（小精靈吃路線）：0 ~ currentTrackIndex 渲染為半透明淺灰色，currentTrackIndex ~ 終點維持高亮原色；未實際經過的跳過路段另以醒目橘紅虛線覆蓋防呆
+        // 👾 動態軌跡變色（小精靈吃路線）：僅在進度節點推進或位移達門檻時才呼叫 setData()，大幅降低 CPU/GPU 重繪負荷
         if (!isPowerSaveMapPaused()) {
             const exactSnapPos = (isGeneralFollowNav && isSnappedToRoute && matchResult && matchResult.headingAligned)
                 ? { lng: matchResult.projLng, lat: matchResult.projLat, musicActive: matchResult.musicActive }
                 : null;
-            updateProgressRouteLayers(pts, currentTrackIndex, exactSnapPos, justTransitionedFromApproach ? 0 : 150);
+            const snapDeltaM = (exactSnapPos && lastRenderedRouteSnapLngLat)
+                ? getDistanceKm(lastRenderedRouteSnapLngLat[0], lastRenderedRouteSnapLngLat[1], exactSnapPos.lng, exactSnapPos.lat) * 1000
+                : (exactSnapPos ? Infinity : 0);
+            const minSnapRedrawM = isEcoFollowNavEnabled ? 10 : 5;
+            const shouldRedrawProgressRoute = Boolean(
+                justTransitionedFromApproach ||
+                currentTrackIndex !== lastRenderedRouteTrackIdx ||
+                snapDeltaM >= minSnapRedrawM
+            );
+            if (shouldRedrawProgressRoute) {
+                lastRenderedRouteTrackIdx = currentTrackIndex;
+                lastRenderedRouteSnapLngLat = exactSnapPos ? [exactSnapPos.lng, exactSnapPos.lat] : null;
+                updateProgressRouteLayers(pts, currentTrackIndex, exactSnapPos, justTransitionedFromApproach ? 0 : 300);
+            }
             if (isGeneralFollowNav && followMatchSegments.length > 0) {
-                updateFollowSkippedSegmentsLayer(followMatchSegments, visitedSegFlags, currentMatchIdx, justTransitionedFromApproach ? 0 : 250);
-                updateFollowDirectionArrows(followMatchSegments, currentMatchIdx, justTransitionedFromApproach ? 0 : 350);
-                const progHud = computeFollowActiveProgress(currentTrackIndex);
-                updateRouteProgressHud(progHud.idx, progHud.total);
+                if (justTransitionedFromApproach || currentMatchIdx !== lastRenderedSkippedMatchIdx) {
+                    lastRenderedSkippedMatchIdx = currentMatchIdx;
+                    updateFollowSkippedSegmentsLayer(followMatchSegments, visitedSegFlags, currentMatchIdx, justTransitionedFromApproach ? 0 : 400);
+                }
+                if (justTransitionedFromApproach || currentMatchIdx !== lastRenderedArrowsMatchIdx) {
+                    lastRenderedArrowsMatchIdx = currentMatchIdx;
+                    updateFollowDirectionArrows(followMatchSegments, currentMatchIdx, justTransitionedFromApproach ? 0 : 500);
+                }
+                if (justTransitionedFromApproach || currentTrackIndex !== prevTrackIndex) {
+                    const progHud = computeFollowActiveProgress(currentTrackIndex);
+                    updateRouteProgressHud(progHud.idx, progHud.total);
+                }
             }
         }
 
@@ -2849,6 +2992,8 @@ const endFollowAction = () => {
     // 隱藏右下角的獨立結束按鈕與左下角的一鍵標記按鈕
     document.getElementById('tacticalStopBtn').classList.add('hidden');
     document.getElementById('tacticalQuickAlertBtn')?.classList.add('hidden');
+    document.getElementById('tacticalEcoNavBtn')?.classList.add('hidden');
+    window.isEcoFollowNavActive = false;
     document.getElementById('musicAlertBanner').classList.add('hidden');
     document.getElementById('offRouteWarning').classList.add('hidden');
     exitBlackPowerSaveMode(false);

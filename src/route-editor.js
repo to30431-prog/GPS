@@ -7463,6 +7463,97 @@ document.getElementById('saveEditBtn').onclick = () => {
     });
 };
 
+// 📄 另存新檔：保留原路線不覆蓋，允許修改路線名稱與編輯人（創作者）名稱，自動配發全新唯一序號／路線 ID 寫入本機路線庫
+const saveAsNewEditBtnEl = document.getElementById('saveAsNewEditBtn');
+if (saveAsNewEditBtnEl) {
+    saveAsNewEditBtnEl.onclick = () => {
+        const workingRoute = savedRoutes[selectedRouteIdx];
+        if (!workingRoute || !Array.isArray(workingRoute.points) || workingRoute.points.length < 2) {
+            alert('⚠️ 路線軌跡點不足 2 點，無法另存新檔！');
+            return;
+        }
+
+        const defaultNewName = workingRoute.name || '未命名路線';
+        const nameInput = prompt('【另存新檔】請確認或修改新路線名稱（將保留原路線不覆蓋）：', defaultNewName);
+        if (nameInput === null) return;
+        const requestedName = nameInput.trim() || defaultNewName;
+
+        const defaultAuthor = localStorage.getItem('fleet_user_name')
+            || localStorage.getItem('yinggeRouteLastAuthor')
+            || workingRoute.author
+            || '熱心隊員';
+        const authorInput = prompt('請輸入／修改這條新路線的編輯人（創作者）名稱：', defaultAuthor);
+        if (authorInput === null) return;
+        const finalAuthor = authorInput.trim() || defaultAuthor;
+        try { localStorage.setItem('yinggeRouteLastAuthor', finalAuthor); } catch (e) {}
+
+        // 深拷貝目前編輯中的成果，並將原路線還原回編輯前快照，確保原路線完全不受影響
+        const newRouteCopy = JSON.parse(JSON.stringify(workingRoute));
+        if (originalRouteSnapshot && selectedRouteIdx >= 0 && selectedRouteIdx < savedRoutes.length) {
+            savedRoutes[selectedRouteIdx] = JSON.parse(JSON.stringify(originalRouteSnapshot));
+        }
+
+        if (!Array.isArray(newRouteCopy.callouts)) newRouteCopy.callouts = [];
+        if (!Array.isArray(newRouteCopy.brushStrokes)) newRouteCopy.brushStrokes = [];
+        if (!Array.isArray(newRouteCopy.customPins)) newRouteCopy.customPins = [];
+        if (!Array.isArray(newRouteCopy.textLabels)) newRouteCopy.textLabels = [];
+
+        syncRouteMarkersAndIndicesAfterSpline(newRouteCopy, null, true);
+        cleanupRouteMarkersTempEditorMeta(newRouteCopy);
+
+        const freshIdentity = generateUniqueRouteIdentity(savedRoutes);
+        const uniqueName = resolveUniqueNewRouteName(requestedName, savedRoutes, '新檔');
+        const nowTs = Date.now();
+        newRouteCopy.id = freshIdentity.id;
+        newRouteCopy.originId = freshIdentity.originId;
+        newRouteCopy.routeId = freshIdentity.routeId;
+        newRouteCopy.name = uniqueName;
+        newRouteCopy.author = finalAuthor;
+        newRouteCopy.routeVersion = 1;
+        newRouteCopy.baseVersion = 1;
+        newRouteCopy.hasLocalEdit = false;
+        newRouteCopy.updatedAt = nowTs;
+        newRouteCopy.createdAt = new Date(nowTs).toISOString();
+        newRouteCopy.date = new Date(nowTs).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        delete newRouteCopy.firebaseKey;
+        delete newRouteCopy.isPendingPreview;
+
+        // 結束編輯模式並清理暫存狀態
+        isEditingMode = false;
+        originalRouteSnapshot = null;
+        selectedEditNodeIdx = -1;
+        activeDraggingEditNodeIdx = -1;
+        clearPathEditMarkers();
+        clearPendingCalloutAnchor();
+        cancelActiveFreehandStroke(true);
+        freehandUndoStack = [];
+        updateUndoFreehandBtnUI();
+        updateNodeTrimPanelUI(null);
+        try { map.dragPan.enable(); } catch (e) {}
+        ensureEditorMapZoomEnabled();
+        if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+        closeCustomRoutePinModal();
+        closeRouteTextLabelModal();
+        closeActiveCustomRoutePinPopup();
+        cancelActiveBrushAnnotationStroke();
+        document.getElementById('exitEditConfirmModal')?.classList.add('hidden');
+        document.getElementById('editRouteBar').classList.add('hidden');
+
+        savedRoutes.unshift(newRouteCopy);
+        selectedRouteIdx = 0;
+
+        persistSavedRoutesToStorage().then(() => {
+            renderHistoryList();
+            document.getElementById('topBackBtn').classList.remove('hidden');
+            window.openRouteDetail(0);
+            showNavAlert('📄', `已另存新路線「${newRouteCopy.name}」（編輯人：${newRouteCopy.author}）！`, 'bg-sky-600');
+        }).catch((err) => {
+            alert("另存新檔失敗！可能是手機儲存空間不足，請清理後再試。");
+            console.error(err);
+        });
+    };
+}
+
 function executeDiscardAndExitEditMode() {
     document.getElementById('exitEditConfirmModal')?.classList.add('hidden');
     isEditingMode = false;

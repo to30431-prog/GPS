@@ -3651,10 +3651,30 @@ document.getElementById('importRouteInput').onchange = (e) => {
         try {
             const route = JSON.parse(event.target.result);
             if (!route.points || !route.name) throw new Error("格式不對");
-            const savedRoute = upsertLocalRouteFromCloud(route);
+            // 匯入一律配發全新唯一序號與路線 ID，並以新紀錄儲存，嚴禁覆蓋本機既有路線
+            const freshIdentity = generateUniqueRouteIdentity(savedRoutes);
+            const uniqueName = resolveUniqueNewRouteName(route.name, savedRoutes, '匯入');
+            const nowTs = Date.now();
+            const resolvedVer = getRouteVersion(route);
+            const importedRoute = {
+                ...JSON.parse(JSON.stringify(route)),
+                id: freshIdentity.id,
+                originId: freshIdentity.originId,
+                routeId: freshIdentity.routeId,
+                name: uniqueName,
+                author: route.author || '熱心隊員',
+                routeVersion: resolvedVer,
+                baseVersion: resolvedVer,
+                hasLocalEdit: false,
+                updatedAt: nowTs,
+                date: route.date || new Date(nowTs).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+            };
+            delete importedRoute.firebaseKey;
+            delete importedRoute.isPendingPreview;
+            savedRoutes.unshift(importedRoute);
             persistSavedRoutesToStorage().then(() => {
                 renderHistoryList();
-                alert(`✅ 成功匯入【${savedRoute.author || '熱心隊員'}】精心製作的路線：${savedRoute.name}`);
+                alert(`✅ 成功匯入【${importedRoute.author || '熱心隊員'}】精心製作的路線：${importedRoute.name}`);
             });
         } catch (err) { alert('❌ 匯入失敗！請確認您選擇的是正確的路線檔案 (.txt)。'); }
         e.target.value = ''; 

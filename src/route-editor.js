@@ -6551,21 +6551,19 @@ function buildManualRouteRecordObject(routeName, authorName) {
     const estElapsedSec = Math.max(10, Math.round((totalDistKm / 20) * 3600));
     const mins = Math.floor(estElapsedSec / 60), secs = estElapsedSec % 60;
     const nowId = Date.now();
-    const trimmedName = routeName.trim();
-
-    const existingMatch = savedRoutes.find(r => !r?.isPendingPreview && isSameRouteIdentity(r, { name: trimmedName }));
-    const baseVer = existingMatch ? getRouteBaseVersion(existingMatch) : 1;
-    const nextVer = existingMatch ? (baseVer + 1) : 1;
+    // 手繪／多筆接段建立新路線一律配發全新唯一序號與路線 ID，嚴禁沿用既有路線 ID 覆蓋本機舊路線
+    const freshIdentity = generateUniqueRouteIdentity(savedRoutes);
+    const uniqueName = resolveUniqueNewRouteName(routeName, savedRoutes, '新路線');
 
     return {
-        id: existingMatch?.id || nowId,
-        originId: existingMatch?.originId || nowId,
-        routeId: existingMatch?.routeId || generateRouteId(),
-        name: trimmedName,
+        id: freshIdentity.id,
+        originId: freshIdentity.originId,
+        routeId: freshIdentity.routeId,
+        name: uniqueName,
         author: authorName,
-        routeVersion: nextVer,
-        baseVersion: baseVer,
-        hasLocalEdit: Boolean(existingMatch),
+        routeVersion: 1,
+        baseVersion: 1,
+        hasLocalEdit: false,
         updatedAt: nowId,
         date: new Date(nowId).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
         createdAt: new Date(nowId).toISOString(),
@@ -6760,7 +6758,8 @@ if (btnManualSave) {
         const newRoute = buildManualRouteRecordObject(name, author);
         if (!newRoute) return;
 
-        const savedItem = upsertLocalRouteFromCloud(newRoute);
+        // 以全新紀錄插入路線庫最上方，確保不覆蓋任何既有路線
+        savedRoutes.unshift(newRoute);
         persistSavedRoutesToStorage();
 
         // 退出手繪模式並進入該路線預覽詳情頁（完整還原 MapLibre 互動開關與清空暫存圖層）
@@ -6774,7 +6773,7 @@ if (btnManualSave) {
         if (manualDrawTopBanner) manualDrawTopBanner.classList.add('hidden');
         if (manualDrawUI) manualDrawUI.classList.add('hidden');
 
-        const targetIdx = Math.max(0, savedRoutes.findIndex(r => r === savedItem || isSameRouteIdentity(r, savedItem)));
+        const targetIdx = Math.max(0, savedRoutes.indexOf(newRoute));
         window.openRouteDetail(targetIdx);
     };
 }

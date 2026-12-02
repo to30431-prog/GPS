@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.36';
+const APP_VERSION = 'v4.37';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.36
+// 確保畫面上所有版本號膠囊同步顯示為 v4.37
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -1018,6 +1018,52 @@ let domMarkers = [];
 
 function generateRouteId() {
     return 'rt_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 8);
+}
+
+// 🆕 產生絕不與本機既有路線重疊的全新唯一序號／路線 ID（供匯入、手繪接段與另存新路線使用）
+function generateUniqueRouteIdentity(existingRoutes = savedRoutes) {
+    const usedIds = new Set();
+    if (Array.isArray(existingRoutes)) {
+        existingRoutes.forEach(r => {
+            if (!r) return;
+            if (r.id !== undefined && r.id !== null) usedIds.add(String(r.id).trim());
+            if (r.originId !== undefined && r.originId !== null) usedIds.add(String(r.originId).trim());
+            if (r.routeId) usedIds.add(String(r.routeId).trim());
+        });
+    }
+    let nextId = Date.now();
+    while (usedIds.has(String(nextId))) {
+        nextId += 1;
+    }
+    let nextRouteId = generateRouteId();
+    while (usedIds.has(nextRouteId)) {
+        nextRouteId = 'rt_' + nextId.toString(36) + '_' + Math.random().toString(36).substring(2, 8);
+    }
+    return { id: nextId, originId: nextId, routeId: nextRouteId };
+}
+
+// 🏷️ 若新建立／匯入／另存路線與本機既有路線同名，自動補上不重複後綴，避免後續去重或覆蓋誤傷舊路線
+function resolveUniqueNewRouteName(rawName, existingRoutes = savedRoutes, suffixLabel = '新路線') {
+    const baseName = String(rawName || '未命名路線').trim() || '未命名路線';
+    const hasConflict = (candidate) => {
+        if (!Array.isArray(existingRoutes)) return false;
+        const candLower = candidate.trim().toLowerCase();
+        const candBase = normalizeRouteBaseName(candidate);
+        return existingRoutes.some(r => {
+            if (!r || r.isPendingPreview) return false;
+            const exLower = String(r.name || '').trim().toLowerCase();
+            const exBase = normalizeRouteBaseName(r.name);
+            return (candLower && exLower && candLower === exLower) || (candBase && exBase && candBase === exBase);
+        });
+    };
+    if (!hasConflict(baseName)) return baseName;
+    let seq = 1;
+    while (seq < 500) {
+        const candidate = seq === 1 ? `${baseName} (${suffixLabel})` : `${baseName} (${suffixLabel} ${seq})`;
+        if (!hasConflict(candidate)) return candidate;
+        seq += 1;
+    }
+    return `${baseName} (${Date.now().toString(36).slice(-4)})`;
 }
 
 // 取得路線版本號（向下相容：舊路線若無 routeVersion 預設視為 1）

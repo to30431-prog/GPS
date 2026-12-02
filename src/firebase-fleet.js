@@ -594,7 +594,7 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
             } catch (e) {}
         }
     } else {
-        cleanPayload.routeId = payload.targetRouteId || cleanPayload.routeId || generateRouteId();
+        cleanPayload.routeId = cleanPayload.routeId || payload.targetRouteId || generateRouteId();
         cleanPayload.routeVersion = 1;
         cleanPayload.baseVersion = 1;
         cleanPayload.updatedAt = nowTs;
@@ -625,7 +625,7 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
 }
 
 async function uploadRouteToCloud(routeIdx, btnEl) {
-    const r = savedRoutes[routeIdx];
+    let r = savedRoutes[routeIdx];
     if (!r) return;
 
     if (!navigator.onLine) {
@@ -695,20 +695,31 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
                 confirmedCloudVer = cloudLatestVer;
                 await localforage.setItem('yinggeCleanRoutes_v2', savedRoutes);
             } else if (choice === 'new') {
-                finalRouteId = generateRouteId();
-                r.routeId = finalRouteId;
-                nextRouteVersion = 1;
-                localBaseVer = 1;
-                r.baseVersion = 1;
-                r.routeVersion = 1;
-                r.hasLocalEdit = false;
                 const newNameInput = prompt('您選擇「另存為新路線」，請確認或修改路線名稱：', r.name);
                 if (newNameInput === null) return;
-                if (newNameInput.trim()) {
-                    finalRouteName = newNameInput.trim();
-                    r.name = finalRouteName;
-                }
-                await localforage.setItem('yinggeCleanRoutes_v2', savedRoutes);
+                const requestedName = newNameInput.trim() || r.name;
+                // 另存新路線一律產生全新唯一序號／路線 ID 並以新紀錄寫入本機路線庫，嚴禁覆蓋原路線
+                const freshIdentity = generateUniqueRouteIdentity(savedRoutes);
+                finalRouteId = freshIdentity.routeId;
+                finalRouteName = resolveUniqueNewRouteName(requestedName, savedRoutes, '新版本');
+                nextRouteVersion = 1;
+                localBaseVer = 1;
+                const clonedNewRoute = {
+                    ...JSON.parse(JSON.stringify(r)),
+                    id: freshIdentity.id,
+                    originId: freshIdentity.originId,
+                    routeId: finalRouteId,
+                    name: finalRouteName,
+                    routeVersion: 1,
+                    baseVersion: 1,
+                    hasLocalEdit: false,
+                    updatedAt: Date.now()
+                };
+                delete clonedNewRoute.firebaseKey;
+                delete clonedNewRoute.isPendingPreview;
+                savedRoutes.unshift(clonedNewRoute);
+                r = clonedNewRoute;
+                await persistSavedRoutesToStorage();
                 renderHistoryList();
             }
         }
@@ -724,9 +735,10 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
         const nowTs = Date.now();
         const nowIso = new Date(nowTs).toISOString();
         const uploadedAtText = new Date(nowTs).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const isSavingAsNew = (uploadAction === 'new');
         const payload = {
             routeId: finalRouteId,
-            targetRouteId: conflictRoute ? (conflictRoute.routeId || finalRouteId) : finalRouteId,
+            targetRouteId: (!isSavingAsNew && conflictRoute) ? (conflictRoute.routeId || finalRouteId) : finalRouteId,
             id: r.id || nowTs,
             originId: r.originId || r.id || nowTs,
             name: finalRouteName,
@@ -740,7 +752,7 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             distance: r.distance || '0.00',
             timeStr: r.timeStr || '0m 0s',
             uploadAction: uploadAction,
-            targetFirebaseKey: conflictRoute ? conflictRoute.firebaseKey : null,
+            targetFirebaseKey: (!isSavingAsNew && conflictRoute) ? conflictRoute.firebaseKey : null,
             points: r.points || [],
             events: r.events || [],
             callouts: Array.isArray(r.callouts) ? r.callouts : [],

@@ -2552,10 +2552,7 @@ function computeRouteKeyNodeIndices(pts) {
 // 🧲 路線編輯器：嚴格區間鎖定（僅修改 i-1 → i → i+1）＋ 道路自動貼合（OSRM）即時開關 ＋ 原始經緯度標記保護
 // ==========================================
 const STORAGE_KEY_EDITOR_AUTO_SNAP_ROAD = 'yingge_editor_auto_snap_road_v1';
-let editorAutoSnapRoad = false; // 預設關閉（純手動直線拉點），可於編輯器工具列即時切換開啟局部 OSRM 貼路
-try {
-    editorAutoSnapRoad = localStorage.getItem(STORAGE_KEY_EDITOR_AUTO_SNAP_ROAD) === 'true';
-} catch (e) {}
+let editorAutoSnapRoad = false; // 預設「純手動（不貼路）」，拖曳／新增／刪除節點絕不自動觸發局部 OSRM 貼路，方便直接拉出精準直角或折線
 let editorLocalSnapRequestSeq = 0;
 
 function syncEditorAutoSnapRoadUI() {
@@ -2563,23 +2560,27 @@ function syncEditorAutoSnapRoadUI() {
     const hintEl = document.getElementById('editorSnapHintText');
     if (btn) {
         if (editorAutoSnapRoad) {
-            btn.textContent = '🧲 道路貼合：開';
-            btn.className = 'px-2.5 py-1 rounded-lg text-[10.5px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0 border bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700';
+            btn.textContent = '🧲 局部貼路：開';
+            btn.className = 'px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0 border bg-amber-500 hover:bg-amber-600 text-white border-amber-600';
         } else {
-            btn.textContent = '🧲 道路貼合：關';
-            btn.className = 'px-2.5 py-1 rounded-lg text-[10.5px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0 border bg-white hover:bg-gray-100 text-gray-700 border-gray-300';
+            btn.textContent = '📐 純手動（不貼路）';
+            btn.className = 'px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0 border bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700';
         }
     }
     if (hintEl) {
         hintEl.textContent = editorAutoSnapRoad
             ? '🧲 局部貼路（僅鎖定前後相鄰段 i-1→i→i+1）'
-            : '🔒 鎖定相鄰 1 節點 · 純手動直線拉點';
+            : '📐 純手動直線拉點（可直接拉出直角／折線）';
     }
 }
 
 document.getElementById('btnEditorAutoSnapRoad')?.addEventListener('click', (e) => {
     e.stopPropagation();
     editorAutoSnapRoad = !editorAutoSnapRoad;
+    // 切換至純手動（不貼路）時立即中止任何進行中的非同步局部貼路請求，防止延遲回寫干擾拉點
+    if (!editorAutoSnapRoad) {
+        editorLocalSnapRequestSeq++;
+    }
     try {
         localStorage.setItem(STORAGE_KEY_EDITOR_AUTO_SNAP_ROAD, editorAutoSnapRoad ? 'true' : 'false');
     } catch (err) {}
@@ -2588,8 +2589,8 @@ document.getElementById('btnEditorAutoSnapRoad')?.addEventListener('click', (e) 
     const promptEl = document.getElementById('editPromptText');
     if (promptEl && isEditingMode && editSubMode === 'path') {
         promptEl.innerText = editorAutoSnapRoad
-            ? '🧲 已開啟道路貼合（拖曳或刪點僅局部貼齊前後相鄰段，其餘路段完全凍結）'
-            : '✏️ 已切換純手動直線拉點（關閉 OSRM 貼路，巷弄／中庭絕不亂繞路）';
+            ? '🧲 已開啟局部貼路（拖曳或刪點僅局部貼齊前後相鄰段，其餘路段完全凍結）'
+            : '📐 已切換「純手動（不貼路）」（拖曳／新增／刪點不觸發貼路重算，可直接拉出直角或折線）';
     }
 });
 syncEditorAutoSnapRoadUI();
@@ -3439,6 +3440,7 @@ function renderPathEditNodes(route) {
 
         midEl.onclick = (ev) => {
             ev.stopPropagation();
+            editorLocalSnapRequestSeq++;
             pushEditUndoSnapshot(route);
 
             let newSelectedIdx = -1;
@@ -3527,6 +3529,7 @@ function renderPathEditNodes(route) {
         m.on('dragstart', () => {
             // 嚴格鎖定單一拖曳頂點：若已有另一顆頂點正在拖曳中，禁止中途切換或搶走焦點
             if (activeDraggingEditNodeIdx !== -1 && activeDraggingEditNodeIdx !== ptIdx) return;
+            editorLocalSnapRequestSeq++;
             activeDraggingEditNodeIdx = ptIdx;
             pushEditUndoSnapshot(route);
             selectedEditNodeIdx = ptIdx;
@@ -4267,6 +4270,7 @@ if (btnUndoFreehand) {
         if (!isEditingMode || freehandUndoStack.length === 0) return;
         const route = getActiveWorkingRoute();
         if (!route) return;
+        editorLocalSnapRequestSeq++;
         const prevState = freehandUndoStack.pop();
         route.points = prevState.points;
         route.events = prevState.events;
@@ -4623,6 +4627,11 @@ document.getElementById('editRouteBtn').onclick = () => {
     document.getElementById('routeDetailUI').classList.add('hidden');
     document.getElementById('editRouteBar').classList.remove('hidden');
     document.getElementById('appStatusTitle').innerText = `編輯：${workingRoute.name}`;
+
+    // 每次進入路線編輯器預設啟用「純手動（不貼路）」模式，避免拖曳／新增節點時被自動貼路干擾直角拉點
+    editorAutoSnapRoad = false;
+    editorLocalSnapRequestSeq++;
+    syncEditorAutoSnapRoadUI();
 
     ensureEditorMapZoomEnabled();
     setEditSubMode('path');

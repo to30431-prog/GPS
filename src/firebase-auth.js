@@ -885,10 +885,19 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
     userList.forEach(u => {
         const blocked = Boolean(u.blocked !== undefined ? u.blocked : u.isBlocked);
         const approved = (u.approved !== undefined ? Boolean(u.approved) : Boolean(u.isApproved));
-        const lastTs = Number(u.lastSeen || u.lastActiveAt || 0);
-        u.isOnline = (typeof isFleetHeartbeatOnline === 'function')
-            ? isFleetHeartbeatOnline(lastTs, now, blocked)
-            : (!blocked && lastTs > 0 && (now - lastTs <= fallbackOnlineMs));
+        const rawLastTs = Number(u.lastSeen || u.lastActiveAt || 0);
+        const lastTs = (typeof getSharedFleetHeartbeatTimestamp === 'function')
+            ? getSharedFleetHeartbeatTimestamp(u.deviceId, rawLastTs)
+            : rawLastTs;
+        u._effectiveLastTs = lastTs;
+        u._unifiedStatus = (typeof formatUnifiedFleetTimeAndSleepStatus === 'function')
+            ? formatUnifiedFleetTimeAndSleepStatus(lastTs, now, blocked)
+            : null;
+        u.isOnline = u._unifiedStatus
+            ? u._unifiedStatus.isOnline
+            : ((typeof isFleetHeartbeatOnline === 'function')
+                ? isFleetHeartbeatOnline(lastTs, now, blocked)
+                : (!blocked && lastTs > 0 && (now - lastTs <= fallbackOnlineMs)));
         if (u.isOnline) onlineCount++;
         if (!approved && !blocked) pendingCount++;
     });
@@ -896,7 +905,7 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
     // 排序：1. 在線人員一律最上方 ➔ 2. 離線人員依最後上線時間由新到舊（同時間以 deviceId 穩定排序避免跳動）
     userList.sort((a, b) => {
         if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-        const timeDiff = Number(b.lastSeen || b.lastActiveAt || 0) - Number(a.lastSeen || a.lastActiveAt || 0);
+        const timeDiff = Number(b._effectiveLastTs || b.lastSeen || b.lastActiveAt || 0) - Number(a._effectiveLastTs || a.lastSeen || a.lastActiveAt || 0);
         if (timeDiff !== 0) return timeDiff;
         return String(a.deviceId).localeCompare(String(b.deviceId));
     });
@@ -962,23 +971,12 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
                 ? 'bg-amber-50/90 border border-amber-300 rounded-xl px-2.5 py-1.5 shadow-sm transition-all'
                 : 'bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 shadow-sm transition-all';
 
-        // 精簡最後上線時間文字（如：在線、1分前、2小時前、3天前）
-        const lastTs = Number(user.lastSeen || user.lastActiveAt || 0);
-        const elapsedSec = Math.max(0, Math.floor((now - lastTs) / 1000));
-        let compactTimeLabel = '在線';
-        if (user.isOnline) {
-            compactTimeLabel = '在線';
-        } else if (!lastTs) {
-            compactTimeLabel = '無紀錄';
-        } else if (elapsedSec < 60) {
-            compactTimeLabel = '剛剛';
-        } else if (elapsedSec < 3600) {
-            compactTimeLabel = `${Math.max(1, Math.floor(elapsedSec / 60))}分前`;
-        } else if (elapsedSec < 86400) {
-            compactTimeLabel = `${Math.floor(elapsedSec / 3600)}小時前`;
-        } else {
-            compactTimeLabel = `${Math.floor(elapsedSec / 86400)}天前`;
-        }
+        // 與左上角在線名單共用同一套時間差與休眠判定函式，確保兩處顯示完全同步
+        const unifiedStatus = user._unifiedStatus || (typeof formatUnifiedFleetTimeAndSleepStatus === 'function'
+            ? formatUnifiedFleetTimeAndSleepStatus(user._effectiveLastTs || user.lastSeen || user.lastActiveAt || 0, now, isBlocked)
+            : null);
+        const isStaleSleep = Boolean(unifiedStatus && unifiedStatus.isStale);
+        const compactTimeLabel = unifiedStatus ? unifiedStatus.label : (user.isOnline ? '在線' : '無紀錄');
 
         // 主緊湊橫列（左雙行小字 ＋ 右三開關，高度約 52px）
         const mainRow = document.createElement('div');
@@ -988,7 +986,7 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
         const leftCol = document.createElement('div');
         leftCol.className = 'min-w-0 flex-1 flex flex-col justify-center gap-0.5';
 
-        const statusDot = user.isOnline ? '🟢' : '⚪';
+        const statusDot = unifiedStatus ? unifiedStatus.statusDot : (user.isOnline ? '🟢' : '⚪');
         const primaryName = annotatedRealName || displayNickname;
         const nicknameSuffixHtml = (annotatedRealName && displayNickname && displayNickname !== annotatedRealName)
             ? `<span class="text-[10px] font-bold text-slate-400 truncate">(${escapeHtmlSafe(displayNickname)})</span>`
@@ -1014,9 +1012,11 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
         line2.className = 'flex items-center gap-1.5 text-[10px] font-bold text-slate-400 leading-tight flex-wrap';
 
         const timeSpan = document.createElement('span');
-        timeSpan.className = user.isOnline
-            ? 'text-emerald-600 font-black'
-            : (isBlocked ? 'text-rose-500 font-black' : 'text-slate-400');
+        timeSpan.className = isBlocked
+            ? 'text-rose-500 font-black'
+            : (user.isOnline
+                ? (isStaleSleep ? 'text-amber-600 font-black' : 'text-emerald-600 font-black')
+                : 'text-slate-400');
         timeSpan.textContent = isBlocked ? `${compactTimeLabel}·已封鎖` : compactTimeLabel;
 
         const dotSep1 = document.createElement('span');
@@ -1412,14 +1412,19 @@ async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
             }
         }
 
-        // 同時讀取 system_config/users（正式持久使用者權限節點）與 live_fleet（車隊即時雷達節點），確保所有使用者紀錄與權限狀態完整還原
+        // 省流模式（雷達關閉）時不額外拉取 live_fleet，改直接共用記憶體快取的 online_roster 時間戳記；雷達開啟時維持原樣讀取
+        const isRadarPowerSaveMode = (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false);
         const [usersRes, liveRes] = await Promise.all([
             fetchWithTimeout(FLEET_USERS_ALL_URL, { cache: 'no-store' }, 5000).catch(() => null),
-            fetchWithTimeout(LIVE_FLEET_ALL_URL, { cache: 'no-store' }, 5000).catch(() => null)
+            isRadarPowerSaveMode
+                ? Promise.resolve(null)
+                : fetchWithTimeout(LIVE_FLEET_ALL_URL, { cache: 'no-store' }, 5000).catch(() => null)
         ]);
 
         const rawUsers = (usersRes && usersRes.ok) ? (await usersRes.json() || {}) : {};
-        const rawLive = (liveRes && liveRes.ok) ? (await liveRes.json() || {}) : {};
+        const rawLive = isRadarPowerSaveMode
+            ? (window.latestOnlineRosterCache || {})
+            : ((liveRes && liveRes.ok) ? (await liveRes.json() || {}) : {});
         const now = Date.now();
 
         const mergedMap = {};

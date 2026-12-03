@@ -1745,6 +1745,8 @@ let onlineRosterPollTimer = null;
 let onlineRosterHeartbeatTimer = null;
 let isFetchingOnlineRoster = false;
 let lastOnlineRosterHeartbeatAt = 0;
+// 📡 共用記憶體快取：保存最近一次抓回來的 online_roster 時間戳記（供左上角名單與「管理使用者」共用，零額外 Firebase 讀取）
+window.latestOnlineRosterCache = window.latestOnlineRosterCache || {};
 // 使用 Firebase RTDB 已開放讀寫權限的 /system_config/users 作為正式使用者權限節點（並同步寫入 live_fleet/{uid} 確保多端點一致）
 const FLEET_USERS_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app/system_config/users';
 const FLEET_USERS_ALL_URL = `${FLEET_USERS_BASE_URL}.json`;
@@ -2276,6 +2278,50 @@ function getFleetStaleStatus(updatedAt, now = Date.now()) {
     return { isStale, isOver30s, isExceededMaxMinutes, staleMinutes, staleText, elapsedMs };
 }
 
+// 🕒 共用時間戳記取得函式：合併既有記錄時間與記憶體快取 online_roster 最新心跳（不發送任何額外網路請求）
+function getSharedFleetHeartbeatTimestamp(devId, fallbackTs = 0) {
+    const baseTs = Number(fallbackTs || 0) || 0;
+    const cachedTs = (devId && window.latestOnlineRosterCache && window.latestOnlineRosterCache[devId])
+        ? (Number(window.latestOnlineRosterCache[devId].updatedAt) || 0)
+        : 0;
+    return Math.max(baseTs, cachedTs);
+}
+
+// 🟢⚪ 共用時間差與休眠狀態判定函式（左上角在線名單與「管理使用者」列表共用，確保顯示 100% 同步）
+function formatUnifiedFleetTimeAndSleepStatus(updatedAt, now = Date.now(), isBlocked = false) {
+    const ts = Number(updatedAt || 0) || 0;
+    const isOnline = isFleetHeartbeatOnline(ts, now, isBlocked);
+    const staleInfo = getFleetStaleStatus(ts, now);
+    const isStale = Boolean(isOnline && staleInfo.isStale);
+    const elapsedSec = Math.max(0, Math.floor((now - ts) / 1000));
+
+    let label = '在線';
+    if (isOnline) {
+        label = isStale ? `${staleInfo.staleMinutes}分前・休眠` : '在線';
+    } else if (!ts) {
+        label = '無紀錄';
+    } else if (elapsedSec < 60) {
+        label = '剛剛';
+    } else if (elapsedSec < 3600) {
+        label = `${Math.max(1, Math.floor(elapsedSec / 60))}分前`;
+    } else if (elapsedSec < 86400) {
+        label = `${Math.floor(elapsedSec / 3600)}小時前`;
+    } else {
+        label = `${Math.floor(elapsedSec / 86400)}天前`;
+    }
+
+    const statusDot = (isOnline && !isStale) ? '🟢' : '⚪';
+    return {
+        isOnline,
+        isStale,
+        staleMinutes: staleInfo.staleMinutes,
+        staleText: staleInfo.staleText,
+        statusDot,
+        label,
+        elapsedMs: staleInfo.elapsedMs
+    };
+}
+
 // 🧭 依隊友實際移動方位角減去地圖旋轉角 (map.getBearing()) 與車模基準角，平滑旋轉隊友車標
 function applyFleetMarkerHeadingRotation(el, worldHeadingDeg, peerCarType = 'garbage_yellow', immediate = false) {
     if (!el || typeof worldHeadingDeg !== 'number' || !isFinite(worldHeadingDeg)) return;
@@ -2687,6 +2733,7 @@ async function uploadMyOnlineRosterHeartbeat(force = false) {
         updatedAt: now,
         isDev
     };
+    window.latestOnlineRosterCache[fleetDeviceId] = lightPayload;
 
     try {
         await fetchWithTimeout(`${ONLINE_ROSTER_BASE_URL}/${encodeURIComponent(fleetDeviceId)}.json?print=silent`, {
@@ -2738,11 +2785,19 @@ async function fetchAndRenderOnlineRoster() {
         const data = await res.json();
         const now = Date.now();
         const nextOnlineMembers = [];
+        const nextRosterCache = {};
 
         if (data && typeof data === 'object') {
             Object.entries(data).forEach(([devId, info]) => {
-                if (!info || devId === fleetDeviceId) return;
+                if (!info || typeof info !== 'object') return;
                 const updatedAt = Number(info.updatedAt) || 0;
+                nextRosterCache[devId] = {
+                    name: String(info.name || '').trim(),
+                    speed: Number(info.speed) || 0,
+                    updatedAt,
+                    isDev: Boolean(info.isDev)
+                };
+                if (devId === fleetDeviceId) return;
                 const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
                 const isBlocked = Boolean(cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
                 const isHidden = Boolean(cloudUserRecord?.hiddenFromRadar === true);
@@ -2761,6 +2816,7 @@ async function fetchAndRenderOnlineRoster() {
                 });
             });
         }
+        window.latestOnlineRosterCache = nextRosterCache;
 
         nextOnlineMembers.sort((a, b) => {
             if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
@@ -2768,6 +2824,11 @@ async function fetchAndRenderOnlineRoster() {
         });
         onlineFleetMembersList = nextOnlineMembers;
         renderOnlineFleetListUI();
+        // 若「管理使用者」視窗正開著，直接用記憶體中的共用快取重繪，零額外流量且即時同步時間／休眠狀態
+        const adminUsersModalEl = document.getElementById('adminFleetUsersModal');
+        if (adminUsersModalEl && !adminUsersModalEl.classList.contains('hidden') && typeof renderAdminFleetUsersCardsFromMap === 'function') {
+            renderAdminFleetUsersCardsFromMap(allCloudFleetUsersMap || {});
+        }
     } catch (e) {
         const now = Date.now();
         pruneOfflineFleetMarkers(now);

@@ -3,10 +3,11 @@
 // Firebase 雲端路線庫（shared_routes / pending_routes）、全自動車隊即時雷達（live_fleet）、背景保活與前景 GPS 自救看門狗
 // ==========================================
 
-// --- 8.5 ☁️ 車隊雲端路線共享 (雙節點：正式庫 shared_routes ＆ 待審核區 pending_routes ＋ 管理員審核) ---
+// --- 8.5 ☁️ 車隊雲端路線共享（改接 Google Apps Script Web App API，完全停止 Firebase RTDB 路線讀寫以節省流量） ---
 const FIREBASE_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app';
-const FIREBASE_ROUTES_URL = `${FIREBASE_BASE_URL}/shared_routes.json`;
-const FIREBASE_PENDING_URL = `${FIREBASE_BASE_URL}/pending_routes.json`;
+const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbxpUiG76dPOIJK4bCOC6KRd-lKr4niG0Aaz1AXDRSn7zUTjDRG9kBbrogDs3n4h1eR3/exec';
+const GAS_ROUTES_GET_TIMEOUT_MS = 15000;
+const GAS_ROUTES_POST_TIMEOUT_MS = 20000;
 
 const cloudRoutesModal = document.getElementById('cloudRoutesModal');
 const cloudRoutesList = document.getElementById('cloudRoutesList');
@@ -27,8 +28,7 @@ let currentCloudTab = 'shared'; // 'shared' | 'pending'
 let lastToastedUpdateSignature = '';
 let isCheckingCloudUpdatesBg = false;
 
-// 🛡️ Firebase 節流與本機快取優先控制（避免反覆整包下載 shared_routes.json 與 Permission Denied 無限重試）
-const FIREBASE_ROUTES_VERSION_URL = `${FIREBASE_BASE_URL}/system_config/routesUpdatedAt.json`;
+// 🛡️ 雲端路線庫本機快取優先與節流控制（完全改走 GAS Web App API，不存取 Firebase RTDB）
 const STORAGE_KEY_CLOUD_ROUTES_TS = 'yingge_cloud_routes_synced_ts_v1';
 const STORAGE_KEY_CLOUD_ROUTES_SHALLOW = 'yingge_cloud_routes_shallow_sig_v1';
 const CLOUD_ROUTES_CACHE_TTL_MS = 5 * 60 * 1000;      // 記憶體快取有效期 5 分鐘
@@ -108,13 +108,6 @@ function isCloudRoutesMetaUnchanged(meta, localTs, localShallow) {
 function bumpCloudRoutesVersionTimestamp() {
     const ts = Date.now();
     markCloudRoutesSyncSignature(ts);
-    try {
-        fetchWithTimeout(`${FIREBASE_BASE_URL}/system_config.json?print=silent`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ routesUpdatedAt: ts })
-        }, 4000).catch(() => {});
-    } catch (e) {}
 }
 
 // 💾 雲端路線庫本機持久快取（IndexedDB）：支援儲存約 6~10MB 整包路線列表，跨重整開啟雲端路線庫免重複下載 shared_routes.json
@@ -176,29 +169,119 @@ const CloudRoutesIDB = (() => {
     return { load, save };
 })();
 
-async function fetchCloudRoutesLightweightMeta() {
-    let remoteTs = '';
-    let remoteShallowSig = '';
-    const [tsRes, shallowRes] = await Promise.all([
-        fetchWithTimeout(FIREBASE_ROUTES_VERSION_URL, { cache: 'no-store' }, 6000).catch(() => null),
-        fetchWithTimeout(`${FIREBASE_ROUTES_URL}?shallow=true`, { cache: 'no-store' }, 6000).catch(() => null)
-    ]);
-    if ((tsRes && (tsRes.status === 401 || tsRes.status === 403 || tsRes.status === 423)) ||
-        (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423))) {
-        firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
-        return { blocked: true, remoteTs: '', remoteShallowSig: '' };
+function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
+    if (!rawItem || typeof rawItem !== 'object') return null;
+    let src = rawItem;
+    if (typeof rawItem.route === 'string') {
+        try { src = { ...rawItem, ...JSON.parse(rawItem.route) }; } catch (e) {}
+    } else if (rawItem.route && typeof rawItem.route === 'object') {
+        src = { ...rawItem, ...rawItem.route };
+    } else if (typeof rawItem.data === 'string') {
+        try { src = { ...rawItem, ...JSON.parse(rawItem.data) }; } catch (e) {}
+    } else if (rawItem.data && typeof rawItem.data === 'object' && !Array.isArray(rawItem.data)) {
+        src = { ...rawItem, ...rawItem.data };
     }
-    if (tsRes && tsRes.ok) {
-        const tsVal = await tsRes.json();
-        if (tsVal) remoteTs = String(tsVal);
+
+    const parseJsonField = (val, fallback) => {
+        if (typeof val === 'string') {
+            try { return JSON.parse(val); } catch (e) { return fallback; }
+        }
+        return val !== undefined ? val : fallback;
+    };
+
+    const points = parseJsonField(src.points, []);
+    const name = String(src.name || '').trim();
+    if (!name || !Array.isArray(points) || points.length < 2) return null;
+
+    const events = parseJsonField(src.events, []);
+    const callouts = parseJsonField(src.callouts, []);
+    const brushStrokes = parseJsonField(src.brushStrokes, []);
+    const customPins = parseJsonField(src.customPins, []);
+    const textLabels = parseJsonField(src.textLabels, []);
+    const daySegments = parseJsonField(src.daySegments, []);
+    const autoChainConfig = parseJsonField(src.autoChainConfig, null);
+    const resolvedKey = String(src.firebaseKey || src.routeId || src.id || fallbackKey || '').trim();
+
+    return {
+        ...src,
+        firebaseKey: resolvedKey,
+        name,
+        points,
+        events: Array.isArray(events) ? events : [],
+        callouts: Array.isArray(callouts) ? callouts : [],
+        brushStrokes: Array.isArray(brushStrokes) ? brushStrokes : [],
+        customPins: Array.isArray(customPins) ? customPins : [],
+        textLabels: Array.isArray(textLabels) ? textLabels : [],
+        daySegments: Array.isArray(daySegments) ? daySegments : [],
+        autoChainConfig: (autoChainConfig && typeof autoChainConfig === 'object') ? autoChainConfig : null
+    };
+}
+
+// ☁️ 透過 GAS Web App 讀取雲端路線清單（自動跟隨 302 重導向，不存取 Firebase RTDB）
+async function fetchGasCloudRoutes(bucket = 'shared') {
+    const url = `${GAS_CLOUD_ROUTES_URL}?action=list&bucket=${encodeURIComponent(bucket)}`;
+    const res = await fetchWithTimeout(url, {
+        method: 'GET',
+        cache: 'no-store',
+        redirect: 'follow'
+    }, GAS_ROUTES_GET_TIMEOUT_MS);
+    if (!res.ok) throw new Error(`GAS GET HTTP ${res.status}`);
+    const text = await res.text();
+    let parsed;
+    try {
+        parsed = text ? JSON.parse(text) : {};
+    } catch (e) {
+        throw new Error('GAS 回傳格式非有效 JSON');
     }
-    if (shallowRes && shallowRes.ok) {
-        const shallowObj = await shallowRes.json();
-        remoteShallowSig = (shallowObj && typeof shallowObj === 'object')
-            ? Object.keys(shallowObj).sort().join(',')
-            : '';
+    if (parsed && parsed.ok === false) {
+        throw new Error(parsed.error || parsed.message || 'GAS 雲端路線庫回傳錯誤');
     }
-    return { blocked: false, remoteTs, remoteShallowSig };
+
+    let rawList = [];
+    if (Array.isArray(parsed?.routes)) {
+        rawList = parsed.routes;
+    } else if (Array.isArray(parsed?.data)) {
+        rawList = parsed.data;
+    } else if (Array.isArray(parsed)) {
+        rawList = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+        const candidateObj = (parsed.routes && typeof parsed.routes === 'object') ? parsed.routes : parsed;
+        rawList = Object.entries(candidateObj)
+            .filter(([, val]) => val && typeof val === 'object')
+            .map(([k, val]) => ({ ...val, firebaseKey: val.firebaseKey || k }));
+    }
+
+    const normalized = rawList
+        .map((item, idx) => normalizeGasRouteRecord(item, `gas_${idx}`))
+        .filter(Boolean);
+
+    if (bucket === 'pending') {
+        return normalized.filter(r => r.bucket === 'pending' || r.status === 'pending');
+    }
+    return normalized.filter(r => r.bucket !== 'pending' && r.status !== 'pending');
+}
+
+// ☁️ 透過 GAS Web App 寫入／刪除雲端路線（使用 text/plain;charset=utf-8 避免 CORS 預檢失敗，並自動跟隨 302 重導向）
+async function postGasCloudRouteAction(payloadObj) {
+    const res = await fetchWithTimeout(GAS_CLOUD_ROUTES_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        redirect: 'follow',
+        body: JSON.stringify(payloadObj)
+    }, GAS_ROUTES_POST_TIMEOUT_MS);
+    if (!res.ok) throw new Error(`GAS POST HTTP ${res.status}`);
+    const text = await res.text();
+    if (!text) return { ok: true };
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch (e) {
+        throw new Error('GAS 寫入回傳非有效 JSON');
+    }
+    if (parsed && parsed.ok === false) {
+        throw new Error(parsed.error || parsed.message || 'GAS 雲端寫入失敗');
+    }
+    return parsed;
 }
 
 function getRouteTimestampKey(r) {
@@ -311,52 +394,17 @@ function syncRouteUpdateBadgesAndAllBar(shouldShowTopToast = false) {
     return updatableList;
 }
 
-// 背景輕量比對雲端路線庫版本（本機快取優先：僅先讀取 ~13 bytes 版本戳與 shallow key 清單，確實有異動才下載整包路線）
+// 背景比對雲端路線庫版本（改走 GAS Web App API，完全停止 Firebase RTDB 路線下載）
 async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, forceCheck = false) {
     if (!navigator.onLine || isCheckingCloudUpdatesBg) return;
     if (document.visibilityState === 'hidden') return;
     const now = Date.now();
-    if (now < firebaseRoutesBlockedUntil) return;
     if (!forceCheck && (now - lastCloudBgCheckAt < CLOUD_BG_CHECK_COOLDOWN_MS)) return;
 
     isCheckingCloudUpdatesBg = true;
     lastCloudBgCheckAt = now;
     try {
-        // 1. 優先比對超輕量版本戳（routesUpdatedAt）與 shallow key 清單，未變更時零下載路線座標
-        let remoteTs = '';
-        let remoteShallowSig = '';
-        if (!forceCheck && Array.isArray(savedRoutes) && savedRoutes.length > 0) {
-            const [tsRes, shallowRes] = await Promise.all([
-                fetchWithTimeout(FIREBASE_ROUTES_VERSION_URL, { cache: 'no-store' }, 4000).catch(() => null),
-                fetchWithTimeout(`${FIREBASE_ROUTES_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null)
-            ]);
-            if (tsRes && (tsRes.status === 401 || tsRes.status === 403 || tsRes.status === 423)) {
-                firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
-                return;
-            }
-            if (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423)) {
-                firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
-                return;
-            }
-            if (tsRes && tsRes.ok) {
-                const tsVal = await tsRes.json();
-                if (tsVal) remoteTs = String(tsVal);
-            }
-            if (shallowRes && shallowRes.ok) {
-                const shallowObj = await shallowRes.json();
-                remoteShallowSig = (shallowObj && typeof shallowObj === 'object')
-                    ? Object.keys(shallowObj).sort().join(',')
-                    : '';
-            }
-            const localSyncedTs = cachedCloudRoutesRemoteTs || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
-            const localShallowSig = cachedCloudRoutesShallowSig || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
-            if (isCloudRoutesMetaUnchanged({ blocked: false, remoteTs, remoteShallowSig }, localSyncedTs, localShallowSig)) {
-                // 雲端路線無任何異動，直接沿用本機路線，完全免下載大型座標資料
-                return;
-            }
-        }
-
-        const rawShared = await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
+        const rawShared = await fetchGasCloudRoutes('shared');
         rawShared.sort((a, b) => {
             const tA = getRouteUpdatedAt(a);
             const tB = getRouteUpdatedAt(b);
@@ -364,14 +412,13 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
         });
         cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
         lastCloudRoutesFetchAt = Date.now();
-        const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
-        const syncedTs = remoteTs || '';
-        const syncedShallow = remoteShallowSig || computedShallowSig;
-        markCloudRoutesSyncSignature(syncedTs, syncedShallow);
+        const computedShallowSig = rawShared.map(r => r.firebaseKey || r.routeId).filter(Boolean).sort().join(',');
+        const syncedTs = String(lastCloudRoutesFetchAt);
+        markCloudRoutesSyncSignature(syncedTs, computedShallowSig);
         await CloudRoutesIDB.save({
             savedAt: lastCloudRoutesFetchAt,
             remoteTs: syncedTs,
-            shallowSig: syncedShallow,
+            shallowSig: computedShallowSig,
             sharedRoutes: cachedCloudRoutes,
             pendingRoutes: cachedPendingRoutes
         });
@@ -509,23 +556,6 @@ function askUploadConflictChoice(existingRoute, localRoute) {
     });
 }
 
-async function fetchRawFirebaseList(url) {
-    if (Date.now() < firebaseRoutesBlockedUntil) {
-        throw new Error('HTTP 403');
-    }
-    const res = await fetchWithTimeout(url, { cache: 'no-store' }, 5000);
-    if (res.status === 401 || res.status === 403 || res.status === 423) {
-        firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
-        throw new Error(`HTTP ${res.status}`);
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!data || typeof data !== 'object') return [];
-    return Object.entries(data)
-        .map(([firebaseKey, val]) => ({ ...val, firebaseKey }))
-        .filter(item => item && item.name && Array.isArray(item.points) && item.points.length >= 2);
-}
-
 async function publishRouteToSharedDB(payload, overwriteMode = true, options = {}) {
     if (!isAdminUnlocked) {
         throw new Error('PERMISSION_DENIED_ADMIN_REQUIRED');
@@ -533,7 +563,7 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
 
     const sharedList = (cachedCloudRoutes.length > 0 && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS))
         ? cachedCloudRoutes
-        : await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
+        : await fetchGasCloudRoutes('shared');
     const cleanTargetName = (payload.name || '').replace(/^\[待審預覽\]\s*/, '').trim();
     const targetMatches = sharedList.filter(item =>
         (payload.routeId && item.routeId && item.routeId === payload.routeId) ||
@@ -552,10 +582,12 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
     delete cleanPayload.targetRouteId;
     delete cleanPayload.isPendingPreview;
     delete cleanPayload.hasLocalEdit;
+    cleanPayload.bucket = 'shared';
+    cleanPayload.status = 'shared';
 
-    if (overwriteMode && targetMatches.length > 0) {
+    const isOverwritingExisting = Boolean(overwriteMode && targetMatches.length > 0);
+    if (isOverwritingExisting) {
         const primaryMatch = targetMatches[0];
-        const primaryKey = primaryMatch.firebaseKey;
         const maxExistingCloudVer = targetMatches.reduce((maxV, item) => Math.max(maxV, getRouteVersion(item)), 1);
         const payloadBaseVer = getRouteBaseVersion(payload);
 
@@ -579,20 +611,6 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         cleanPayload.uploadedAt = nowIso;
         cleanPayload.uploadedAtText = uploadedAtText;
         cleanPayload.date = uploadedAtText;
-
-        const putRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/shared_routes/${primaryKey}.json?print=silent`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(cleanPayload)
-        }, 5000);
-        if (!putRes.ok) throw new Error(`PUT HTTP ${putRes.status}`);
-
-        // 清理其餘重複的舊節點
-        for (let i = 1; i < targetMatches.length; i++) {
-            try {
-                await fetchWithTimeout(`${FIREBASE_BASE_URL}/shared_routes/${targetMatches[i].firebaseKey}.json`, { method: 'DELETE' }, 5000);
-            } catch (e) {}
-        }
     } else {
         cleanPayload.routeId = cleanPayload.routeId || payload.targetRouteId || generateRouteId();
         cleanPayload.routeVersion = 1;
@@ -601,16 +619,18 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         cleanPayload.uploadedAt = cleanPayload.uploadedAt || nowIso;
         cleanPayload.uploadedAtText = cleanPayload.uploadedAtText || uploadedAtText;
         cleanPayload.date = cleanPayload.date || uploadedAtText;
-
-        const postRes = await fetchWithTimeout(FIREBASE_ROUTES_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(cleanPayload)
-        }, 5000);
-        if (!postRes.ok) throw new Error(`POST HTTP ${postRes.status}`);
     }
 
-    // 同步將本機 localStorage / localforage 中對應的路線原地更新為剛發布的最新版本（包含同步更新 baseVersion 為新版本）
+    // 寫入 GAS Web App API（網路失敗直接拋錯中止，絕不更動本機路線）
+    await postGasCloudRouteAction({
+        ...cleanPayload,
+        action: 'save',
+        bucket: 'shared',
+        overwrite: isOverwritingExisting,
+        route: cleanPayload
+    });
+
+    // 寫入成功後，才同步更新本機對應路線版本與快取
     for (let i = savedRoutes.length - 1; i >= 0; i--) {
         if (savedRoutes[i]?.isPendingPreview) {
             savedRoutes.splice(i, 1);
@@ -663,10 +683,10 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
     }
 
     try {
-        // 1. 優先使用 5 分鐘內之雲端快取清單比對 version，避免每次上傳前都重複下載整包 5MB 路線庫
+        // 1. 優先使用 5 分鐘內之雲端快取清單比對 version，過期則從 GAS 雲端路線庫拉取
         const existingShared = (cachedCloudRoutes.length > 0 && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS))
             ? cachedCloudRoutes
-            : await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
+            : await fetchGasCloudRoutes('shared');
         const conflictMatches = existingShared.filter(item =>
             (item.routeId && item.routeId === r.routeId) ||
             ((item.name || '').trim().toLowerCase() === (r.name || '').trim().toLowerCase())
@@ -785,7 +805,15 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             syncPreviewDetailCardIfVisible();
             alert(`✅ 管理員直通上架成功！\n路線【${finalRouteName}】(v${published.routeVersion}) 已${uploadAction === 'overwrite' ? '覆蓋更新至' : '新增至'}正式雲端路線庫。`);
         } else {
-            // 一般隊員上傳至 pending_routes：不提前竄改本機正式版號，但若已在衝突檢查中確認基於最新雲端版升版，同步對齊目標顯示版本
+            // 一般隊員上傳至待審核區（GAS）：先確認 GAS 寫入成功，再同步更新本機紀錄，網路失敗絕不動本機路線
+            const pendingPayload = { ...payload, bucket: 'pending', status: 'pending' };
+            await postGasCloudRouteAction({
+                ...pendingPayload,
+                action: 'save',
+                bucket: 'pending',
+                route: pendingPayload
+            });
+
             r.routeVersion = nextRouteVersion;
             r.updatedAt = nowTs;
             r.uploadedAt = nowIso;
@@ -793,14 +821,7 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             await persistSavedRoutesToStorage();
             renderHistoryList();
             syncPreviewDetailCardIfVisible();
-
-            const res = await fetchWithTimeout(FIREBASE_PENDING_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            }, 5000);
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            alert(`✅ 已提交至待審核區（pending_routes），待管理員審核確認後發布正式版！\n\n路線名稱：${finalRouteName} (目標版本 v${nextRouteVersion})\n分享隊員：${finalAuthor}\n提交模式：${uploadAction === 'overwrite' ? '🔄 覆蓋更新原路線' : '🆕 新增路線'}`);
+            alert(`✅ 已提交至雲端待審核區，待管理員審核確認後發布正式版！\n\n路線名稱：${finalRouteName} (目標版本 v${nextRouteVersion})\n分享隊員：${finalAuthor}\n提交模式：${uploadAction === 'overwrite' ? '🔄 覆蓋更新原路線' : '🆕 新增路線'}`);
         }
     } catch (err) {
         if (err && err.message === 'USER_CANCELLED_VERSION_CONFLICT') {
@@ -877,7 +898,7 @@ async function fetchPendingRoutesLazy(forceRefresh = false) {
         return;
     }
     try {
-        const rawPending = await fetchRawFirebaseList(FIREBASE_PENDING_URL).catch(() => []);
+        const rawPending = await fetchGasCloudRoutes('pending').catch(() => []);
         rawPending.sort((a, b) => getRouteUpdatedAt(b) - getRouteUpdatedAt(a));
         cachedPendingRoutes = rawPending;
         lastPendingRoutesFetchAt = Date.now();
@@ -944,54 +965,17 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             return;
         }
 
-        // 2. 本機快取優先：不論開窗或手動點「重新整理」，皆先從 IndexedDB／記憶體渲染列表並比對輕量版本戳＋shallow key；
-        //    無變更即直接 return 使用本機快取，絕不重複下載 6.8 MB 整包！
-        let checkedMeta = null;
-        if (!bypassVersionCheck && cachedCloudRoutes.length > 0) {
+        // 2. 本機快取優先：若未強制重新整理且快取在有效期內，直接呈現快取清單
+        if (!bypassVersionCheck && !forceRefresh && cachedCloudRoutes.length > 0) {
             if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
             syncRouteUpdateBadgesAndAllBar(false);
             renderCloudRoutesList();
-
-            if (!forceRefresh && (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS)) {
+            if (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS) {
                 return;
-            }
-            if (Date.now() < firebaseRoutesBlockedUntil) {
-                return;
-            }
-            refreshCloudIcon?.classList.add('fa-spin');
-            try {
-                checkedMeta = await fetchCloudRoutesLightweightMeta();
-                if (checkedMeta.blocked) return;
-                const localSyncedTs = cachedCloudRoutesRemoteTs || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_TS) || '';
-                const localShallowSig = cachedCloudRoutesShallowSig || localStorage.getItem(STORAGE_KEY_CLOUD_ROUTES_SHALLOW) || '';
-                if (isCloudRoutesMetaUnchanged(checkedMeta, localSyncedTs, localShallowSig)) {
-                    lastCloudRoutesFetchAt = Date.now();
-                    const keptTs = checkedMeta.remoteTs || localSyncedTs;
-                    const keptShallow = checkedMeta.remoteShallowSig || localShallowSig;
-                    markCloudRoutesSyncSignature(keptTs, keptShallow);
-                    await CloudRoutesIDB.save({
-                        savedAt: lastCloudRoutesFetchAt,
-                        remoteTs: keptTs,
-                        shallowSig: keptShallow,
-                        sharedRoutes: cachedCloudRoutes,
-                        pendingRoutes: cachedPendingRoutes
-                    });
-                    if (forceRefresh) {
-                        cloudCountBadge.innerText = `✅ 目前已是最新路線（共 ${cachedCloudRoutes.length} 條）`;
-                        if (currentCloudTab === 'pending') {
-                            await fetchPendingRoutesLazy(true);
-                        }
-                    }
-                    return;
-                }
-            } catch (e) {
-                return;
-            } finally {
-                refreshCloudIcon?.classList.remove('fa-spin');
             }
         }
 
-        cloudCountBadge.innerText = '⏳ 正在連線雲端資料庫...';
+        cloudCountBadge.innerText = '⏳ 正在連線 Google 雲端路線庫...';
         importAllCloudBtn.classList.add('hidden');
         refreshCloudIcon?.classList.add('fa-spin');
         if (cachedCloudRoutes.length === 0) {
@@ -1003,20 +987,14 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
         }
 
         try {
-            // 若上方已取得輕量 meta 則直接複用，不再重複請求；否則先取得輕量 meta 再下載 shared_routes.json，
-            // 避免 6.8 MB 併發下載搶頻寬造成 meta 逾時寫入假時間戳
-            const meta = checkedMeta || await fetchCloudRoutesLightweightMeta().catch(() => ({ blocked: false, remoteTs: '', remoteShallowSig: '' }));
-            if (meta.blocked) return;
-
-            const rawShared = await fetchRawFirebaseList(FIREBASE_ROUTES_URL);
+            const rawShared = await fetchGasCloudRoutes('shared');
 
             rawShared.sort((a, b) => getRouteUpdatedAt(b) - getRouteUpdatedAt(a));
             cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
             lastCloudRoutesFetchAt = Date.now();
-            const computedShallowSig = rawShared.map(r => r.firebaseKey).filter(Boolean).sort().join(',');
-            const syncedTs = meta.remoteTs || '';
-            const syncedShallow = meta.remoteShallowSig || computedShallowSig;
-            markCloudRoutesSyncSignature(syncedTs, syncedShallow);
+            const computedShallowSig = rawShared.map(r => r.firebaseKey || r.routeId).filter(Boolean).sort().join(',');
+            const syncedTs = String(lastCloudRoutesFetchAt);
+            markCloudRoutesSyncSignature(syncedTs, computedShallowSig);
 
             if (currentCloudTab === 'pending') {
                 await fetchPendingRoutesLazy(true);
@@ -1026,7 +1004,7 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             await CloudRoutesIDB.save({
                 savedAt: lastCloudRoutesFetchAt,
                 remoteTs: syncedTs,
-                shallowSig: syncedShallow,
+                shallowSig: computedShallowSig,
                 sharedRoutes: cachedCloudRoutes,
                 pendingRoutes: cachedPendingRoutes
             });
@@ -1036,15 +1014,17 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             renderCloudRoutesList();
         } catch (err) {
             console.error('讀取雲端路線失敗:', err);
-            cloudCountBadge.innerText = '❌ 讀取失敗';
+            cloudCountBadge.innerText = '❌ 連線失敗';
             importAllCloudBtn.classList.add('hidden');
-            cloudRoutesList.innerHTML = `
-                <div class="text-center text-gray-400 py-14">
-                    <i class="fa-solid fa-triangle-exclamation text-3xl mb-3 text-amber-500"></i>
-                    <p class="text-sm font-extrabold text-gray-600">無法讀取雲端路線庫</p>
-                    <p class="text-xs text-gray-400 mt-1">請確認網路連線正常，再點擊右上角重新整理</p>
-                </div>`;
-            alert('❌ 無法連線至雲端路線庫（連線逾時或網路不穩），請稍後再試！');
+            if (cachedCloudRoutes.length === 0) {
+                cloudRoutesList.innerHTML = `
+                    <div class="text-center text-gray-400 py-14">
+                        <i class="fa-solid fa-triangle-exclamation text-3xl mb-3 text-amber-500"></i>
+                        <p class="text-sm font-extrabold text-gray-600">無法連線至雲端路線庫</p>
+                        <p class="text-xs text-gray-400 mt-1">請確認網路連線正常，再點擊右上角重新整理（本機路線不受影響）</p>
+                    </div>`;
+            }
+            alert('❌ 無法連線至雲端路線庫（連線逾時或網路不穩），本機路線不受影響，請稍後再試！');
         } finally {
             refreshCloudIcon?.classList.remove('fa-spin');
         }
@@ -1082,8 +1062,13 @@ async function approvePendingRoute(pendingIdx, btnEl) {
             targetRouteId: resolvedTargetId
         };
         const published = await publishRouteToSharedDB(payloadToPublish, true);
-        const delRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/pending_routes/${pr.firebaseKey}.json`, { method: 'DELETE' }, 5000);
-        if (!delRes.ok) throw new Error(`DELETE pending HTTP ${delRes.status}`);
+        await postGasCloudRouteAction({
+            action: 'delete',
+            bucket: 'pending',
+            routeId: pr.routeId || '',
+            id: pr.id || '',
+            firebaseKey: pr.firebaseKey || ''
+        }).catch(() => {});
 
         showNavAlert('✅', `已核准並發布「${cleanName}」(v${published.routeVersion})，並自動清除待審紀錄！`, 'bg-emerald-600');
         await fetchCloudRoutes();
@@ -1285,11 +1270,14 @@ async function approveAndPublishReviewedPendingRoute() {
 
         const published = await publishRouteToSharedDB(payloadToPublish, true);
 
-        // 3. 寫入成功後，自動呼叫 Firebase 刪除 pending_routes/${reviewingPendingId}，將該筆待審紀錄從待審區移除
-        const delRes = await fetchWithTimeout(`${FIREBASE_BASE_URL}/pending_routes/${pendingKeyToDelete}.json`, {
-            method: 'DELETE'
-        }, 5000);
-        if (!delRes.ok) throw new Error(`DELETE pending HTTP ${delRes.status}`);
+        // 3. 寫入成功後，呼叫 GAS 刪除待審紀錄
+        await postGasCloudRouteAction({
+            action: 'delete',
+            bucket: 'pending',
+            routeId: reviewingPendingRoute?.routeId || '',
+            id: reviewingPendingRoute?.id || '',
+            firebaseKey: pendingKeyToDelete || ''
+        }).catch(() => {});
 
         // 4. publishRouteToSharedDB 已同步透過 upsertLocalRouteFromCloud + persistSavedRoutesToStorage 將管理員本機 localStorage 對應路線原地更新為剛發布的最新版本
         renderHistoryList();
@@ -1332,10 +1320,13 @@ async function rejectReviewedPendingRoute() {
     if (btnApproveAndPublishReview) btnApproveAndPublishReview.disabled = true;
 
     try {
-        const res = await fetchWithTimeout(`${FIREBASE_BASE_URL}/pending_routes/${pendingKeyToDelete}.json`, {
-            method: 'DELETE'
-        }, 5000);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await postGasCloudRouteAction({
+            action: 'delete',
+            bucket: 'pending',
+            routeId: reviewingPendingRoute?.routeId || '',
+            id: reviewingPendingRoute?.id || '',
+            firebaseKey: pendingKeyToDelete || ''
+        });
 
         // 清除本機若曾殘留的舊版待審預覽項目
         let removedLegacyPreview = false;
@@ -1383,8 +1374,13 @@ async function rejectPendingRoute(pendingIdx, btnEl) {
     }
 
     try {
-        const res = await fetchWithTimeout(`${FIREBASE_BASE_URL}/pending_routes/${pr.firebaseKey}.json`, { method: 'DELETE' }, 5000);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await postGasCloudRouteAction({
+            action: 'delete',
+            bucket: 'pending',
+            routeId: pr.routeId || '',
+            id: pr.id || '',
+            firebaseKey: pr.firebaseKey || ''
+        });
         showNavAlert('🗑️', `已駁回刪除待審核路線【${pr.name}】`, 'bg-rose-600');
         await fetchCloudRoutes();
     } catch (err) {
@@ -1409,8 +1405,13 @@ async function deleteSharedCloudRoute(sharedIdx, btnEl) {
     }
 
     try {
-        const res = await fetchWithTimeout(`${FIREBASE_BASE_URL}/shared_routes/${cr.firebaseKey}.json`, { method: 'DELETE' }, 5000);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await postGasCloudRouteAction({
+            action: 'delete',
+            bucket: 'shared',
+            routeId: cr.routeId || '',
+            id: cr.id || '',
+            firebaseKey: cr.firebaseKey || ''
+        });
         bumpCloudRoutesVersionTimestamp();
         alert(`🗑️ 已從正式雲端路線庫刪除【${cr.name}】。`);
         await fetchCloudRoutes(true, true);

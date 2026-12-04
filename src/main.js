@@ -149,13 +149,8 @@ if (map.loaded()) {
     } else if (cloudCfg.enableFleetRadar !== false && fleetUserName && !isDeviceRestrictedByGatekeeper()) {
         startFleetRadarSystem();
     }
-    if (typeof checkCloudRouteUpdatesInBackground === 'function') {
-        checkCloudRouteUpdatesInBackground(true);
-    }
+    // 雲端路線庫（GAS action=list）已改為按需載入（Lazy Load），開啟／重整頁面或恢復連線時不再背景自動全量下載
     window.addEventListener('online', () => {
-        if (typeof checkCloudRouteUpdatesInBackground === 'function') {
-            checkCloudRouteUpdatesInBackground(true);
-        }
         checkMyFleetUserAccessStatus();
     });
     // 每 30 秒（僅於前景）自動同步全隊系統參數、全站門禁與角色權限狀態，大幅降低 RTDB 讀取次數

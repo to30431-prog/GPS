@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.46';
+const APP_VERSION = 'v4.49';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.46
+// 確保畫面上所有版本號膠囊同步顯示為 v4.49
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -358,7 +358,7 @@ const FESTIVAL_THEMES = {
 
 const DEFAULT_SYSTEM_CONFIG = {
     radarIntervalSec: 10,
-    rosterIntervalSec: 30,
+    rosterIntervalSec: 40,
     lookAheadDistMeters: 100,
     confirmDistMeters: 45,
     bearingToleranceDeg: 30,
@@ -437,7 +437,7 @@ function normalizeSystemConfig(raw) {
 
     return {
         radarIntervalSec: Math.round(clampNum(src.radarIntervalSec, 2, 300, DEFAULT_SYSTEM_CONFIG.radarIntervalSec)),
-        rosterIntervalSec: Math.round(clampNum(src.rosterIntervalSec, 2, 300, DEFAULT_SYSTEM_CONFIG.rosterIntervalSec)),
+        rosterIntervalSec: Math.round(clampNum(src.rosterIntervalSec, 30, 300, DEFAULT_SYSTEM_CONFIG.rosterIntervalSec)),
         lookAheadDistMeters: clampNum(src.lookAheadDistMeters, 20, 600, DEFAULT_SYSTEM_CONFIG.lookAheadDistMeters),
         confirmDistMeters: clampNum(src.confirmDistMeters, 10, 200, DEFAULT_SYSTEM_CONFIG.confirmDistMeters),
         bearingToleranceDeg: clampNum(src.bearingToleranceDeg, 5, 180, DEFAULT_SYSTEM_CONFIG.bearingToleranceDeg),

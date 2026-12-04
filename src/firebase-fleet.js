@@ -395,12 +395,17 @@ function syncRouteUpdateBadgesAndAllBar(shouldShowTopToast = false) {
     return updatableList;
 }
 
-// 背景比對雲端路線庫版本（改走 GAS Web App API，完全停止 Firebase RTDB 路線下載）
+// 背景比對雲端路線庫版本（已改為按需載入 Lazy Load：非強制手動檢查時不再自動呼叫 GAS action=list）
 async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, forceCheck = false) {
+    if (!forceCheck) {
+        if (cachedCloudRoutes.length > 0) {
+            syncRouteUpdateBadgesAndAllBar(false);
+        }
+        return;
+    }
     if (!navigator.onLine || isCheckingCloudUpdatesBg) return;
     if (document.visibilityState === 'hidden') return;
     const now = Date.now();
-    if (!forceCheck && (now - lastCloudBgCheckAt < CLOUD_BG_CHECK_COOLDOWN_MS)) return;
 
     isCheckingCloudUpdatesBg = true;
     lastCloudBgCheckAt = now;
@@ -412,6 +417,7 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
             return tB - tA;
         });
         cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
+        hasFetchedCloudRoutesInSession = true;
         lastCloudRoutesFetchAt = Date.now();
         const computedShallowSig = rawShared.map(r => r.firebaseKey || r.routeId).filter(Boolean).sort().join(',');
         const syncedTs = String(lastCloudRoutesFetchAt);
@@ -889,6 +895,7 @@ adminToggleBtn.onclick = () => {
 };
 
 let isFetchingCloudRoutesNow = false;
+let hasFetchedCloudRoutesInSession = false;
 let lastManualCloudRefreshAt = 0;
 let lastPendingRoutesFetchAt = 0;
 const CLOUD_REFRESH_BTN_COOLDOWN_MS = 30000; // 重新整理按鈕 30 秒防連點冷卻鎖
@@ -966,14 +973,12 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             return;
         }
 
-        // 2. 本機快取優先：若未強制重新整理且快取在有效期內，直接呈現快取清單
-        if (!bypassVersionCheck && !forceRefresh && cachedCloudRoutes.length > 0) {
+        // 2. 工作階段記憶體快取優先（Lazy Load）：本工作階段已透過 GAS 載入過且非手動點擊「重新整理」時，直接顯示記憶體快取清單，不再重複呼叫 action=list
+        if (!bypassVersionCheck && !forceRefresh && hasFetchedCloudRoutesInSession && cachedCloudRoutes.length > 0) {
             if (pendingCountPill) pendingCountPill.innerText = cachedPendingRoutes.length;
             syncRouteUpdateBadgesAndAllBar(false);
             renderCloudRoutesList();
-            if (Date.now() - lastCloudRoutesFetchAt < CLOUD_ROUTES_CACHE_TTL_MS) {
-                return;
-            }
+            return;
         }
 
         cloudCountBadge.innerText = '⏳ 正在連線 Google 雲端路線庫...';
@@ -992,6 +997,7 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
 
             rawShared.sort((a, b) => getRouteUpdatedAt(b) - getRouteUpdatedAt(a));
             cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
+            hasFetchedCloudRoutesInSession = true;
             lastCloudRoutesFetchAt = Date.now();
             const computedShallowSig = rawShared.map(r => r.firebaseKey || r.routeId).filter(Boolean).sort().join(',');
             const syncedTs = String(lastCloudRoutesFetchAt);
@@ -1746,6 +1752,7 @@ let onlineRosterPollTimer = null;
 let onlineRosterHeartbeatTimer = null;
 let isFetchingOnlineRoster = false;
 let lastOnlineRosterHeartbeatAt = 0;
+let lastOnlineRosterFetchAt = 0;
 let activeRadarPollIntervalMs = 0;
 let activeRosterPollIntervalMs = 0;
 // 📡 共用記憶體快取：保存最近一次抓回來的 online_roster 時間戳記（供左上角名單與「管理使用者」共用，零額外 Firebase 讀取）
@@ -1763,8 +1770,9 @@ function getConfiguredRadarIntervalSec() {
 
 function getConfiguredRosterIntervalSec() {
     const raw = Number(typeof systemNavConfig !== 'undefined' ? systemNavConfig.rosterIntervalSec : NaN);
-    const fallback = (typeof DEFAULT_SYSTEM_CONFIG !== 'undefined' && DEFAULT_SYSTEM_CONFIG.rosterIntervalSec) || 30;
-    return (!isNaN(raw) && raw >= 2) ? Math.round(raw) : fallback;
+    const fallback = (typeof DEFAULT_SYSTEM_CONFIG !== 'undefined' && DEFAULT_SYSTEM_CONFIG.rosterIntervalSec) || 40;
+    const base = (!isNaN(raw) && raw >= 30) ? Math.round(raw) : Math.max(30, fallback);
+    return Math.min(300, Math.max(30, base));
 }
 
 window.getEffectiveFleetIntervalStatus = function() {
@@ -2754,9 +2762,10 @@ async function fetchAndRenderFleetRadar() {
 // ==========================================
 async function uploadMyOnlineRosterHeartbeat(force = false) {
     if (!fleetUserName || !fleetDeviceId || !navigator.onLine) return;
+    if (document.hidden || document.visibilityState === 'hidden') return;
     if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
     const now = Date.now();
-    const rosterThrottleMs = Math.max(1500, Math.floor(getConfiguredRosterIntervalSec() * 1000 * 0.65));
+    const rosterThrottleMs = Math.max(30000, getConfiguredRosterIntervalSec() * 1000);
     if (!force && (now - lastOnlineRosterHeartbeatAt) < rosterThrottleMs) return;
     if (now < firebaseRadarBlockedUntil) return;
     lastOnlineRosterHeartbeatAt = now;
@@ -2795,13 +2804,15 @@ function stopOnlineRosterPolling() {
 
 async function fetchAndRenderOnlineRoster() {
     if (!fleetUserName || !navigator.onLine || isFetchingOnlineRoster) return;
-    if (document.visibilityState === 'hidden') return;
+    if (document.hidden || document.visibilityState === 'hidden') return;
     if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
-    // 嚴禁於雷達總開關開啟時重複拉取 online_roster.json；名單關閉時亦直接跳過
-    if (typeof systemNavConfig === 'undefined' || systemNavConfig.enableFleetRadar !== false || !systemNavConfig.showOnlineFleetList) {
+    // 雷達總開關關閉或名單關閉時，完全停止所有 online_roster.json 讀取輪詢
+    if (typeof systemNavConfig === 'undefined' || systemNavConfig.enableFleetRadar === false || !systemNavConfig.showOnlineFleetList) {
+        onlineFleetMembersList = [];
+        renderOnlineFleetListUI();
         return;
     }
-    // 完整繼承「僅開發者可見在線名單」規則：非開發者裝置絕不發送 online_roster.json 輪詢請求
+    // 完整繼承「僅開發者可見在線名單」規則：非開發者裝置絕不發送 online_roster.json 讀取請求
     const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
     if (systemNavConfig.onlineFleetListDevOnly && !isDevMode) {
         onlineFleetMembersList = [];
@@ -2810,8 +2821,11 @@ async function fetchAndRenderOnlineRoster() {
     }
     const reqNow = Date.now();
     if (reqNow < firebaseRadarBlockedUntil) return;
+    const minRosterFetchGapMs = Math.max(30, getConfiguredRosterIntervalSec()) * 1000;
+    if (lastOnlineRosterFetchAt > 0 && (reqNow - lastOnlineRosterFetchAt) < minRosterFetchGapMs) return;
 
     isFetchingOnlineRoster = true;
+    lastOnlineRosterFetchAt = reqNow;
     try {
         const res = await fetchWithTimeout(ONLINE_ROSTER_ALL_URL, { cache: 'no-store' }, 5000);
         if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
@@ -2882,6 +2896,7 @@ function syncFleetRadarAndRosterMode() {
     const blockedByDevOnly = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.onlineFleetListDevOnly && !isDevMode);
     const canRunForeground = Boolean(
         fleetUserName &&
+        !document.hidden &&
         document.visibilityState === 'visible' &&
         (typeof isDeviceRestrictedByGatekeeper !== 'function' || !isDeviceRestrictedByGatekeeper())
     );
@@ -2896,42 +2911,29 @@ function syncFleetRadarAndRosterMode() {
         return;
     }
 
-    // 雷達總開關關閉 -> 立即停止 live_fleet.json 輪詢並清除地圖友車圖示
+    // 雷達總開關關閉 -> 立即停止 live_fleet.json 與所有 online_roster.json 讀取輪詢，並清除地圖友車圖示
     pauseFleetRadarPolling();
+    stopOnlineRosterPolling();
     if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
         Object.keys(fleetLayerGroup).forEach(devId => {
             try { fleetLayerGroup[devId].marker.remove(); } catch (e) {}
             delete fleetLayerGroup[devId];
         });
     }
+    onlineFleetMembersList = [];
+    renderOnlineFleetListUI();
 
-    if (rosterOn) {
-        // 模式二：雷達關閉 ＋ 顯示在線名單開啟 -> 依動態設定秒數走極輕量 online_roster.json（啟動前先 clearInterval 防疊加）
-        stopOnlineRosterPolling();
-        if (canRunForeground) {
-            const rosterIntervalSec = getConfiguredRosterIntervalSec();
-            const rosterIntervalMs = Math.max(2, rosterIntervalSec) * 1000;
-            currentRosterIntervalSec = rosterIntervalSec;
-            activeRosterPollIntervalMs = rosterIntervalMs;
-            uploadMyOnlineRosterHeartbeat(true);
-            onlineRosterHeartbeatTimer = setInterval(() => {
-                if (document.visibilityState !== 'visible') return;
-                uploadMyOnlineRosterHeartbeat(true);
-            }, rosterIntervalMs);
-
-            if (!blockedByDevOnly) {
-                fetchAndRenderOnlineRoster();
-                onlineRosterPollTimer = setInterval(fetchAndRenderOnlineRoster, rosterIntervalMs);
-            } else {
-                onlineFleetMembersList = [];
-                renderOnlineFleetListUI();
-            }
-        }
-    } else {
-        // 模式三：雷達關閉 ＋ 顯示在線名單關閉 -> 兩者皆停、零下載流量並隱藏名單
-        stopOnlineRosterPolling();
-        onlineFleetMembersList = [];
-        renderOnlineFleetListUI();
+    if (rosterOn && canRunForeground) {
+        // 雷達關閉時不再讀取／輪詢 online_roster.json，僅保留極低頻（>= 40 秒）自身在線心跳寫入（?print=silent 零下載）
+        const rosterIntervalSec = Math.max(30, getConfiguredRosterIntervalSec());
+        const heartbeatIntervalMs = Math.max(40, rosterIntervalSec) * 1000;
+        currentRosterIntervalSec = rosterIntervalSec;
+        activeRosterPollIntervalMs = heartbeatIntervalMs;
+        uploadMyOnlineRosterHeartbeat(false);
+        onlineRosterHeartbeatTimer = setInterval(() => {
+            if (document.hidden || document.visibilityState !== 'visible') return;
+            uploadMyOnlineRosterHeartbeat(false);
+        }, heartbeatIntervalMs);
     }
     if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
 }
@@ -3294,10 +3296,10 @@ async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {
 }
 
 document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+    if (!document.hidden && document.visibilityState === 'visible') {
         handlePageForegroundWakeup('visibilitychange');
-    } else if (document.visibilityState === 'hidden') {
-        // 離頁／切背景立即停止車隊雷達與輕量在線名單輪詢／心跳，避免背景無效流量消耗
+    } else if (document.hidden || document.visibilityState === 'hidden') {
+        // 離頁／切背景／鎖屏立即停止車隊雷達與輕量在線名單輪詢／心跳，避免背景無效流量消耗
         pauseFleetRadarPolling();
         stopOnlineRosterPolling();
     }

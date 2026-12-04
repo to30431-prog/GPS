@@ -897,8 +897,9 @@ async function saveBuildingMapPin() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         upsertPinMarkerOnMap(pinId, pinData);
+        upsertPinInLocalCache(pinId, pinData, now);
+        await touchCloudMapPinsMetaUpdatedAt(now);
         closeCreateBuildingPinModal();
-        fetchAndRenderSharedMapPins();
     } catch (err) {
         console.error('上傳社區大樓標記失敗:', err);
         alert('❌ 儲存社區大樓標記失敗（網路不穩或 5 秒連線逾時），請稍後再試！');
@@ -1079,9 +1080,10 @@ async function saveNewSharedMapPin() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         upsertPinMarkerOnMap(pinId, pinData);
+        upsertPinInLocalCache(pinId, pinData, createdAt);
+        await touchCloudMapPinsMetaUpdatedAt(createdAt);
         updateRoadAlertMiniWidgetUI();
         closeCreateMapPinModal();
-        fetchAndRenderSharedMapPins(true);
     } catch (err) {
         console.error('上傳路段警示失敗:', err);
         alert('❌ 新增警示失敗（網路不穩或 5 秒連線逾時），請稍後再試！');
@@ -1250,9 +1252,10 @@ if (btnResolveMapPin) {
             if (activeDistanceGuidePin && activeDistanceGuidePin.id === pinId) {
                 clearPinDistanceGuide();
             }
+            removePinFromLocalCache(pinId, now);
+            await touchCloudMapPinsMetaUpdatedAt(now);
             updateRoadAlertMiniWidgetUI();
             closeViewMapPinModal();
-            fetchAndRenderSharedMapPins();
         } catch (err) {
             console.error('標記路段警示已解除失敗:', err);
             alert('❌ 解除警示失敗（網路不穩或連線逾時），請稍後再試！');
@@ -1317,6 +1320,8 @@ if (btnSaveMapPinBuildingNote) {
             activeViewingMapPin.note = noteText;
             activeViewingMapPin.updatedAt = now;
             upsertPinMarkerOnMap(pinId, updatedPinData);
+            upsertPinInLocalCache(pinId, updatedPinData, now);
+            await touchCloudMapPinsMetaUpdatedAt(now);
             if (viewMapPinTimeText) {
                 viewMapPinTimeText.textContent = formatPinCreatedAt(now);
             }
@@ -1392,9 +1397,11 @@ if (btnDeleteMapPin) {
             if (activeDistanceGuidePin && activeDistanceGuidePin.id === pinId) {
                 clearPinDistanceGuide();
             }
+            const deletedAt = Date.now();
+            removePinFromLocalCache(pinId, deletedAt);
+            await touchCloudMapPinsMetaUpdatedAt(deletedAt);
             updateRoadAlertMiniWidgetUI();
             closeViewMapPinModal();
-            fetchAndRenderSharedMapPins(true);
         } catch (err) {
             console.error('刪除共享地標失敗:', err);
             alert('❌ 移除標記失敗（網路不穩或連線逾時），請稍後再試！');
@@ -1673,18 +1680,20 @@ function upsertPinMarkerOnMap(pinId, pinData) {
     }
 }
 
-// 🛡️ 地標流量優化：照片分離按需載入 ＋ IndexedDB 版本持久快取（含 60 張上限 LRU 保護）＋ 本機文字快取 ＋ shallow=true 差異檢查 ＋ 90 秒低頻輪詢 ＋ 離頁暫停 ＋ 401/403 熔斷
-const MAP_PINS_POLL_INTERVAL_MS = 90000;
+// 🛡️ 地標流量優化：本機優先快取渲染 ＋ 啟動單次輕量 updatedAt 版本戳記比對 ＋ 手動「同步標記」＋ 照片分離按需載入與 IndexedDB LRU 快取 ＋ 停止背景 shallow 輪詢 ＋ 401/403 熔斷
+const MAP_PINS_LOCAL_PRUNE_INTERVAL_MS = 90000;
 const MAP_PINS_MIN_FETCH_GAP_MS = 30000;
-const MAP_PINS_FULL_REFRESH_TTL_MS = 10 * 60 * 1000;
 const STORAGE_KEY_MAP_PINS_META_CACHE = 'yingge_map_pins_meta_cache_v1';
+const MAP_PINS_META_UPDATED_AT_URL = `${FIREBASE_BASE_URL}/system_config/map_pins_meta/updatedAt.json`;
 const MAP_PIN_PHOTO_IDB_NAME = 'yingge_pin_photos_idb_v1';
 const MAP_PIN_PHOTO_IDB_STORE = 'photos';
 const MAX_CACHED_PIN_PHOTOS = 60; // 本機圖片持久快取上限（超過自動淘汰最久未讀取項目）
 const mapPinPhotoMemoryCache = new Map();
 let lastMapPinsSyncAt = 0;
 let lastMapPinsFullFetchAt = 0;
-let lastMapPinsShallowSig = '';
+let lastMapPinsMetaUpdatedAt = 0;
+let hasLocalMapPinsCache = false;
+let hasStartedSharedMapPinsSystem = false;
 let mapPinsBlockedUntil = 0;
 
 function makeMapPinPhotoCacheKey(pinId, versionKey = 'v1') {
@@ -1874,11 +1883,49 @@ async function fetchMapPinPhotoOnDemand(pinId, versionKey = 'v1') {
     }
 }
 
-function saveMapPinsMetaCacheToLocal(rawMapObj) {
+function computeMaxPinTimestamp(rawMapObj) {
+    let maxTs = 0;
+    if (rawMapObj && typeof rawMapObj === 'object') {
+        Object.values(rawMapObj).forEach(p => {
+            if (!p || typeof p !== 'object') return;
+            const ts = Math.max(Number(p.updatedAt || 0), Number(p.createdAt || 0), Number(p.resolvedAt || 0));
+            if (ts > maxTs) maxTs = ts;
+        });
+    }
+    return maxTs;
+}
+
+function loadRawMapPinsLocalCacheObj() {
     try {
-        if (!rawMapObj || typeof rawMapObj !== 'object') return;
+        const raw = localStorage.getItem(STORAGE_KEY_MAP_PINS_META_CACHE);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.pins || typeof parsed.pins !== 'object') return null;
+        return parsed;
+    } catch (e) {
+        return null;
+    }
+}
+
+function getCurrentLocalPinsMapSnapshot() {
+    const cached = loadRawMapPinsLocalCacheObj();
+    if (cached && cached.pins && typeof cached.pins === 'object') {
+        return { ...cached.pins };
+    }
+    const fallback = {};
+    Object.entries(pinsLayerGroup || {}).forEach(([pinId, entry]) => {
+        if (entry && entry.data && typeof entry.data === 'object') {
+            fallback[pinId] = { ...entry.data, id: pinId };
+        }
+    });
+    return fallback;
+}
+
+function saveMapPinsMetaCacheToLocal(rawMapObj, remoteUpdatedAtOverride = 0) {
+    try {
+        const safeObj = (rawMapObj && typeof rawMapObj === 'object') ? rawMapObj : {};
         const stripped = {};
-        Object.entries(rawMapObj).forEach(([k, p]) => {
+        Object.entries(safeObj).forEach(([k, p]) => {
             if (!p || typeof p !== 'object') return;
             const pinId = p.id || k;
             const photoVer = String(p.photoVersion || p.updatedAt || p.createdAt || 'v1');
@@ -1890,20 +1937,52 @@ function saveMapPinsMetaCacheToLocal(rawMapObj) {
             }
             stripped[k] = { ...p, photo: '', hasPhoto: Boolean(p.hasPhoto || hasInlinePhoto), photoVersion: photoVer };
         });
+        const computedMaxTs = computeMaxPinTimestamp(stripped);
+        const effectiveUpdatedAt = Number(remoteUpdatedAtOverride) > 0
+            ? Number(remoteUpdatedAtOverride)
+            : (computedMaxTs > 0 ? computedMaxTs : Date.now());
+        const now = Date.now();
         localStorage.setItem(STORAGE_KEY_MAP_PINS_META_CACHE, JSON.stringify({
-            savedAt: Date.now(),
-            shallowSig: Object.keys(rawMapObj).sort().join(','),
+            savedAt: now,
+            remoteUpdatedAt: effectiveUpdatedAt,
             pins: stripped
         }));
+        hasLocalMapPinsCache = true;
+        lastMapPinsMetaUpdatedAt = effectiveUpdatedAt;
+        lastMapPinsFullFetchAt = now;
+    } catch (e) {}
+}
+
+function upsertPinInLocalCache(pinId, pinData, updatedAtTs = Date.now()) {
+    if (!pinId || !pinData || typeof pinData !== 'object') return;
+    const currentPins = getCurrentLocalPinsMapSnapshot();
+    currentPins[pinId] = { ...pinData, id: pinId };
+    saveMapPinsMetaCacheToLocal(currentPins, updatedAtTs);
+}
+
+function removePinFromLocalCache(pinId, updatedAtTs = Date.now()) {
+    if (!pinId) return;
+    const currentPins = getCurrentLocalPinsMapSnapshot();
+    delete currentPins[pinId];
+    saveMapPinsMetaCacheToLocal(currentPins, updatedAtTs);
+}
+
+async function touchCloudMapPinsMetaUpdatedAt(ts = Date.now()) {
+    const stamp = Number(ts) || Date.now();
+    lastMapPinsMetaUpdatedAt = stamp;
+    try {
+        await fetchWithTimeout(`${MAP_PINS_META_UPDATED_AT_URL}?print=silent`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(stamp)
+        }, 3500);
     } catch (e) {}
 }
 
 function hydrateMapPinsFromLocalCache() {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY_MAP_PINS_META_CACHE);
-        if (!raw) return;
-        const parsed = JSON.parse(raw);
-        if (!parsed || !parsed.pins || typeof parsed.pins !== 'object') return;
+        const parsed = loadRawMapPinsLocalCacheObj();
+        if (!parsed) return false;
         const now = Date.now();
         Object.entries(parsed.pins).forEach(([key, pin]) => {
             if (!pin || typeof pin !== 'object') return;
@@ -1912,41 +1991,72 @@ function hydrateMapPinsFromLocalCache() {
             if (pin.pinType !== 'building' && !isRoadAlertPinActive(pin, now)) return;
             upsertPinMarkerOnMap(pinId, { ...pin, id: pinId });
         });
-        if (typeof parsed.shallowSig === 'string' && parsed.shallowSig) {
-            lastMapPinsShallowSig = parsed.shallowSig;
-        }
+        hasLocalMapPinsCache = true;
+        lastMapPinsMetaUpdatedAt = Number(parsed.remoteUpdatedAt || 0);
         if (typeof parsed.savedAt === 'number' && parsed.savedAt > 0) {
             lastMapPinsFullFetchAt = parsed.savedAt;
         }
-    } catch (e) {}
+        updateRoadAlertMiniWidgetUI();
+        return true;
+    } catch (e) {
+        return false;
+    }
 }
 
-async function fetchAndRenderSharedMapPins(forceFull = false) {
-    if (!navigator.onLine || isFetchingMapPins) return;
-    if (document.visibilityState === 'hidden') return;
-    if (isPowerSaveMapPaused()) return;
+async function fetchAndRenderSharedMapPins(forceFull = false, options = {}) {
+    const isStartupCheck = Boolean(options && options.isStartupCheck);
+    if (!navigator.onLine) return { ok: false, reason: 'offline' };
+    if (isFetchingMapPins) return { ok: false, reason: 'busy' };
+    if (!forceFull && document.visibilityState === 'hidden') return { ok: false, reason: 'hidden' };
+    if (!forceFull && isPowerSaveMapPaused()) return { ok: false, reason: 'powersave' };
     const reqNow = Date.now();
-    if (reqNow < mapPinsBlockedUntil) return;
-    if (!forceFull && (reqNow - lastMapPinsSyncAt < MAP_PINS_MIN_FETCH_GAP_MS)) return;
+    if (!forceFull && reqNow < mapPinsBlockedUntil) return { ok: false, reason: 'blocked' };
+
+    // 非手動強制同步、且非啟動檢查時：本機已有快取則直接沿用本機渲染，不再發送任何 Firebase 請求
+    if (!forceFull && !isStartupCheck && hasLocalMapPinsCache) {
+        pruneExpiredRoadAlertPins();
+        return { ok: true, skipped: true, source: 'local-cache' };
+    }
+    if (!forceFull && !isStartupCheck && (reqNow - lastMapPinsSyncAt < MAP_PINS_MIN_FETCH_GAP_MS)) {
+        return { ok: true, skipped: true };
+    }
 
     isFetchingMapPins = true;
     lastMapPinsSyncAt = reqNow;
     try {
-        // 1. 非強制重整且本機已有快取（含跨重整還原）時，一律先用 ?shallow=true 輕量比對 key 清單，無新增／刪除即不再重抓整包 map_pins.json
-        let remoteShallowSig = '';
-        if (!forceFull && lastMapPinsFullFetchAt > 0) {
-            const shallowRes = await fetchWithTimeout(`${MAP_PINS_ALL_URL}?shallow=true`, { cache: 'no-store' }, 4000).catch(() => null);
-            if (shallowRes && (shallowRes.status === 401 || shallowRes.status === 403 || shallowRes.status === 423)) {
+        // 1. 啟動檢查且本機已有快取時：僅抓取約 13 bytes 的輕量 updatedAt 版本戳記比對，未變更即不下載 map_pins.json
+        let remoteMetaUpdatedAt = 0;
+        let needInitRemoteMetaStamp = false;
+        if (!forceFull && hasLocalMapPinsCache) {
+            const metaRes = await fetchWithTimeout(MAP_PINS_META_UPDATED_AT_URL, { cache: 'no-store' }, 4000).catch(() => null);
+            if (metaRes && (metaRes.status === 401 || metaRes.status === 403 || metaRes.status === 423)) {
                 mapPinsBlockedUntil = Date.now() + 5 * 60 * 1000;
-                return;
+                return { ok: false, reason: 'blocked' };
             }
-            if (shallowRes && shallowRes.ok) {
-                const shallowData = await shallowRes.json();
-                remoteShallowSig = (shallowData && typeof shallowData === 'object')
-                    ? Object.keys(shallowData).sort().join(',')
-                    : '';
-                if (remoteShallowSig === lastMapPinsShallowSig) {
-                    return;
+            if (metaRes && metaRes.ok) {
+                const metaVal = await metaRes.json();
+                const parsedMetaTs = Number(metaVal || 0);
+                if (parsedMetaTs > 0) {
+                    remoteMetaUpdatedAt = parsedMetaTs;
+                    if (lastMapPinsMetaUpdatedAt > 0 && parsedMetaTs === lastMapPinsMetaUpdatedAt) {
+                        return { ok: true, skipped: true, source: 'meta-unchanged' };
+                    }
+                } else {
+                    // 首次升級尚未建立雲端 updatedAt 版本戳記：本次下載一次並寫入戳記，之後啟動即可零全量下載
+                    needInitRemoteMetaStamp = true;
+                }
+            } else {
+                // 輕量版本戳記查詢失敗（弱訊號）時保留本機快取畫面，不重複全量下載
+                return { ok: false, reason: 'meta-fetch-failed' };
+            }
+        } else if (forceFull || !hasLocalMapPinsCache) {
+            const metaRes = await fetchWithTimeout(MAP_PINS_META_UPDATED_AT_URL, { cache: 'no-store' }, 3500).catch(() => null);
+            if (metaRes && metaRes.ok) {
+                const parsedMetaTs = Number((await metaRes.json()) || 0);
+                if (parsedMetaTs > 0) {
+                    remoteMetaUpdatedAt = parsedMetaTs;
+                } else {
+                    needInitRemoteMetaStamp = true;
                 }
             }
         }
@@ -1954,35 +2064,37 @@ async function fetchAndRenderSharedMapPins(forceFull = false) {
         const res = await fetchWithTimeout(MAP_PINS_ALL_URL, { cache: 'no-store' }, 5000);
         if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
             mapPinsBlockedUntil = Date.now() + 5 * 60 * 1000;
-            return;
+            return { ok: false, reason: `HTTP ${res.status}` };
         }
-        if (!res.ok) return;
+        if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
         const data = await res.json();
-        lastMapPinsFullFetchAt = Date.now();
-        lastMapPinsShallowSig = (data && typeof data === 'object')
-            ? Object.keys(data).sort().join(',')
-            : '';
-        saveMapPinsMetaCacheToLocal(data);
+        const safeData = (data && typeof data === 'object') ? data : {};
+        const effectiveStamp = remoteMetaUpdatedAt > 0
+            ? remoteMetaUpdatedAt
+            : (computeMaxPinTimestamp(safeData) || Date.now());
+        saveMapPinsMetaCacheToLocal(safeData, effectiveStamp);
+        if (needInitRemoteMetaStamp) {
+            touchCloudMapPinsMetaUpdatedAt(effectiveStamp);
+        }
+
         const activePinIds = new Set();
         const now = Date.now();
 
-        if (data && typeof data === 'object') {
-            Object.entries(data).forEach(([key, pin]) => {
-                if (!pin || typeof pin !== 'object') return;
-                const pinId = pin.id || key;
-                const lat = Number(pin.lat);
-                const lng = Number(pin.lng);
-                if (isNaN(lat) || isNaN(lng)) return;
+        Object.entries(safeData).forEach(([key, pin]) => {
+            if (!pin || typeof pin !== 'object') return;
+            const pinId = pin.id || key;
+            const lat = Number(pin.lat);
+            const lng = Number(pin.lng);
+            if (isNaN(lat) || isNaN(lng)) return;
 
-                // 非社區大樓之路段警示套用狀態與時效過濾（已解除或已過期自動隱藏）
-                if (pin.pinType !== 'building' && !isRoadAlertPinActive(pin, now)) {
-                    return;
-                }
+            // 非社區大樓之路段警示套用狀態與時效過濾（已解除或已過期自動隱藏）
+            if (pin.pinType !== 'building' && !isRoadAlertPinActive(pin, now)) {
+                return;
+            }
 
-                activePinIds.add(pinId);
-                upsertPinMarkerOnMap(pinId, { ...pin, id: pinId });
-            });
-        }
+            activePinIds.add(pinId);
+            upsertPinMarkerOnMap(pinId, { ...pin, id: pinId });
+        });
 
         // 同步清除已被隊友銷案、已解除或已過期的地標
         Object.keys(pinsLayerGroup).forEach(pinId => {
@@ -1998,12 +2110,57 @@ async function fetchAndRenderSharedMapPins(forceFull = false) {
         if (activeDistanceGuidePin) {
             updatePinDistanceGuideRender();
         }
+        return { ok: true, count: activePinIds.size, source: 'cloud' };
     } catch (err) {
-        // 弱訊號或超時靜默略過，下週期自動恢復
+        // 弱訊號或超時靜默略過，保留本機快取畫面
+        return { ok: false, reason: err?.message || 'network-error' };
     } finally {
         isFetchingMapPins = false;
     }
 }
+
+async function manualSyncSharedMapPins(triggerBtn = null) {
+    if (!navigator.onLine) {
+        alert('⚠️ 目前無網路連線，無法手動同步地圖標記！');
+        return;
+    }
+    const origHtml = triggerBtn ? triggerBtn.innerHTML : '';
+    if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-orange-600"></i> <span>同步中...</span>';
+    }
+    try {
+        mapPinsBlockedUntil = 0;
+        const result = await fetchAndRenderSharedMapPins(true);
+        if (result && result.ok) {
+            if (triggerBtn) {
+                triggerBtn.innerHTML = `<i class="fa-solid fa-check text-emerald-600"></i> <span>已同步 (${result.count ?? 0} 筆)</span>`;
+                setTimeout(() => {
+                    triggerBtn.innerHTML = origHtml;
+                    triggerBtn.disabled = false;
+                }, 1800);
+                return;
+            }
+        } else {
+            alert(`❌ 同步標記失敗（${result?.reason || '網路異常'}），已保留本機快取標記。`);
+        }
+    } finally {
+        if (triggerBtn && triggerBtn.disabled && !triggerBtn.innerHTML.includes('已同步')) {
+            triggerBtn.innerHTML = origHtml;
+            triggerBtn.disabled = false;
+        }
+    }
+}
+
+['btnManualSyncMapPins', 'settingsSyncMapPinsBtn'].forEach(btnId => {
+    const btnEl = document.getElementById(btnId);
+    if (btnEl) {
+        btnEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            manualSyncSharedMapPins(btnEl);
+        });
+    }
+});
 
 // 綁定長按 2 秒（2000ms）防誤觸與桌面長按／右鍵新增地標互動（彈出 ⚠️ 標記髒亂點 ／ 🏢 標記社區大樓 二選一選單）
 (function setupMapLongPressForPins() {
@@ -2146,19 +2303,23 @@ function pauseSharedMapPinsPolling() {
 
 function startSharedMapPinsSystem() {
     pauseSharedMapPinsPolling();
-    hydrateMapPinsFromLocalCache();
-    fetchAndRenderSharedMapPins(false);
+    if (!hasStartedSharedMapPinsSystem) {
+        hasStartedSharedMapPinsSystem = true;
+        hydrateMapPinsFromLocalCache();
+        fetchAndRenderSharedMapPins(false, { isStartupCheck: true });
+    }
+    // 背景僅執行純本機過期路段警示清理（零 Firebase 請求，不再輪詢 map_pins.json?shallow=true）
     mapPinsPollTimer = setInterval(() => {
         if (document.visibilityState === 'hidden') return;
         pruneExpiredRoadAlertPins();
-        fetchAndRenderSharedMapPins(false);
-    }, MAP_PINS_POLL_INTERVAL_MS);
+    }, MAP_PINS_LOCAL_PRUNE_INTERVAL_MS);
 }
 
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
         pauseSharedMapPinsPolling();
     } else if (document.visibilityState === 'visible') {
+        pruneExpiredRoadAlertPins();
         if (mapPinsPollTimer === null) {
             startSharedMapPinsSystem();
         }

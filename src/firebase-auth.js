@@ -880,6 +880,46 @@ function normalizeFleetUserRecord(devId, u, existingUser = null) {
     };
 }
 
+async function deleteFirebaseUserNodeStrict(url, nodeLabel, timeoutMs = 5000) {
+    let res;
+    try {
+        res = await fetchWithTimeout(url, { method: 'DELETE' }, timeoutMs);
+    } catch (netErr) {
+        const reason = netErr?.name === 'AbortError' ? '連線逾時' : (netErr?.message || '網路請求失敗');
+        throw new Error(`[${nodeLabel}] ${reason}`);
+    }
+
+    if (!res.ok) {
+        let errDetail = `HTTP ${res.status}`;
+        let rawErrMsg = '';
+        try {
+            const errJson = await res.json();
+            if (errJson && errJson.error) {
+                rawErrMsg = String(errJson.error);
+                errDetail += ` (${rawErrMsg})`;
+            }
+        } catch (_) {}
+        const isPermissionDenied = res.status === 401 || res.status === 403 || /permission\s*denied/i.test(rawErrMsg);
+        const readableReason = isPermissionDenied ? `Firebase 權限遭拒 ${errDetail}` : errDetail;
+        throw new Error(`[${nodeLabel}] ${readableReason}`);
+    }
+
+    if (res.status !== 204) {
+        try {
+            const bodyData = await res.json();
+            if (bodyData && typeof bodyData === 'object' && bodyData.error) {
+                const rawErrMsg = String(bodyData.error);
+                const isPermissionDenied = /permission\s*denied/i.test(rawErrMsg);
+                throw new Error(`[${nodeLabel}] ${isPermissionDenied ? 'Firebase 權限遭拒: ' : ''}${rawErrMsg}`);
+            }
+        } catch (parseErr) {
+            if (parseErr && String(parseErr.message || '').startsWith(`[${nodeLabel}]`)) {
+                throw parseErr;
+            }
+        }
+    }
+}
+
 function renderAdminFleetUsersCardsFromMap(mergedMap) {
     const listContainer = document.getElementById('adminUsersListContainer');
     const countSummaryEl = document.getElementById('adminUsersCountSummary');
@@ -1320,6 +1360,7 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
         // 刪除紀錄前必須輸入開發者密碼驗證，防止誤刪
         deleteRecordBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
+            if (deleteRecordBtn.disabled) return;
             const targetLabel = annotatedRealName || displayNickname;
             const enteredPwd = window.prompt(`⚠️ 確定要刪除「${targetLabel}」的使用者紀錄嗎？\n請輸入開發者密碼驗證以防誤刪：`);
             if (enteredPwd === null) return;
@@ -1331,8 +1372,41 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
 
             deleteRecordBtn.disabled = true;
             deleteRecordBtn.textContent = '刪除中...';
+            const encodedTargetId = encodeURIComponent(targetDeviceId);
+            const onlineRosterBaseUrl = (typeof ONLINE_ROSTER_BASE_URL === 'string' && ONLINE_ROSTER_BASE_URL)
+                ? ONLINE_ROSTER_BASE_URL
+                : `${FIREBASE_BASE_URL}/online_roster`;
+
             try {
+                // 等待 Firebase 所有相關使用者節點（system_config/users、live_fleet、online_roster）皆確認刪除成功
+                const deleteTargets = [
+                    { url: `${FLEET_USERS_BASE_URL}/${encodedTargetId}.json`, label: 'system_config/users' },
+                    { url: `${LIVE_FLEET_BASE_URL}/${encodedTargetId}.json`, label: 'live_fleet' },
+                    { url: `${onlineRosterBaseUrl}/${encodedTargetId}.json`, label: 'online_roster' }
+                ];
+                const deleteResults = await Promise.allSettled(
+                    deleteTargets.map(t => deleteFirebaseUserNodeStrict(t.url, t.label, 5000))
+                );
+                const failedErrors = deleteResults
+                    .filter(r => r.status === 'rejected')
+                    .map(r => r.reason?.message || String(r.reason || '未知錯誤'));
+                if (failedErrors.length > 0) {
+                    throw new Error(failedErrors.join('；'));
+                }
+
+                // 確認所有雲端節點皆已成功刪除後，才移除本機快取、畫面清單並顯示「已刪除」提示
                 delete allCloudFleetUsersMap[targetDeviceId];
+                if (window.latestOnlineRosterCache && Object.prototype.hasOwnProperty.call(window.latestOnlineRosterCache, targetDeviceId)) {
+                    delete window.latestOnlineRosterCache[targetDeviceId];
+                }
+                if (typeof onlineFleetMembersList !== 'undefined' && Array.isArray(onlineFleetMembersList)) {
+                    onlineFleetMembersList = onlineFleetMembersList.filter(m => m && m.devId !== targetDeviceId);
+                }
+                if (typeof fleetLayerGroup !== 'undefined' && fleetLayerGroup && fleetLayerGroup[targetDeviceId]) {
+                    try { fleetLayerGroup[targetDeviceId]?.marker?.remove(); } catch (_) {}
+                    delete fleetLayerGroup[targetDeviceId];
+                }
+                saveCloudUsersToLocalCache(allCloudFleetUsersMap);
                 renderAdminFleetUsersCardsFromMap(allCloudFleetUsersMap);
                 if (typeof pruneOfflineFleetMarkers === 'function') {
                     pruneOfflineFleetMarkers(Date.now());
@@ -1340,13 +1414,16 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
                 if (typeof renderOnlineFleetListUI === 'function') {
                     renderOnlineFleetListUI();
                 }
-                await Promise.all([
-                    fetchWithTimeout(`${FLEET_USERS_BASE_URL}/${encodeURIComponent(targetDeviceId)}.json`, { method: 'DELETE' }, 4500).catch(() => {}),
-                    fetchWithTimeout(`${LIVE_FLEET_BASE_URL}/${encodeURIComponent(targetDeviceId)}.json`, { method: 'DELETE' }, 4500).catch(() => {})
-                ]);
+
                 showAdminUserActionToast(`🗑️ 已刪除「${targetLabel}」的使用者紀錄`, 'info');
-            } finally {
                 await fetchAndRenderAdminFleetUsersList(true);
+            } catch (err) {
+                deleteRecordBtn.disabled = false;
+                deleteRecordBtn.textContent = '🗑️ 刪除';
+                const errMsg = err?.message || '網路異常或 Firebase 權限遭拒';
+                console.error('[AdminUsers] 刪除使用者紀錄失敗:', err);
+                showAdminUserActionToast(`❌ 刪除失敗：${errMsg}`, 'danger');
+                alert(`❌ 刪除「${targetLabel}」的使用者紀錄失敗！\n原因：${errMsg}\n\n（未從清單移除，請檢查 Firebase 資料庫權限規則或網路連線後重試）`);
             }
         });
 

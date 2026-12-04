@@ -2508,6 +2508,109 @@ function getAngleDiff(angle1, angle2) {
 let isVoiceEnabled = true;
 window._activeSpeechUtterance = null;
 
+// ==========================================
+// 🔊 LINE 內建瀏覽器偵測、首次觸控音訊解鎖與 Web Audio 備援提示音
+// ==========================================
+const IS_LINE_IN_APP_BROWSER = /Line/i.test(navigator.userAgent || '');
+let voiceFallbackAudioCtx = null;
+let hasUnlockedVoiceAndAudio = false;
+let cachedSpeechVoices = [];
+
+function refreshCachedSpeechVoices() {
+    if (!('speechSynthesis' in window) || typeof window.speechSynthesis.getVoices !== 'function') {
+        cachedSpeechVoices = [];
+        return cachedSpeechVoices;
+    }
+    try {
+        const list = window.speechSynthesis.getVoices() || [];
+        if (list.length > 0) cachedSpeechVoices = list;
+    } catch (e) {}
+    return cachedSpeechVoices;
+}
+
+if ('speechSynthesis' in window && typeof window.speechSynthesis.addEventListener === 'function') {
+    window.speechSynthesis.addEventListener('voiceschanged', refreshCachedSpeechVoices);
+}
+refreshCachedSpeechVoices();
+
+function findPreferredChineseVoice() {
+    const voices = refreshCachedSpeechVoices();
+    if (!voices || voices.length === 0) return null;
+    return voices.find(v => /^zh[-_]TW/i.test(v.lang || ''))
+        || voices.find(v => /^zh/i.test(v.lang || '') || /chinese|mandarin|國語|中文|臺灣|台灣/i.test(v.name || ''))
+        || null;
+}
+
+function hasUsableChineseSpeechSupport() {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance !== 'function') {
+        return false;
+    }
+    const voices = refreshCachedSpeechVoices();
+    if (voices.length > 0) {
+        return Boolean(findPreferredChineseVoice());
+    }
+    // LINE 內建瀏覽器若 getVoices() 為空，通常無可用的系統 TTS 語音包，直接改走備援提示音
+    if (IS_LINE_IN_APP_BROWSER) {
+        return false;
+    }
+    return true;
+}
+
+function ensureVoiceFallbackAudioContext() {
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!voiceFallbackAudioCtx) {
+            voiceFallbackAudioCtx = new AudioCtx();
+        }
+        if (voiceFallbackAudioCtx.state === 'suspended') {
+            voiceFallbackAudioCtx.resume().catch(() => {});
+        }
+        return voiceFallbackAudioCtx;
+    } catch (e) {
+        return null;
+    }
+}
+
+function playVoiceFallbackChime() {
+    try {
+        const ctx = ensureVoiceFallbackAudioContext();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const playTone = (freq, startOffset, duration) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, now + startOffset);
+            gain.gain.setValueAtTime(0.0001, now + startOffset);
+            gain.gain.exponentialRampToValueAtTime(0.22, now + startOffset + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + startOffset);
+            osc.stop(now + startOffset + duration + 0.02);
+        };
+        playTone(880, 0, 0.09);
+        playTone(1318.5, 0.085, 0.13);
+    } catch (e) {}
+}
+
+// LINE 內建瀏覽器頂部警示橫幅初始化
+(function initLineBrowserWarningBanner() {
+    if (!IS_LINE_IN_APP_BROWSER) return;
+    const banner = document.getElementById('lineBrowserVoiceWarningBanner');
+    const closeBtn = document.getElementById('btnCloseLineBrowserBanner');
+    if (banner) {
+        banner.classList.remove('hidden');
+    }
+    if (closeBtn && banner) {
+        closeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            banner.classList.add('hidden');
+        });
+    }
+})();
+
 const VoiceQueue = {
     queue: [],
     maxSize: 4,
@@ -2517,7 +2620,7 @@ const VoiceQueue = {
     _watchdogTimer: null,
 
     enqueue(text) {
-        if (!isVoiceEnabled || !('speechSynthesis' in window) || !text) return;
+        if (!isVoiceEnabled || !text) return;
         const cleanText = String(text).trim();
         if (!cleanText) return;
 
@@ -2544,7 +2647,7 @@ const VoiceQueue = {
     },
 
     processNext() {
-        if (!isVoiceEnabled || !('speechSynthesis' in window)) {
+        if (!isVoiceEnabled) {
             this.clear();
             return;
         }
@@ -2553,13 +2656,33 @@ const VoiceQueue = {
         const nextText = this.queue.shift();
         if (!nextText) return;
 
+        // 若環境不支援 speechSynthesis 或無可用中文語音包，自動改用 Web Audio 清脆提示音效作為備援
+        if (!hasUsableChineseSpeechSupport()) {
+            this.isSpeaking = true;
+            playVoiceFallbackChime();
+            this._watchdogTimer = setTimeout(() => {
+                this._watchdogTimer = null;
+                this.isSpeaking = false;
+                this.processNext();
+            }, 320);
+            return;
+        }
+
         this.isSpeaking = true;
+        let started = false;
+        let fallbackChimePlayed = false;
+        let startCheckTimer = null;
+
         try {
             if (window.speechSynthesis.paused) {
                 window.speechSynthesis.resume();
             }
             const u = new SpeechSynthesisUtterance(nextText);
             u.lang = 'zh-TW';
+            const zhVoice = findPreferredChineseVoice();
+            if (zhVoice) {
+                u.voice = zhVoice;
+            }
             const baseRate = clampNum(systemNavConfig.voiceRate, 0.8, 1.5, DEFAULT_SYSTEM_CONFIG.voiceRate);
             u.rate = (typeof this.rateOverride === 'number' && Number.isFinite(this.rateOverride) && this.rateOverride > 0)
                 ? clampNum(this.rateOverride, 0.8, 3.0, baseRate)
@@ -2569,6 +2692,10 @@ const VoiceQueue = {
             const onComplete = () => {
                 if (finished) return;
                 finished = true;
+                if (startCheckTimer) {
+                    clearTimeout(startCheckTimer);
+                    startCheckTimer = null;
+                }
                 if (this._watchdogTimer) {
                     clearTimeout(this._watchdogTimer);
                     this._watchdogTimer = null;
@@ -2589,10 +2716,30 @@ const VoiceQueue = {
             };
 
             u.onstart = () => {
+                started = true;
+                if (startCheckTimer) {
+                    clearTimeout(startCheckTimer);
+                    startCheckTimer = null;
+                }
                 window.BgmPlayer?.setVoiceDucking(true);
             };
             u.onend = onComplete;
-            u.onerror = onComplete;
+            u.onerror = () => {
+                if (!started && !fallbackChimePlayed) {
+                    fallbackChimePlayed = true;
+                    playVoiceFallbackChime();
+                }
+                onComplete();
+            };
+
+            // 若 WebView 吞掉 speechSynthesis（900ms 內未真正發聲），自動補播 Web Audio 備援提示音確保不完全無聲
+            startCheckTimer = setTimeout(() => {
+                startCheckTimer = null;
+                if (!started && !finished && !fallbackChimePlayed && !window.speechSynthesis.speaking) {
+                    fallbackChimePlayed = true;
+                    playVoiceFallbackChime();
+                }
+            }, 900);
 
             // 安全保底：防止行動裝置瀏覽器偶發未觸發 onend 卡住佇列
             this._watchdogTimer = setTimeout(onComplete, 12000);
@@ -2602,6 +2749,10 @@ const VoiceQueue = {
             window.BgmPlayer?.setVoiceDucking(true);
             window.speechSynthesis.speak(u);
         } catch (e) {
+            if (startCheckTimer) clearTimeout(startCheckTimer);
+            if (!started && !fallbackChimePlayed) {
+                playVoiceFallbackChime();
+            }
             window._activeSpeechUtterance = null;
             this.isSpeaking = false;
             window.BgmPlayer?.setVoiceDucking(false);
@@ -2641,9 +2792,44 @@ const VoiceQueue = {
 window.VoiceQueue = VoiceQueue;
 
 function unlockSpeechSynthesis() {
-    // 嚴禁預先發送空白 SpeechSynthesisUtterance('')，避免尚未實際播報語音前就觸發手機系統 TTS Audio Ducking 壓低外部背景音樂
+    hasUnlockedVoiceAndAudio = true;
+    // 1. 同步解鎖 Web Audio AudioContext（供備援提示音於 WebView / 行動裝置正常發聲）
+    const ctx = ensureVoiceFallbackAudioContext();
+    if (ctx && ctx.state === 'running') {
+        try {
+            const silentBuf = ctx.createBuffer(1, 1, 22050);
+            const src = ctx.createBufferSource();
+            src.buffer = silentBuf;
+            src.connect(ctx.destination);
+            src.start(0);
+        } catch (e) {}
+    }
+    // 2. 同步喚醒 speechSynthesis 語音清單與暫停狀態
+    if ('speechSynthesis' in window) {
+        try {
+            refreshCachedSpeechVoices();
+            if (window.speechSynthesis.paused) {
+                window.speechSynthesis.resume();
+            }
+        } catch (e) {}
+    }
 }
 window.unlockSpeechSynthesis = unlockSpeechSynthesis;
+
+// 首次使用者點擊畫面時同步解鎖 AudioContext 與 speechSynthesis
+(function bindFirstGestureAudioAndSpeechUnlock() {
+    const onFirstGesture = () => {
+        if (!hasUnlockedVoiceAndAudio) {
+            unlockSpeechSynthesis();
+        }
+        window.removeEventListener('pointerdown', onFirstGesture, true);
+        window.removeEventListener('touchstart', onFirstGesture, true);
+        window.removeEventListener('click', onFirstGesture, true);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { capture: true, passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { capture: true, passive: true });
+    window.addEventListener('click', onFirstGesture, { capture: true, passive: true });
+})();
 
 function speakText(text) {
     if (!isVoiceEnabled || !text) return;

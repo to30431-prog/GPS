@@ -8,9 +8,9 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>鶯歌清運路線助手 Pro Max</title>
-    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.44)">
+    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.45)">
     <meta property="og:title" content="鶯歌清運路線助手 Pro Max">
-    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.44)">
+    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.45)">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
     <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
@@ -135,7 +135,7 @@
                 <div id="topStatusPill" class="bg-white/95 backdrop-blur px-2.5 py-1.5 rounded-xl shadow-lg text-gray-800 font-extrabold text-[11px] sm:text-xs flex items-center gap-1.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap">
                     <span id="statusDot" class="w-2 h-2 rounded-full bg-green-500 flex-shrink-0"></span>
                     <span id="appStatusTitle" class="cursor-pointer select-none whitespace-nowrap truncate min-w-0">鶯歌清運路線助手 Pro Max</span>
-                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="點擊開啟開發者模式">v4.44</span>
+                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="點擊開啟開發者模式">v4.45</span>
                 </div>
                 <!-- 🚛 家具模式專屬：左上角「家具模式」徽章旁一鍵「返回一般清運」按鈕 -->
                 <button id="btnExitFurnitureMode" type="button" class="hidden bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] px-2.5 py-1.5 rounded-xl shadow-lg border-2 border-white/90 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 relative z-[70]" title="結束家具模式並返回一般清運模式">
@@ -213,6 +213,11 @@
                     <span class="text-[9px] font-bold leading-none mt-0.5">圖層</span>
                 </button>
             </div>
+            <!-- 💬 車隊交流區（路況留言板，走 GAS API 零 Firebase 流量） -->
+            <button id="openFleetBoardBtn" type="button" class="bg-sky-600 hover:bg-sky-700 text-white w-11 h-11 rounded-2xl shadow-lg border-2 border-white flex flex-col items-center justify-center active:scale-95" title="開啟車隊交流區（路況留言板）">
+                <span class="text-sm leading-none">💬</span>
+                <span class="text-[9px] font-bold leading-none mt-0.5">交流區</span>
+            </button>
             <!-- 🔄 輕量重整地圖按鈕（僅重算尺寸與重繪圖層，不重載頁面、不遺失未存路線狀態） -->
             <button id="refreshMapBtn" type="button" class="bg-white text-sky-700 w-11 h-11 rounded-2xl shadow-lg border-2 border-sky-400 flex flex-col items-center justify-center active:scale-95" title="輕量重整地圖尺寸與圖層（不重載網頁、保留未存狀態）">
                 <i id="refreshMapIcon" class="fa-solid fa-arrows-rotate text-sm transition-transform duration-500"></i>
@@ -914,7 +919,7 @@
                 </button>
             </div>
             <div class="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-center">
-                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.44</span>
+                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.45</span>
             </div>
         </div>
     </div>
@@ -995,6 +1000,70 @@
             </div>
         </div>
         <div id="historyList" class="flex-1 overflow-y-auto px-3 py-2.5 space-y-2 pb-24"></div>
+    </div>
+
+    <!-- 💬 車隊交流區（路況留言板）彈窗（全程走 GAS Web App API，零 Firebase 流量消耗） -->
+    <div id="fleetBoardModal" class="hidden fixed inset-0 bg-black/65 z-[100001] flex items-end sm:items-center justify-center p-2.5 sm:p-4 pointer-events-auto">
+        <div class="bg-gray-50 w-full max-w-md max-h-[90vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-sky-200">
+            <!-- 標題列 -->
+            <div class="bg-white px-4 py-3 flex items-center justify-between border-b border-gray-100 gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-9 h-9 rounded-2xl bg-sky-100 text-sky-600 flex items-center justify-center text-lg flex-shrink-0">💬</span>
+                    <div class="min-w-0">
+                        <h3 class="text-base font-black text-gray-900 leading-tight truncate">車隊交流區（路況留言板）</h3>
+                        <p id="fleetBoardStatusText" class="text-[11px] font-bold text-gray-400 truncate">點擊開啟載入最新路況留言</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                    <button id="btnRefreshFleetBoard" type="button" class="bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-2.5 py-1.5 rounded-xl text-xs font-black active:scale-95 flex items-center gap-1">
+                        <i id="fleetBoardRefreshIcon" class="fa-solid fa-rotate-right"></i>
+                        <span>重新整理</span>
+                    </button>
+                    <button id="btnCloseFleetBoard" type="button" class="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center active:scale-90">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 留言列表區 -->
+            <div id="fleetBoardMessageList" class="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 min-h-[180px]"></div>
+
+            <!-- 底部發送區 -->
+            <div class="bg-white border-t border-gray-200 p-3 space-y-2">
+                <div class="flex items-center gap-1.5">
+                    <input type="text" id="fleetBoardAuthorInput" maxlength="16" placeholder="駕駛暱稱／署名" class="w-28 bg-gray-50 border border-gray-200 focus:border-sky-500 rounded-xl px-2.5 py-1.5 text-xs font-extrabold text-gray-800 outline-none">
+                    <span id="fleetBoardActiveRouteBadge" class="hidden text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-xl truncate flex-1"></span>
+                    <button id="btnBoardAttachLocation" type="button" class="ml-auto bg-rose-500 hover:bg-rose-600 text-white text-xs font-black px-3 py-1.5 rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        📍 帶入目前定位
+                    </button>
+                </div>
+
+                <!-- 已鎖定座標標籤 -->
+                <div id="fleetBoardLockedCoordWrap" class="hidden flex items-center justify-between gap-1.5 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
+                    <span id="fleetBoardLockedCoordText" class="text-[11px] font-black text-rose-700 truncate"></span>
+                    <div class="flex items-center gap-1 flex-shrink-0">
+                        <button id="btnBoardRelockLocation" type="button" class="text-[10px] font-black bg-white text-rose-700 border border-rose-200 px-2 py-0.5 rounded-lg active:scale-95">重新定位</button>
+                        <button id="btnBoardClearLocation" type="button" class="text-[10px] font-black bg-white text-gray-500 border border-gray-200 px-2 py-0.5 rounded-lg active:scale-95">✕ 取消</button>
+                    </div>
+                </div>
+
+                <!-- 常用路況快捷標籤 -->
+                <div class="flex flex-wrap gap-1.5">
+                    <button type="button" data-tag="🚧 施工改道" class="board-quick-tag-btn bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">🚧 施工改道</button>
+                    <button type="button" data-tag="🚗 巷口違停難進" class="board-quick-tag-btn bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">🚗 巷口違停難進</button>
+                    <button type="button" data-tag="👀 這裡大UU出沒請注意" class="board-quick-tag-btn bg-pink-50 hover:bg-pink-100 text-pink-800 border border-pink-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">👀 這裡大UU出沒請注意</button>
+                    <button type="button" data-tag="😍 有正妹" class="board-quick-tag-btn bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">😍 有正妹</button>
+                </div>
+
+                <!-- 留言輸入與送出 -->
+                <div class="flex items-end gap-2">
+                    <textarea id="fleetBoardMessageInput" rows="2" maxlength="200" placeholder="輸入路況回報或點上方快捷標籤..." class="flex-1 bg-gray-50 border-2 border-gray-200 focus:border-sky-500 rounded-2xl px-3 py-2 text-xs sm:text-sm font-bold text-gray-800 outline-none resize-none"></textarea>
+                    <button id="btnBoardSendMessage" type="button" class="bg-sky-600 hover:bg-sky-700 text-white font-black text-xs sm:text-sm px-4 py-3 rounded-2xl shadow-md active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        發送
+                    </button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- ☁️ 車隊雲端路線庫彈窗 -->
@@ -1666,7 +1735,7 @@
                     <h3 class="text-base sm:text-lg font-black text-amber-700 flex items-center gap-2">
                         <span>🛠️</span> 開發者模式控制中心
                     </h3>
-                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.44)</p>
+                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.45)</p>
                 </div>
                 <button type="button" id="btnCloseAdminSettings" class="w-8 h-8 rounded-full bg-white text-gray-500 hover:bg-gray-100 flex items-center justify-center active:scale-90 shadow-sm border border-amber-200 flex-shrink-0">
                     <i class="fa-solid fa-xmark"></i>
@@ -2170,7 +2239,7 @@
     </div>
 
     <!-- 模組化核心腳本（依相依順序載入，避免循環依賴） -->
-    <script src="src/config-state.js?v=4.44"></script>
+    <script src="src/config-state.js?v=4.45"></script>
     <script src="src/carModels.js?v=3.71"></script>
     <script src="src/map-core.js?v=4.44"></script>
     <script src="src/photo-motion-box.js?v=4.10"></script>
@@ -2178,7 +2247,8 @@
     <script src="src/route-editor.js?v=4.40"></script>
     <script src="src/navigation.js?v=4.37"></script>
     <script src="src/approach-nav.js?v=4.21"></script>
-    <script src="src/firebase-fleet.js?v=4.43"></script>
+    <script src="src/firebase-fleet.js?v=4.45"></script>
+    <script src="src/fleet-board.js?v=4.45"></script>
     <script src="src/shared-pins.js?v=4.30"></script>
     <script src="src/firebase-auth.js?v=4.42"></script>
     <script src="src/ai-settings.js?v=4.42"></script>

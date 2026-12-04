@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v4.44';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v4.44';
+const CACHE_VERSION = 'v4.45';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v4.45';
 const CACHE_ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const CACHE_ASSETS = [
   './src/navigation.js',
   './src/approach-nav.js',
   './src/firebase-fleet.js',
+  './src/fleet-board.js',
   './src/shared-pins.js',
   './src/firebase-auth.js',
   './src/ai-settings.js',

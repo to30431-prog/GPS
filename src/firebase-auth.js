@@ -12,7 +12,7 @@ const ADMIN_SETTINGS_PASSWORD = '888888';
 const SYSTEM_APP_SETTINGS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings.json`;
 const SYSTEM_APP_SETTINGS_TS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings/updatedAt.json`;
 const SYSTEM_CONFIG_PURE_KEYS = [
-    'radarIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
+    'radarIntervalSec', 'rosterIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
     'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom', 'enableFleetRadar', 'enableFleetRadio',
     'showOnlineFleetList', 'onlineFleetListDevOnly', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
     'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',
@@ -425,13 +425,22 @@ function applySystemConfigToRuntime(newCfg) {
         } catch (e) {}
     }
 
-    // 4. 車隊雷達輪詢秒數變更時即時重啟計時器
-    const cloudSec = normalized.radarIntervalSec;
-    if (cloudSec && cloudSec !== currentRadarIntervalSec) {
-        currentRadarIntervalSec = cloudSec;
-        lastKnownCloudInterval = cloudSec;
-        restartFleetRadarWithNewInterval(cloudSec);
-        updateAdminIntervalDisplay(cloudSec);
+    // 4. 車隊雷達與省流在線名單兩條管道輪詢秒數變更時各自即時重設計時器並刷新實際生效狀態
+    const cloudRadarSec = normalized.radarIntervalSec;
+    const cloudRosterSec = normalized.rosterIntervalSec;
+    if (cloudRadarSec && cloudRadarSec !== currentRadarIntervalSec) {
+        currentRadarIntervalSec = cloudRadarSec;
+        lastKnownCloudInterval = cloudRadarSec;
+        restartFleetRadarWithNewInterval(cloudRadarSec);
+    }
+    if (cloudRosterSec && cloudRosterSec !== currentRosterIntervalSec) {
+        currentRosterIntervalSec = cloudRosterSec;
+        if (normalized.enableFleetRadar === false && typeof syncFleetRadarAndRosterMode === 'function') {
+            syncFleetRadarAndRosterMode();
+        }
+    }
+    if (typeof updateAdminIntervalDisplay === 'function') {
+        updateAdminIntervalDisplay();
     }
 }
 
@@ -452,11 +461,12 @@ async function checkAndApplyRadarInterval() {
     }
 }
 
-// --- 10.4 以新秒數重新啟動車隊雷達輪詢（GPS 上傳 + 雷達讀取，下限 8 秒防爆量） ---
+// --- 10.4 以新秒數重新啟動車隊雷達輪詢（GPS 上傳 + 雷達讀取，下限 2 秒防呆） ---
 function restartFleetRadarWithNewInterval(intervalSec) {
     if (!fleetUserName || isDeviceRestrictedByGatekeeper()) return;
     if (systemNavConfig.enableFleetRadar === false) {
         if (typeof pauseFleetRadarPolling === 'function') pauseFleetRadarPolling();
+        if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
         return;
     }
     if (document.visibilityState === 'hidden') return;
@@ -465,9 +475,13 @@ function restartFleetRadarWithNewInterval(intervalSec) {
         clearInterval(fleetPollTimer);
         fleetPollTimer = null;
     }
-    const intervalMs = Math.max(8, (intervalSec || DEFAULT_RADAR_INTERVAL_SEC)) * 1000;
+    const effectiveSec = Math.max(2, Math.round(Number(intervalSec) || getConfiguredRadarIntervalSec()));
+    const intervalMs = effectiveSec * 1000;
+    currentRadarIntervalSec = effectiveSec;
+    activeRadarPollIntervalMs = intervalMs;
     fetchAndRenderFleetRadar();
     fleetPollTimer = setInterval(fetchAndRenderFleetRadar, intervalMs);
+    if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
 }
 
 // --- 10.6 在每次 fetchAndRenderFleetRadar 時一併檢查雲端參數與門禁是否變更（節流至每 30 秒最多一次，避免每 5 秒整包重抓 system_config.json） ---

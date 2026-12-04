@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v4.41';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v4.41';
+const CACHE_VERSION = 'v4.42';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v4.42';
 const CACHE_ASSETS = [
   './',
   './index.html',

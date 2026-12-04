@@ -468,10 +468,6 @@ function highlightAdminSleepMaxMinBtn(activeMinutes) {
 
 function populateAdminSettingsForm(cfg) {
     const c = normalizeSystemConfig(cfg);
-    selectedAdminInterval = c.radarIntervalSec;
-    updateAdminIntervalDisplay(c.radarIntervalSec);
-    highlightAdminIntervalBtn(c.radarIntervalSec);
-
     // 同步 AI 模型與多組 API Key 清單
     selectedAdminAiModel = c.aiDispatchModel || 'gemini-3.6-flash';
     editingAdminAiKeys = normalizeAiApiKeysArray(c.aiApiKeys);
@@ -487,6 +483,10 @@ function populateAdminSettingsForm(cfg) {
         const el = document.getElementById(id);
         if (el) el.checked = Boolean(boolVal);
     };
+
+    setVal('adminRadarIntervalInput', c.radarIntervalSec);
+    setVal('adminRosterIntervalInput', c.rosterIntervalSec);
+    updateAdminIntervalDisplay();
 
     setVal('adminAnnouncementInput', c.announcementText || '');
     setVal('adminLookAheadDistInput', c.lookAheadDistMeters);
@@ -564,7 +564,8 @@ function readAdminSettingsForm() {
 
     const reqApprovalVal = getChecked('adminRequireUserApprovalInput');
     return normalizeSystemConfig({
-        radarIntervalSec: selectedAdminInterval,
+        radarIntervalSec: getVal('adminRadarIntervalInput'),
+        rosterIntervalSec: getVal('adminRosterIntervalInput'),
         announcementText: getVal('adminAnnouncementInput') || '',
         lookAheadDistMeters: getVal('adminLookAheadDistInput'),
         confirmDistMeters: getVal('adminConfirmDistInput'),
@@ -621,34 +622,62 @@ async function openAdminSettingsPanel() {
     populateAdminSettingsForm(cloudCfg);
 }
 
-function updateAdminIntervalDisplay(sec) {
-    const el = document.getElementById('adminCurrentIntervalDisplay');
-    if (el) el.textContent = `${sec} 秒`;
-}
+function updateAdminIntervalDisplay() {
+    const st = (typeof window.getEffectiveFleetIntervalStatus === 'function')
+        ? window.getEffectiveFleetIntervalStatus()
+        : {
+            radarOn: systemNavConfig.enableFleetRadar !== false,
+            rosterOn: Boolean(systemNavConfig.showOnlineFleetList),
+            configuredRadarSec: systemNavConfig.radarIntervalSec,
+            configuredRosterSec: systemNavConfig.rosterIntervalSec,
+            activeRadarSec: 0,
+            activeRosterSec: 0
+        };
 
-function highlightAdminIntervalBtn(activeSec) {
-    const btns = document.querySelectorAll('.admin-interval-btn');
-    btns.forEach(btn => {
-        const val = parseInt(btn.dataset.interval, 10);
-        if (val === activeSec) {
-            btn.className = 'admin-interval-btn bg-blue-50 border-2 border-blue-500 text-blue-800 font-extrabold py-2 px-1 rounded-xl active:scale-95 transition-all flex flex-col items-center justify-center text-xs ring-2 ring-blue-200';
+    const topBadgeEl = document.getElementById('adminCurrentIntervalDisplay');
+    if (topBadgeEl) {
+        if (st.activeRadarSec > 0) {
+            topBadgeEl.textContent = `雷達 每 ${st.activeRadarSec} 秒`;
+        } else if (st.activeRosterSec > 0) {
+            topBadgeEl.textContent = `省流 每 ${st.activeRosterSec} 秒`;
+        } else if (!st.radarOn && !st.rosterOn) {
+            topBadgeEl.textContent = '雙通道已停用';
         } else {
-            btn.className = 'admin-interval-btn bg-white hover:bg-blue-50 border-2 border-gray-200 text-gray-800 font-extrabold py-2 px-1 rounded-xl active:scale-95 transition-all flex flex-col items-center justify-center text-xs';
+            topBadgeEl.textContent = st.radarOn ? `雷達待機 (${st.configuredRadarSec}s)` : `省流待機 (${st.configuredRosterSec}s)`;
         }
-    });
-}
+    }
 
-// 秒數選擇按鈕點擊事件
-document.querySelectorAll('.admin-interval-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-        const val = parseInt(btn.dataset.interval, 10);
-        if (!isNaN(val) && val > 0) {
-            selectedAdminInterval = val;
-            updateAdminIntervalDisplay(val);
-            highlightAdminIntervalBtn(val);
+    const radarStatusEl = document.getElementById('adminRadarEffectiveStatus');
+    if (radarStatusEl) {
+        if (st.activeRadarSec > 0) {
+            radarStatusEl.textContent = `🟢 目前系統實際生效：每 ${st.activeRadarSec} 秒更新一次`;
+            radarStatusEl.className = 'text-[11px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5';
+        } else if (!st.radarOn) {
+            radarStatusEl.textContent = `⚪ 目前系統實際生效：雷達總開關已關閉（開啟後依每 ${st.configuredRadarSec} 秒更新）`;
+            radarStatusEl.className = 'text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5';
+        } else {
+            radarStatusEl.textContent = `🟡 目前系統實際生效：待機中（啟動後依每 ${st.configuredRadarSec} 秒更新）`;
+            radarStatusEl.className = 'text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5';
         }
-    });
-});
+    }
+
+    const rosterStatusEl = document.getElementById('adminRosterEffectiveStatus');
+    if (rosterStatusEl) {
+        if (st.activeRosterSec > 0) {
+            rosterStatusEl.textContent = `🟢 目前系統實際生效：每 ${st.activeRosterSec} 秒更新一次`;
+            rosterStatusEl.className = 'text-[11px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5';
+        } else if (st.radarOn) {
+            rosterStatusEl.textContent = `⚪ 目前系統實際生效：未啟用（目前由雷達通道提供，雷達關閉後依每 ${st.configuredRosterSec} 秒更新）`;
+            rosterStatusEl.className = 'text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5';
+        } else if (!st.rosterOn) {
+            rosterStatusEl.textContent = '⚪ 目前系統實際生效：已關閉（零流量）';
+            rosterStatusEl.className = 'text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5';
+        } else {
+            rosterStatusEl.textContent = `🟡 目前系統實際生效：待機中（啟動後依每 ${st.configuredRosterSec} 秒更新）`;
+            rosterStatusEl.className = 'text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5';
+        }
+    }
+}
 
 // 休眠顯示上限分鐘數快速按鈕與輸入框雙向同步事件
 document.querySelectorAll('.admin-sleep-max-min-btn').forEach(btn => {

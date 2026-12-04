@@ -1740,22 +1740,55 @@ const LIVE_FLEET_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast
 const LIVE_FLEET_ALL_URL = `${LIVE_FLEET_BASE_URL}.json`;
 const ONLINE_ROSTER_BASE_URL = `${FIREBASE_BASE_URL}/online_roster`;
 const ONLINE_ROSTER_ALL_URL = `${ONLINE_ROSTER_BASE_URL}.json`;
-const ONLINE_ROSTER_POLL_INTERVAL_MS = 30000;
 let onlineRosterPollTimer = null;
 let onlineRosterHeartbeatTimer = null;
 let isFetchingOnlineRoster = false;
 let lastOnlineRosterHeartbeatAt = 0;
+let activeRadarPollIntervalMs = 0;
+let activeRosterPollIntervalMs = 0;
 // 📡 共用記憶體快取：保存最近一次抓回來的 online_roster 時間戳記（供左上角名單與「管理使用者」共用，零額外 Firebase 讀取）
 window.latestOnlineRosterCache = window.latestOnlineRosterCache || {};
 // 使用 Firebase RTDB 已開放讀寫權限的 /system_config/users 作為正式使用者權限節點（並同步寫入 live_fleet/{uid} 確保多端點一致）
 const FLEET_USERS_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app/system_config/users';
 const FLEET_USERS_ALL_URL = `${FLEET_USERS_BASE_URL}.json`;
 const SYSTEM_CONFIG_URL = `${FIREBASE_BASE_URL}/system_config.json`;
-const DEFAULT_RADAR_INTERVAL_SEC = 5;
 
-let currentRadarIntervalSec = DEFAULT_RADAR_INTERVAL_SEC;
-let selectedAdminInterval = DEFAULT_RADAR_INTERVAL_SEC;
-let lastKnownCloudInterval = DEFAULT_RADAR_INTERVAL_SEC;
+function getConfiguredRadarIntervalSec() {
+    const raw = Number(typeof systemNavConfig !== 'undefined' ? systemNavConfig.radarIntervalSec : NaN);
+    const fallback = (typeof DEFAULT_SYSTEM_CONFIG !== 'undefined' && DEFAULT_SYSTEM_CONFIG.radarIntervalSec) || 10;
+    return (!isNaN(raw) && raw >= 2) ? Math.round(raw) : fallback;
+}
+
+function getConfiguredRosterIntervalSec() {
+    const raw = Number(typeof systemNavConfig !== 'undefined' ? systemNavConfig.rosterIntervalSec : NaN);
+    const fallback = (typeof DEFAULT_SYSTEM_CONFIG !== 'undefined' && DEFAULT_SYSTEM_CONFIG.rosterIntervalSec) || 30;
+    return (!isNaN(raw) && raw >= 2) ? Math.round(raw) : fallback;
+}
+
+window.getEffectiveFleetIntervalStatus = function() {
+    const radarOn = (typeof systemNavConfig === 'undefined') ? true : (systemNavConfig.enableFleetRadar !== false);
+    const rosterOn = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.showOnlineFleetList);
+    const configuredRadarSec = getConfiguredRadarIntervalSec();
+    const configuredRosterSec = getConfiguredRosterIntervalSec();
+    const activeRadarSec = (fleetPollTimer !== null && activeRadarPollIntervalMs > 0)
+        ? Math.round(activeRadarPollIntervalMs / 1000)
+        : 0;
+    const activeRosterSec = ((onlineRosterPollTimer !== null || onlineRosterHeartbeatTimer !== null) && activeRosterPollIntervalMs > 0)
+        ? Math.round(activeRosterPollIntervalMs / 1000)
+        : 0;
+    return {
+        radarOn,
+        rosterOn,
+        configuredRadarSec,
+        configuredRosterSec,
+        activeRadarSec,
+        activeRosterSec
+    };
+};
+
+let currentRadarIntervalSec = getConfiguredRadarIntervalSec();
+let currentRosterIntervalSec = getConfiguredRosterIntervalSec();
+let lastKnownCloudInterval = currentRadarIntervalSec;
 
 // 獨立的友車圖層群組（不受 clearDomMarkers 影響，進入導航或切換路線時依然保留）
 const fleetLayerGroup = {};
@@ -2081,7 +2114,7 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
 
     const now = Date.now();
     const isActiveDuty = isFleetActiveNavOrMoving();
-    const minUploadIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
+    const minUploadIntervalMs = Math.max(2, getConfiguredRadarIntervalSec()) * 1000;
     if (lastUploadedFleetLat !== null && lastUploadedFleetLng !== null) {
         const distMeters = getDistanceKm(lastUploadedFleetLng, lastUploadedFleetLat, lng, lat) * 1000;
         if (distMeters > 12) {
@@ -2721,7 +2754,8 @@ async function uploadMyOnlineRosterHeartbeat(force = false) {
     if (!fleetUserName || !fleetDeviceId || !navigator.onLine) return;
     if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
     const now = Date.now();
-    if (!force && (now - lastOnlineRosterHeartbeatAt) < 20000) return;
+    const rosterThrottleMs = Math.max(1500, Math.floor(getConfiguredRosterIntervalSec() * 1000 * 0.65));
+    if (!force && (now - lastOnlineRosterHeartbeatAt) < rosterThrottleMs) return;
     if (now < firebaseRadarBlockedUntil) return;
     lastOnlineRosterHeartbeatAt = now;
 
@@ -2754,6 +2788,7 @@ function stopOnlineRosterPolling() {
         clearInterval(onlineRosterHeartbeatTimer);
         onlineRosterHeartbeatTimer = null;
     }
+    activeRosterPollIntervalMs = 0;
 }
 
 async function fetchAndRenderOnlineRoster() {
@@ -2855,6 +2890,7 @@ function syncFleetRadarAndRosterMode() {
         if (canRunForeground && fleetPollTimer === null) {
             startFleetRadarSystem();
         }
+        if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
         return;
     }
 
@@ -2868,18 +2904,22 @@ function syncFleetRadarAndRosterMode() {
     }
 
     if (rosterOn) {
-        // 模式二：雷達關閉 ＋ 顯示在線名單開啟 -> 改走每 30 秒極輕量 online_roster.json（啟動前先 clearInterval 防疊加）
+        // 模式二：雷達關閉 ＋ 顯示在線名單開啟 -> 依動態設定秒數走極輕量 online_roster.json（啟動前先 clearInterval 防疊加）
         stopOnlineRosterPolling();
         if (canRunForeground) {
+            const rosterIntervalSec = getConfiguredRosterIntervalSec();
+            const rosterIntervalMs = Math.max(2, rosterIntervalSec) * 1000;
+            currentRosterIntervalSec = rosterIntervalSec;
+            activeRosterPollIntervalMs = rosterIntervalMs;
             uploadMyOnlineRosterHeartbeat(true);
             onlineRosterHeartbeatTimer = setInterval(() => {
                 if (document.visibilityState !== 'visible') return;
                 uploadMyOnlineRosterHeartbeat(true);
-            }, ONLINE_ROSTER_POLL_INTERVAL_MS);
+            }, rosterIntervalMs);
 
             if (!blockedByDevOnly) {
                 fetchAndRenderOnlineRoster();
-                onlineRosterPollTimer = setInterval(fetchAndRenderOnlineRoster, ONLINE_ROSTER_POLL_INTERVAL_MS);
+                onlineRosterPollTimer = setInterval(fetchAndRenderOnlineRoster, rosterIntervalMs);
             } else {
                 onlineFleetMembersList = [];
                 renderOnlineFleetListUI();
@@ -2891,6 +2931,7 @@ function syncFleetRadarAndRosterMode() {
         onlineFleetMembersList = [];
         renderOnlineFleetListUI();
     }
+    if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
 }
 
 function removeMyFleetLocationOnUnload() {
@@ -3148,10 +3189,14 @@ function startFleetRadarSystem() {
     // 模式一啟動時確保關閉輕量名單輪詢，絕不與 live_fleet.json 重複拉取
     stopOnlineRosterPolling();
 
-    // 靜默讀取 /live_fleet.json 更新友車圖層（依雲端動態秒數，下限 8 秒防爆量）
+    // 靜默讀取 /live_fleet.json 更新友車圖層（依雲端動態設定秒數，下限 2 秒）
     fetchAndRenderFleetRadar();
-    const pollIntervalMs = Math.max(8, (typeof currentRadarIntervalSec === 'number' && currentRadarIntervalSec > 0 ? currentRadarIntervalSec : 8)) * 1000;
+    const radarSec = getConfiguredRadarIntervalSec();
+    const pollIntervalMs = Math.max(2, radarSec) * 1000;
+    currentRadarIntervalSec = radarSec;
+    activeRadarPollIntervalMs = pollIntervalMs;
     fleetPollTimer = setInterval(fetchAndRenderFleetRadar, pollIntervalMs);
+    if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
 
     // 前景活躍定點心跳機制：導航／收運中每 30 秒補送，停留首頁待機靜止時拉長至每 50 秒補送一次（減少 dev_*.json 寫入與 preflight）
     fleetHeartbeatTimer = setInterval(() => {
@@ -3174,6 +3219,7 @@ function pauseFleetRadarPolling() {
         clearInterval(fleetHeartbeatTimer);
         fleetHeartbeatTimer = null;
     }
+    activeRadarPollIntervalMs = 0;
 }
 
 async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {

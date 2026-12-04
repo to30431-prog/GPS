@@ -135,6 +135,7 @@ if (map.loaded()) {
 (async function initSystemConfigSync() {
     const cloudCfg = await fetchSystemConfig();
     currentRadarIntervalSec = cloudCfg.radarIntervalSec;
+    currentRosterIntervalSec = cloudCfg.rosterIntervalSec;
     lastKnownCloudInterval = cloudCfg.radarIntervalSec;
     applySystemConfigToRuntime(cloudCfg);
 

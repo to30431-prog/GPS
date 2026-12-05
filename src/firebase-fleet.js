@@ -2290,13 +2290,28 @@ function isFleetHeartbeatOnline(lastTimestamp, now = Date.now(), isBlocked = fal
 }
 
 // 立即清除地圖上已逾時離線、被封鎖或設為隱身的友車標記與名牌，並同步更新在線名單
+function isFleetDeviceHidden(devId, info = null) {
+    if (info && (info.hiddenFromRadar === true || info.hidden === true)) return true;
+    if (!devId) return false;
+    const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap)
+        ? allCloudFleetUsersMap[devId]
+        : null;
+    if (cloudUserRecord && (cloudUserRecord.hiddenFromRadar === true || cloudUserRecord.hidden === true)) {
+        return true;
+    }
+    const hiddenIds = (typeof systemNavConfig !== 'undefined' && Array.isArray(systemNavConfig.hiddenRadarDeviceIds))
+        ? systemNavConfig.hiddenRadarDeviceIds
+        : [];
+    return hiddenIds.includes(devId);
+}
+
 function pruneOfflineFleetMarkers(now = Date.now()) {
     let removedAny = false;
     Object.keys(fleetLayerGroup).forEach(devId => {
         const entry = fleetLayerGroup[devId];
         const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
         const isBlocked = Boolean(entry?.blocked === true || cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
-        const isHidden = Boolean(cloudUserRecord?.hiddenFromRadar === true);
+        const isHidden = isFleetDeviceHidden(devId, entry);
         if (!entry || isHidden || !isFleetHeartbeatOnline(entry.lastUpdatedAt, now, isBlocked)) {
             try { entry?.marker?.remove(); } catch (e) {}
             delete fleetLayerGroup[devId];
@@ -2308,7 +2323,7 @@ function pruneOfflineFleetMarkers(now = Date.now()) {
             if (!member || !member.devId) return false;
             const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[member.devId] : null;
             const isBlocked = Boolean(cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
-            const isHidden = Boolean(cloudUserRecord?.hiddenFromRadar === true);
+            const isHidden = isFleetDeviceHidden(member.devId, member);
             return !isHidden && isFleetHeartbeatOnline(member.updatedAt, now, isBlocked);
         });
         if (filtered.length !== onlineFleetMembersList.length) {
@@ -2625,8 +2640,8 @@ async function fetchAndRenderFleetRadar() {
             Object.entries(data).forEach(([devId, info]) => {
                 if (!info || devId === fleetDeviceId) return; // 排除自己
                 const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
-                // 👻 雷達隱身過濾：hiddenFromRadar === true 者對所有其他使用者完全不可見（不顯示車標、不列在線名單、不計入在線人數）
-                if (info.hiddenFromRadar === true || cloudUserRecord?.hiddenFromRadar === true) {
+                // 👻 雷達隱身過濾：hiddenFromRadar / hidden === true 者對所有其他使用者完全不可見（不顯示車標、不列在線名單、不計入在線人數）
+                if (isFleetDeviceHidden(devId, info)) {
                     return;
                 }
                 const isMemberBlocked = Boolean(
@@ -2866,7 +2881,7 @@ async function fetchAndRenderOnlineRoster() {
                 if (devId === fleetDeviceId) return;
                 const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
                 const isBlocked = Boolean(cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
-                const isHidden = Boolean(cloudUserRecord?.hiddenFromRadar === true);
+                const isHidden = isFleetDeviceHidden(devId, info);
                 if (isHidden || !isFleetHeartbeatOnline(updatedAt, now, isBlocked)) return;
 
                 const memberName = String(info.name || cloudUserRecord?.displayName || '隊員').trim() || '隊員';
@@ -3008,6 +3023,8 @@ function parseGasRadarResponseToMap(rawJson) {
                     lng: Number(item.lng),
                     speed: Number(item.speed ?? item.speedKmh ?? 0) || 0,
                     speedKmh: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+                    hiddenFromRadar: Boolean(item.hiddenFromRadar === true || item.hidden === true),
+                    hidden: Boolean(item.hiddenFromRadar === true || item.hidden === true),
                     updatedAt: isNaN(ts) ? 0 : ts
                 };
             }
@@ -3080,7 +3097,7 @@ async function fetchAndRenderGasFleetRadar(renderMarkers = true) {
 
             if (devId === fleetDeviceId) return; // 排除自己
             const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
-            if (cloudUserRecord?.hiddenFromRadar === true) return;
+            if (isFleetDeviceHidden(devId, info)) return;
             const isMemberBlocked = Boolean(cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
             if (!updatedAt || !isFleetHeartbeatOnline(updatedAt, now, isMemberBlocked)) return;
 

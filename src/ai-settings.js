@@ -626,6 +626,7 @@ function readAdminSettingsForm() {
         enableFleetRadio: getChecked('adminEnableFleetRadioInput'),
         showOnlineFleetList: getChecked('adminShowOnlineFleetListInput'),
         onlineFleetListDevOnly: getChecked('adminOnlineFleetListDevOnlyInput'),
+        hiddenRadarDeviceIds: Array.isArray(systemNavConfig?.hiddenRadarDeviceIds) ? systemNavConfig.hiddenRadarDeviceIds : [],
         showFleetSleepStatus: getChecked('adminShowFleetSleepStatusInput'),
         fleetSleepMaxMinutes: getVal('adminFleetSleepMaxMinutesInput'),
         maxAccuracyMeters: getVal('adminMaxAccuracyInput'),

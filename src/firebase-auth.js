@@ -14,7 +14,7 @@ const SYSTEM_APP_SETTINGS_TS_URL = `${FIREBASE_BASE_URL}/system_config/app_setti
 const SYSTEM_CONFIG_PURE_KEYS = [
     'radarDataSource', 'radarIntervalSec', 'rosterIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
     'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom', 'enableFleetRadar', 'enableFleetRadio',
-    'showOnlineFleetList', 'onlineFleetListDevOnly', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
+    'showOnlineFleetList', 'onlineFleetListDevOnly', 'hiddenRadarDeviceIds', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
     'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',
     'requireApproval', 'requireUserApproval', 'festivalTheme', 'festivalThemeEnabled',
     'buildingManagerPassword', 'aiDispatchModel', 'aiApiKeys', 'activeAiKeyId', 'updatedAt'
@@ -387,6 +387,12 @@ function applySystemConfigToRuntime(newCfg) {
     // 1.5 左上角車隊雷達在線名單與地圖友車標記三段式自動連動（模式一完整雷達 / 模式二 30 秒輕量名單 / 模式三雙停零流量）
     if (typeof syncFleetRadarAndRosterMode === 'function') {
         syncFleetRadarAndRosterMode();
+    }
+    if (typeof pruneOfflineFleetMarkers === 'function') {
+        pruneOfflineFleetMarkers(Date.now());
+    }
+    if (typeof renderOnlineFleetListUI === 'function') {
+        renderOnlineFleetListUI();
     }
     if (normalized.enableFleetRadar !== false && typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
         const now = Date.now();
@@ -855,7 +861,7 @@ function normalizeFleetUserRecord(devId, u, existingUser = null) {
 
     const hiddenFromRadarVal = raw.hiddenFromRadar !== undefined
         ? Boolean(raw.hiddenFromRadar)
-        : Boolean(base.hiddenFromRadar);
+        : (raw.hidden !== undefined ? Boolean(raw.hidden) : Boolean(base.hiddenFromRadar || base.hidden));
 
     const allowedFeaturesVal = normalizeUserAllowedFeatures(raw.allowedFeatures, base.allowedFeatures);
 
@@ -872,6 +878,7 @@ function normalizeFleetUserRecord(devId, u, existingUser = null) {
         canEditCommunity: canEditVal,
         canManageBuildings: canEditVal,
         hiddenFromRadar: hiddenFromRadarVal,
+        hidden: hiddenFromRadarVal,
         allowedFeatures: allowedFeaturesVal,
         lastSeen: lastSeenVal,
         lastActiveAt: lastSeenVal,
@@ -1585,6 +1592,37 @@ async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
 
         allCloudFleetUsersMap = mergedMap;
         saveCloudUsersToLocalCache(mergedMap);
+        // 若現有已設定「隱藏」之成員尚未同步至 system_config/app_settings.hiddenRadarDeviceIds，自動補同步供全體裝置（GAS／Firebase）過濾
+        const syncedHiddenIds = Object.values(mergedMap || {})
+            .filter(u => u && u.deviceId && (u.hiddenFromRadar === true || u.hidden === true))
+            .map(u => String(u.deviceId).trim())
+            .filter(Boolean)
+            .sort();
+        const prevHiddenIds = (typeof systemNavConfig === 'object' && Array.isArray(systemNavConfig.hiddenRadarDeviceIds))
+            ? [...systemNavConfig.hiddenRadarDeviceIds].map(id => String(id || '').trim()).filter(Boolean).sort()
+            : [];
+        if (syncedHiddenIds.join(',') !== prevHiddenIds.join(',')) {
+            if (typeof systemNavConfig === 'object' && systemNavConfig) {
+                systemNavConfig.hiddenRadarDeviceIds = syncedHiddenIds;
+                try {
+                    localStorage.setItem('yingge_system_nav_config_v31', JSON.stringify(systemNavConfig));
+                } catch (_) {}
+            }
+            fetchWithTimeout(`${SYSTEM_APP_SETTINGS_URL}?print=silent`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    hiddenRadarDeviceIds: syncedHiddenIds,
+                    updatedAt: Date.now()
+                })
+            }, 4000).catch(() => {});
+            if (typeof pruneOfflineFleetMarkers === 'function') {
+                pruneOfflineFleetMarkers(Date.now());
+            }
+            if (typeof renderOnlineFleetListUI === 'function') {
+                renderOnlineFleetListUI();
+            }
+        }
         if (fleetDeviceId && mergedMap[fleetDeviceId]) {
             myCloudUserProfile = mergedMap[fleetDeviceId];
             syncAdminCurrentRoleBadgeUI();
@@ -1654,8 +1692,10 @@ async function updateCloudFleetUserFields(targetDeviceId, patchFields) {
         syncedPatch.blocked = val;
         syncedPatch.isBlocked = val;
     }
-    if (patchFields.hiddenFromRadar !== undefined) {
-        syncedPatch.hiddenFromRadar = Boolean(patchFields.hiddenFromRadar);
+    if (patchFields.hiddenFromRadar !== undefined || patchFields.hidden !== undefined) {
+        const hiddenVal = Boolean(patchFields.hiddenFromRadar !== undefined ? patchFields.hiddenFromRadar : patchFields.hidden);
+        syncedPatch.hiddenFromRadar = hiddenVal;
+        syncedPatch.hidden = hiddenVal;
     }
     if (patchFields.allowedFeatures !== undefined) {
         syncedPatch.allowedFeatures = normalizeUserAllowedFeatures(patchFields.allowedFeatures, existingRecord.allowedFeatures);
@@ -1700,7 +1740,7 @@ async function updateCloudFleetUserFields(targetDeviceId, patchFields) {
             throw new Error(savedData.error);
         }
 
-        // 若該使用者並非封鎖狀態，一併把最新權限欄位局部同步到 live_fleet/{uid}（若有在線節點時作為雙重備援）
+        // 若該使用者並非封鎖狀態，一併把最新權限與隱藏狀態局部同步到 live_fleet/{uid}（若有在線節點時作為雙重備援）
         if (!syncedPatch.blocked) {
             fetchWithTimeout(`${LIVE_FLEET_BASE_URL}/${encodeURIComponent(targetDeviceId)}.json`, {
                 method: 'PATCH',
@@ -1711,11 +1751,54 @@ async function updateCloudFleetUserFields(targetDeviceId, patchFields) {
                     canManageBuildings: Boolean(allCloudFleetUsersMap[targetDeviceId].canEditCommunity),
                     approved: Boolean(allCloudFleetUsersMap[targetDeviceId].approved),
                     blocked: Boolean(allCloudFleetUsersMap[targetDeviceId].blocked),
+                    hiddenFromRadar: Boolean(allCloudFleetUsersMap[targetDeviceId].hiddenFromRadar),
+                    hidden: Boolean(allCloudFleetUsersMap[targetDeviceId].hiddenFromRadar),
                     ...(allCloudFleetUsersMap[targetDeviceId].realName !== undefined
                         ? { realName: allCloudFleetUsersMap[targetDeviceId].realName, originalName: allCloudFleetUsersMap[targetDeviceId].realName }
                         : {})
                 })
             }, 4000).catch(() => {});
+        }
+
+        // 若有變更「隱藏」開關：同步更新全站輕量名單 system_config/app_settings.hiddenRadarDeviceIds，
+        // 確保 GAS 管道與 Firebase 管道的所有裝置（含未載入 users 清單的一般隊員）皆立即套用隱藏過濾
+        if (patchFields.hiddenFromRadar !== undefined || patchFields.hidden !== undefined) {
+            const nextHiddenIds = Object.values(allCloudFleetUsersMap || {})
+                .filter(u => u && u.deviceId && (u.hiddenFromRadar === true || u.hidden === true))
+                .map(u => String(u.deviceId).trim())
+                .filter(Boolean)
+                .sort();
+            if (typeof systemNavConfig === 'object' && systemNavConfig) {
+                systemNavConfig.hiddenRadarDeviceIds = nextHiddenIds;
+                try {
+                    localStorage.setItem('yingge_system_nav_config_v31', JSON.stringify(systemNavConfig));
+                } catch (_) {}
+            }
+            fetchWithTimeout(`${SYSTEM_APP_SETTINGS_URL}?print=silent`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    hiddenRadarDeviceIds: nextHiddenIds,
+                    updatedAt: Date.now()
+                })
+            }, 4000).catch(() => {});
+
+            if (typeof pruneOfflineFleetMarkers === 'function') {
+                pruneOfflineFleetMarkers(Date.now());
+            }
+            if (typeof renderOnlineFleetListUI === 'function') {
+                renderOnlineFleetListUI();
+            }
+            // 若剛取消隱藏，立即觸發一次對應管道刷新讓隊員立刻恢復顯示
+            if (!syncedPatch.hiddenFromRadar) {
+                if (typeof isGasRadarSourceEnabled === 'function' && isGasRadarSourceEnabled()) {
+                    if (typeof fetchAndRenderGasFleetRadar === 'function') {
+                        fetchAndRenderGasFleetRadar(systemNavConfig?.enableFleetRadar !== false);
+                    }
+                } else if (typeof fetchAndRenderFleetRadar === 'function' && systemNavConfig?.enableFleetRadar !== false) {
+                    fetchAndRenderFleetRadar();
+                }
+            }
         }
 
         if (targetDeviceId === fleetDeviceId) {

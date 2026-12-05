@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.51';
+const APP_VERSION = 'v4.52';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.51
+// 確保畫面上所有版本號膠囊同步顯示為 v4.52
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -371,6 +371,7 @@ const DEFAULT_SYSTEM_CONFIG = {
     enableFleetRadio: true,
     showOnlineFleetList: true,
     onlineFleetListDevOnly: false,
+    hiddenRadarDeviceIds: [],
     showFleetSleepStatus: true,
     fleetSleepMaxMinutes: 3,
     maxAccuracyMeters: 45,
@@ -441,6 +442,10 @@ function normalizeSystemConfig(raw) {
         ? rawRadarSource
         : DEFAULT_SYSTEM_CONFIG.radarDataSource;
 
+    const hiddenRadarDeviceIds = Array.isArray(src.hiddenRadarDeviceIds)
+        ? Array.from(new Set(src.hiddenRadarDeviceIds.map(id => String(id || '').trim()).filter(Boolean)))
+        : [];
+
     return {
         radarDataSource,
         radarIntervalSec: Math.round(clampNum(src.radarIntervalSec, 2, 300, DEFAULT_SYSTEM_CONFIG.radarIntervalSec)),
@@ -456,6 +461,7 @@ function normalizeSystemConfig(raw) {
         enableFleetRadio: typeof src.enableFleetRadio === 'boolean' ? src.enableFleetRadio : DEFAULT_SYSTEM_CONFIG.enableFleetRadio,
         showOnlineFleetList: typeof src.showOnlineFleetList === 'boolean' ? src.showOnlineFleetList : DEFAULT_SYSTEM_CONFIG.showOnlineFleetList,
         onlineFleetListDevOnly: typeof src.onlineFleetListDevOnly === 'boolean' ? src.onlineFleetListDevOnly : DEFAULT_SYSTEM_CONFIG.onlineFleetListDevOnly,
+        hiddenRadarDeviceIds,
         showFleetSleepStatus: typeof src.showFleetSleepStatus === 'boolean' ? src.showFleetSleepStatus : DEFAULT_SYSTEM_CONFIG.showFleetSleepStatus,
         fleetSleepMaxMinutes: Math.round(clampNum(src.fleetSleepMaxMinutes, 0, 120, DEFAULT_SYSTEM_CONFIG.fleetSleepMaxMinutes)),
         maxAccuracyMeters: clampNum(src.maxAccuracyMeters, 5, 300, DEFAULT_SYSTEM_CONFIG.maxAccuracyMeters),

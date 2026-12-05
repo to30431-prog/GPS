@@ -9,6 +9,7 @@
     const BOARD_POST_TIMEOUT_MS = 20000;
 
     const openBtn = document.getElementById('openFleetBoardBtn');
+    const collapsedOpenBtn = document.getElementById('collapsedFleetBoardBtn');
     const modal = document.getElementById('fleetBoardModal');
     const closeBtn = document.getElementById('btnCloseFleetBoard');
     const refreshBtn = document.getElementById('btnRefreshFleetBoard');
@@ -18,6 +19,12 @@
     const authorInput = document.getElementById('fleetBoardAuthorInput');
     const routeBadgeEl = document.getElementById('fleetBoardActiveRouteBadge');
     const messageInput = document.getElementById('fleetBoardMessageInput');
+    const voiceBtn = document.getElementById('btnBoardVoiceInput');
+    const voiceIconEl = document.getElementById('boardVoiceInputIcon');
+    const voiceLabelEl = document.getElementById('boardVoiceInputLabel');
+    const voiceHintWrap = document.getElementById('boardVoiceStatusHint');
+    const voiceHintDot = document.getElementById('boardVoiceStatusDot');
+    const voiceHintText = document.getElementById('boardVoiceStatusText');
     const attachLocBtn = document.getElementById('btnBoardAttachLocation');
     const lockedCoordWrap = document.getElementById('fleetBoardLockedCoordWrap');
     const lockedCoordText = document.getElementById('fleetBoardLockedCoordText');
@@ -32,6 +39,138 @@
     let lockedCoord = null; // { lat: number, lng: number, source: 'gps' | 'map' }
     let activeBoardTempMarker = null;
     let activeBoardTempPopup = null;
+    let boardSpeechRec = null;
+    let isBoardVoiceListening = false;
+    let boardVoiceBasePrefix = '';
+    let boardVoiceCommittedFinal = '';
+    let boardVoiceHintHideTimer = null;
+
+    function showBoardVoiceHint(text, isListening = false) {
+        if (!voiceHintWrap || !voiceHintText) return;
+        if (boardVoiceHintHideTimer) {
+            clearTimeout(boardVoiceHintHideTimer);
+            boardVoiceHintHideTimer = null;
+        }
+        voiceHintText.textContent = text;
+        voiceHintWrap.className = isListening
+            ? 'text-[11px] font-extrabold text-rose-600 flex items-center gap-1.5 px-1'
+            : 'text-[11px] font-bold text-amber-700 flex items-center gap-1.5 px-1';
+        if (voiceHintDot) {
+            voiceHintDot.classList.toggle('hidden', !isListening);
+        }
+        voiceHintWrap.classList.remove('hidden');
+        if (!isListening) {
+            boardVoiceHintHideTimer = setTimeout(() => {
+                voiceHintWrap.classList.add('hidden');
+                boardVoiceHintHideTimer = null;
+            }, 4000);
+        }
+    }
+
+    function setBoardVoiceButtonState(listening) {
+        isBoardVoiceListening = Boolean(listening);
+        if (!voiceBtn) return;
+        if (isBoardVoiceListening) {
+            voiceBtn.className = 'bg-rose-600 hover:bg-rose-700 text-white border-2 border-rose-300 font-black text-xs px-2.5 py-3 rounded-2xl shadow-md active:scale-95 transition-all whitespace-nowrap flex-shrink-0 flex items-center gap-1 animate-pulse';
+            if (voiceIconEl) voiceIconEl.textContent = '🔴';
+            if (voiceLabelEl) {
+                voiceLabelEl.textContent = '聆聽中...';
+                voiceLabelEl.classList.remove('hidden');
+            }
+            voiceBtn.title = '點擊停止語音輸入';
+        } else {
+            voiceBtn.className = 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-2 border-slate-200 font-black text-xs px-2.5 py-3 rounded-2xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0 flex items-center gap-1';
+            if (voiceIconEl) voiceIconEl.textContent = '🎙️';
+            if (voiceLabelEl) {
+                voiceLabelEl.textContent = '語音';
+                voiceLabelEl.classList.add('hidden', 'sm:inline');
+            }
+            voiceBtn.title = '點擊開始／停止語音輸入（zh-TW）';
+        }
+    }
+
+    function stopBoardVoiceInput(keepHint = false) {
+        if (boardSpeechRec) {
+            try { boardSpeechRec.stop(); } catch (e) {}
+            boardSpeechRec = null;
+        }
+        setBoardVoiceButtonState(false);
+        if (!keepHint && voiceHintWrap && !boardVoiceHintHideTimer) {
+            voiceHintWrap.classList.add('hidden');
+        }
+    }
+
+    function toggleBoardVoiceInput() {
+        if (isBoardVoiceListening) {
+            stopBoardVoiceInput(false);
+            return;
+        }
+        const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognitionCtor) {
+            showBoardVoiceHint('⚠️ 此裝置或瀏覽器不支援語音輸入，您仍可直接手動輸入或點選快捷標籤。', false);
+            return;
+        }
+
+        boardVoiceBasePrefix = (messageInput?.value || '').trim();
+        boardVoiceCommittedFinal = '';
+
+        try {
+            const rec = new SpeechRecognitionCtor();
+            rec.lang = 'zh-TW';
+            rec.interimResults = true;
+            rec.continuous = false;
+            boardSpeechRec = rec;
+
+            rec.onstart = () => {
+                setBoardVoiceButtonState(true);
+                showBoardVoiceHint('聆聽中... 請說出路況內容（再點一次可停止）', true);
+            };
+
+            rec.onresult = (event) => {
+                if (!messageInput || !event || !event.results) return;
+                let interimText = '';
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    const seg = event.results[i];
+                    const transcript = (seg && seg[0] && seg[0].transcript) ? seg[0].transcript : '';
+                    if (seg.isFinal) {
+                        boardVoiceCommittedFinal += transcript;
+                    } else {
+                        interimText += transcript;
+                    }
+                }
+                const liveSpoken = (boardVoiceCommittedFinal + interimText).trim();
+                const merged = [boardVoiceBasePrefix, liveSpoken].filter(Boolean).join(' ');
+                messageInput.value = merged.slice(0, 200);
+            };
+
+            rec.onerror = (event) => {
+                const errCode = event?.error || '';
+                if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+                    showBoardVoiceHint('⚠️ 未授權麥克風權限，請於瀏覽器設定開啟後再試（不影響手動輸入）。', false);
+                } else if (errCode === 'no-speech') {
+                    showBoardVoiceHint('⚠️ 未偵測到語音內容，請靠近麥克風再試一次。', false);
+                } else if (errCode !== 'aborted') {
+                    showBoardVoiceHint('⚠️ 語音辨識暫時中斷，您仍可直接手動輸入或點選快捷標籤。', false);
+                }
+                setBoardVoiceButtonState(false);
+                boardSpeechRec = null;
+            };
+
+            rec.onend = () => {
+                setBoardVoiceButtonState(false);
+                boardSpeechRec = null;
+                if (voiceHintWrap && !boardVoiceHintHideTimer) {
+                    voiceHintWrap.classList.add('hidden');
+                }
+            };
+
+            rec.start();
+        } catch (err) {
+            setBoardVoiceButtonState(false);
+            boardSpeechRec = null;
+            showBoardVoiceHint('⚠️ 無法啟動語音辨識，您仍可直接手動輸入或點選快捷標籤。', false);
+        }
+    }
 
     function escapeBoardHtml(str) {
         return String(str || '')
@@ -438,9 +577,19 @@
         e.stopPropagation();
         openFleetBoardModal();
     });
-    closeBtn?.addEventListener('click', () => modal.classList.add('hidden'));
+    collapsedOpenBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openFleetBoardModal();
+    });
+    closeBtn?.addEventListener('click', () => {
+        stopBoardVoiceInput(false);
+        modal.classList.add('hidden');
+    });
     modal.addEventListener('click', (e) => {
-        if (e.target === modal) modal.classList.add('hidden');
+        if (e.target === modal) {
+            stopBoardVoiceInput(false);
+            modal.classList.add('hidden');
+        }
     });
     refreshBtn?.addEventListener('click', () => fetchAndRenderFleetBoardMessages());
     attachLocBtn?.addEventListener('click', captureCurrentLocationForBoard);
@@ -449,7 +598,14 @@
         lockedCoord = null;
         syncLockedCoordUI();
     });
-    sendBtn?.addEventListener('click', postFleetBoardMessage);
+    voiceBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleBoardVoiceInput();
+    });
+    sendBtn?.addEventListener('click', () => {
+        stopBoardVoiceInput(false);
+        postFleetBoardMessage();
+    });
 
     document.querySelectorAll('.board-quick-tag-btn').forEach((tagBtn) => {
         tagBtn.addEventListener('click', () => {

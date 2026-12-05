@@ -149,6 +149,14 @@
 
         Array.from(toolbar.children).forEach((child) => {
             if (!child || child.id === 'rightToolbarToggleBtn' || child.id === 'followStopBtn') return;
+            if (child.id === 'collapsedFleetBoardBtn') {
+                if (isRightToolbarCollapsed) {
+                    child.style.removeProperty('display');
+                } else {
+                    child.style.setProperty('display', 'none', 'important');
+                }
+                return;
+            }
             if (isRightToolbarCollapsed) {
                 child.style.setProperty('display', 'none', 'important');
             } else {

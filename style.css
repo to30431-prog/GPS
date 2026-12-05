@@ -1204,8 +1204,11 @@ input, textarea {
 #rightMapToolbar::-webkit-scrollbar {
     display: none;
 }
-/* 右側功能按鈕列「一鍵收合／展開（預設關）」：非侵入式 CSS Class 切換，不改動各按鈕 id 與事件 */
-#rightMapToolbar.is-collapsed > :not(#rightToolbarToggleBtn):not(#followStopBtn) {
+/* 右側功能按鈕列「一鍵收合／展開（預設關）」：非侵入式 CSS Class 切換，收合時常駐「💬 交流區」快速按鈕，展開時隱藏該常駐鈕避免重複 */
+#rightMapToolbar.is-collapsed > :not(#rightToolbarToggleBtn):not(#collapsedFleetBoardBtn):not(#followStopBtn) {
+    display: none !important;
+}
+#rightMapToolbar:not(.is-collapsed) > #collapsedFleetBoardBtn {
     display: none !important;
 }
 

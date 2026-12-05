@@ -1755,6 +1755,12 @@ let lastOnlineRosterHeartbeatAt = 0;
 let lastOnlineRosterFetchAt = 0;
 let activeRadarPollIntervalMs = 0;
 let activeRosterPollIntervalMs = 0;
+let gasRadarLoopTimer = null;
+let isGasRadarLoopActive = false;
+let isFetchingGasRadar = false;
+let isUploadingGasRadar = false;
+let activeGasRadarMode = '';
+let lastActiveRadarSource = '';
 // 📡 共用記憶體快取：保存最近一次抓回來的 online_roster 時間戳記（供左上角名單與「管理使用者」共用，零額外 Firebase 讀取）
 window.latestOnlineRosterCache = window.latestOnlineRosterCache || {};
 // 使用 Firebase RTDB 已開放讀寫權限的 /system_config/users 作為正式使用者權限節點（並同步寫入 live_fleet/{uid} 確保多端點一致）
@@ -2115,6 +2121,15 @@ async function uploadMyFleetLocation(lat, lng, forceUpload = false) {
     if (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) return;
     // 若此裝置已被封鎖或處於門禁待核准狀態，立即停止同步與車隊雷達廣播
     if (isDeviceRestrictedByGatekeeper()) return;
+    // 若雷達資料來源為 GAS 通道，改以 POST updateRadar 送往 GAS（不套用固定秒數限制，切背景時暫停）
+    if (isGasRadarSourceEnabled()) {
+        if (document.hidden || document.visibilityState === 'hidden') return;
+        lastUploadedFleetLat = lat;
+        lastUploadedFleetLng = lng;
+        lastFleetUploadTime = Date.now();
+        uploadMyGasRadar(lat, lng);
+        return;
+    }
     if (isUploadingFleetLocation) {
         if (forceUpload) {
             pendingForcedFleetUpload = { lat, lng };
@@ -2889,7 +2904,334 @@ async function fetchAndRenderOnlineRoster() {
     }
 }
 
+// ==========================================
+// ☁️ GAS 雷達與在線人員管道（POST action: "updateRadar" ＋ GET ?type=radar）
+// ==========================================
+function isGasRadarSourceEnabled() {
+    return typeof systemNavConfig !== 'undefined' && systemNavConfig.radarDataSource === 'gas';
+}
+
+function getCurrentActiveRouteNameForRadar() {
+    try {
+        if (typeof activeFollowRoute !== 'undefined' && activeFollowRoute && activeFollowRoute.name) {
+            return String(activeFollowRoute.name).trim();
+        }
+        if (typeof currentViewingRouteIdx !== 'undefined' && currentViewingRouteIdx >= 0 && Array.isArray(savedRoutes) && savedRoutes[currentViewingRouteIdx]?.name) {
+            return String(savedRoutes[currentViewingRouteIdx].name).trim();
+        }
+    } catch (e) {}
+    return '';
+}
+
+function stopGasRadarLoop() {
+    isGasRadarLoopActive = false;
+    activeGasRadarMode = '';
+    if (gasRadarLoopTimer !== null) {
+        clearTimeout(gasRadarLoopTimer);
+        gasRadarLoopTimer = null;
+    }
+}
+
+async function uploadMyGasRadar(lat, lng) {
+    if (!fleetUserName || !fleetDeviceId || !navigator.onLine) return;
+    if (document.hidden || document.visibilityState === 'hidden') return;
+    if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
+    if (isUploadingGasRadar) return;
+
+    const now = Date.now();
+    const resolvedLat = (typeof lat === 'number' && !isNaN(lat))
+        ? Number(lat.toFixed(6))
+        : ((typeof currentFleetLat === 'number' && !isNaN(currentFleetLat)) ? Number(currentFleetLat.toFixed(6)) : 0);
+    const resolvedLng = (typeof lng === 'number' && !isNaN(lng))
+        ? Number(lng.toFixed(6))
+        : ((typeof currentFleetLng === 'number' && !isNaN(currentFleetLng)) ? Number(currentFleetLng.toFixed(6)) : 0);
+    const currentSpeedRounded = Math.round(Math.max(0, lastRecordedSpeedKmh || 0));
+    const isDev = Boolean(typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
+
+    window.latestOnlineRosterCache[fleetDeviceId] = {
+        name: fleetUserName,
+        speed: currentSpeedRounded,
+        updatedAt: now,
+        isDev
+    };
+
+    isUploadingGasRadar = true;
+    try {
+        await fetchWithTimeout(GAS_CLOUD_ROUTES_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+                action: 'updateRadar',
+                radar: {
+                    deviceId: fleetDeviceId,
+                    author: fleetUserName,
+                    routeName: getCurrentActiveRouteNameForRadar(),
+                    lat: resolvedLat,
+                    lng: resolvedLng,
+                    speed: currentSpeedRounded,
+                    updatedAt: now
+                }
+            })
+        }, 8000);
+    } catch (e) {
+        // 弱訊號或逾時靜默略過，由下一自然週期繼續
+    } finally {
+        isUploadingGasRadar = false;
+    }
+}
+
+function parseGasRadarResponseToMap(rawJson) {
+    const resultMap = {};
+    if (!rawJson || typeof rawJson !== 'object') return resultMap;
+
+    const listCandidate = Array.isArray(rawJson)
+        ? rawJson
+        : (Array.isArray(rawJson.radar) ? rawJson.radar
+            : (Array.isArray(rawJson.data) ? rawJson.data
+                : (Array.isArray(rawJson.items) ? rawJson.items
+                    : (Array.isArray(rawJson.list) ? rawJson.list : null))));
+
+    if (listCandidate) {
+        listCandidate.forEach(item => {
+            if (!item || typeof item !== 'object') return;
+            const devId = String(item.deviceId || item.id || '').trim();
+            if (!devId) return;
+            const ts = typeof item.updatedAt === 'number' ? item.updatedAt : new Date(item.updatedAt || 0).getTime();
+            const existing = resultMap[devId];
+            if (!existing || ts >= Number(existing.updatedAt || 0)) {
+                resultMap[devId] = {
+                    deviceId: devId,
+                    name: String(item.author || item.name || '隊員').trim() || '隊員',
+                    author: String(item.author || item.name || '隊員').trim() || '隊員',
+                    routeName: String(item.routeName || '').trim(),
+                    lat: Number(item.lat),
+                    lng: Number(item.lng),
+                    speed: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+                    speedKmh: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+                    updatedAt: isNaN(ts) ? 0 : ts
+                };
+            }
+        });
+        return resultMap;
+    }
+
+    const objSource = (rawJson.radar && typeof rawJson.radar === 'object' && !Array.isArray(rawJson.radar))
+        ? rawJson.radar
+        : ((rawJson.data && typeof rawJson.data === 'object' && !Array.isArray(rawJson.data)) ? rawJson.data : rawJson);
+
+    Object.entries(objSource).forEach(([key, item]) => {
+        if (!item || typeof item !== 'object') return;
+        const devId = String(item.deviceId || key || '').trim();
+        if (!devId) return;
+        const ts = typeof item.updatedAt === 'number' ? item.updatedAt : new Date(item.updatedAt || 0).getTime();
+        resultMap[devId] = {
+            deviceId: devId,
+            name: String(item.author || item.name || '隊員').trim() || '隊員',
+            author: String(item.author || item.name || '隊員').trim() || '隊員',
+            routeName: String(item.routeName || '').trim(),
+            lat: Number(item.lat),
+            lng: Number(item.lng),
+            speed: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+            speedKmh: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+            updatedAt: isNaN(ts) ? 0 : ts
+        };
+    });
+    return resultMap;
+}
+
+async function fetchAndRenderGasFleetRadar(renderMarkers = true) {
+    if (!fleetUserName || !navigator.onLine || isFetchingGasRadar) return;
+    if (document.hidden || document.visibilityState === 'hidden') return;
+    if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
+    if (renderMarkers && typeof isUserFeatureAllowed === 'function' && !isUserFeatureAllowed('fleetRadar')) return;
+    if (renderMarkers && isPowerSaveMapPaused()) return;
+
+    const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
+    const blockedByDevOnly = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.onlineFleetListDevOnly && !isDevMode);
+    if (!renderMarkers && blockedByDevOnly) {
+        onlineFleetMembersList = [];
+        renderOnlineFleetListUI();
+        return;
+    }
+
+    isFetchingGasRadar = true;
+    try {
+        const res = await fetchWithTimeout(`${GAS_CLOUD_ROUTES_URL}?type=radar`, { cache: 'no-store' }, 10000);
+        if (!res.ok) return;
+        const rawJson = await res.json();
+        const dataMap = parseGasRadarResponseToMap(rawJson);
+        const now = Date.now();
+        const activeIds = new Set();
+        const nextOnlineMembers = [];
+        const nextRosterCache = {};
+
+        Object.entries(dataMap).forEach(([devId, info]) => {
+            if (!info) return;
+            const updatedAt = Number(info.updatedAt || 0);
+            const memberName = String(info.name || info.author || '隊員').trim() || '隊員';
+            const memberSpeedKmh = Math.round(Math.max(0, Number(info.speed ?? info.speedKmh ?? 0) || 0));
+
+            nextRosterCache[devId] = {
+                name: memberName,
+                speed: memberSpeedKmh,
+                updatedAt,
+                isDev: false
+            };
+
+            if (devId === fleetDeviceId) return; // 排除自己
+            const cloudUserRecord = (typeof allCloudFleetUsersMap === 'object' && allCloudFleetUsersMap) ? allCloudFleetUsersMap[devId] : null;
+            if (cloudUserRecord?.hiddenFromRadar === true) return;
+            const isMemberBlocked = Boolean(cloudUserRecord?.blocked === true || cloudUserRecord?.isBlocked === true);
+            if (!updatedAt || !isFleetHeartbeatOnline(updatedAt, now, isMemberBlocked)) return;
+
+            const isStaleMember = (now - updatedAt) > FLEET_STALE_SLEEP_THRESHOLD_MS;
+            const effectiveSpeed = isStaleMember ? 0 : memberSpeedKmh;
+            const lat = Number(info.lat);
+            const lng = Number(info.lng);
+            const hasValidCoords = !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+
+            if (renderMarkers && hasValidCoords) {
+                activeIds.add(devId);
+                const existingEntry = fleetLayerGroup[devId];
+                const peerCarType = 'garbage_yellow';
+                const peerIsMoving = !isStaleMember && effectiveSpeed > 1.8;
+                let peerHeading = (existingEntry && typeof existingEntry.heading === 'number' && isFinite(existingEntry.heading))
+                    ? existingEntry.heading
+                    : 0;
+                if (existingEntry && typeof existingEntry.lastLat === 'number' && typeof existingEntry.lastLng === 'number') {
+                    const movedMeters = getDistanceKm(existingEntry.lastLng, existingEntry.lastLat, lng, lat) * 1000;
+                    if (movedMeters > 3 && typeof getBearing === 'function') {
+                        const calcBearing = getBearing(existingEntry.lastLng, existingEntry.lastLat, lng, lat);
+                        if (typeof calcBearing === 'number' && isFinite(calcBearing)) {
+                            peerHeading = (((calcBearing % 360) + 360) % 360);
+                        }
+                    }
+                }
+
+                if (existingEntry) {
+                    existingEntry.marker.setLngLat([lng, lat]);
+                    existingEntry.name = memberName;
+                    existingEntry.lastLat = lat;
+                    existingEntry.lastLng = lng;
+                    existingEntry.lastUpdatedAt = updatedAt;
+                    existingEntry.speedKmh = effectiveSpeed;
+                    existingEntry.carType = peerCarType;
+                    existingEntry.heading = peerHeading;
+                    updateFleetTruckMarkerAppearance(existingEntry.el, memberName, updatedAt, now, peerCarType, peerIsMoving, peerHeading);
+                } else {
+                    const el = createFleetTruckMarkerElement(memberName, updatedAt, peerCarType, peerIsMoving, peerHeading);
+                    const marker = new maplibregl.Marker({
+                        element: el,
+                        anchor: 'center',
+                        rotationAlignment: 'viewport',
+                        pitchAlignment: 'viewport'
+                    })
+                        .setLngLat([lng, lat])
+                        .addTo(map);
+                    fleetLayerGroup[devId] = {
+                        marker,
+                        el,
+                        name: memberName,
+                        lastLat: lat,
+                        lastLng: lng,
+                        lastUpdatedAt: updatedAt,
+                        speedKmh: effectiveSpeed,
+                        carType: peerCarType,
+                        heading: peerHeading
+                    };
+                }
+            }
+
+            nextOnlineMembers.push({
+                devId,
+                name: memberName,
+                ...(hasValidCoords ? { lat, lng } : {}),
+                speedKmh: effectiveSpeed,
+                updatedAt,
+                isStale: isStaleMember
+            });
+        });
+
+        window.latestOnlineRosterCache = nextRosterCache;
+
+        if (renderMarkers) {
+            Object.keys(fleetLayerGroup).forEach(devId => {
+                if (!activeIds.has(devId)) {
+                    try { fleetLayerGroup[devId].marker.remove(); } catch (e) {}
+                    delete fleetLayerGroup[devId];
+                }
+            });
+        }
+
+        nextOnlineMembers.sort((a, b) => {
+            if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
+            return a.name.localeCompare(b.name, 'zh-Hant');
+        });
+        onlineFleetMembersList = nextOnlineMembers;
+        renderOnlineFleetListUI();
+
+        const adminUsersModalEl = document.getElementById('adminFleetUsersModal');
+        if (adminUsersModalEl && !adminUsersModalEl.classList.contains('hidden') && typeof renderAdminFleetUsersCardsFromMap === 'function') {
+            renderAdminFleetUsersCardsFromMap(allCloudFleetUsersMap || {});
+        }
+    } catch (e) {
+        const now = Date.now();
+        pruneOfflineFleetMarkers(now);
+        renderOnlineFleetListUI();
+    } finally {
+        isFetchingGasRadar = false;
+    }
+}
+
+function startGasRadarLoop(mode = 'radar') {
+    stopGasRadarLoop();
+    if (!isGasRadarSourceEnabled()) return;
+    if (!fleetUserName || document.hidden || document.visibilityState === 'hidden') return;
+    if (typeof isDeviceRestrictedByGatekeeper === 'function' && isDeviceRestrictedByGatekeeper()) return;
+
+    isGasRadarLoopActive = true;
+    activeGasRadarMode = mode;
+
+    const runNaturalGasCycle = async () => {
+        gasRadarLoopTimer = null;
+        if (!isGasRadarLoopActive || !isGasRadarSourceEnabled()) {
+            stopGasRadarLoop();
+            return;
+        }
+        if (document.hidden || document.visibilityState === 'hidden') {
+            stopGasRadarLoop();
+            return;
+        }
+
+        const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
+        const blockedByDevOnly = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.onlineFleetListDevOnly && !isDevMode);
+
+        if (activeGasRadarMode === 'radar') {
+            if (currentFleetLat !== null && currentFleetLng !== null) {
+                await uploadMyGasRadar(currentFleetLat, currentFleetLng);
+            }
+            await fetchAndRenderGasFleetRadar(true);
+        } else if (activeGasRadarMode === 'roster') {
+            await uploadMyGasRadar(currentFleetLat, currentFleetLng);
+            if (!blockedByDevOnly) {
+                await fetchAndRenderGasFleetRadar(false);
+            } else {
+                onlineFleetMembersList = [];
+                renderOnlineFleetListUI();
+            }
+        }
+
+        if (isGasRadarLoopActive && isGasRadarSourceEnabled() && !document.hidden && document.visibilityState === 'visible') {
+            // 不套用固定秒數限制，待本次請求自然完成後銜接下一次週期
+            gasRadarLoopTimer = setTimeout(runNaturalGasCycle, 1500);
+        }
+    };
+
+    runNaturalGasCycle();
+}
+
 function syncFleetRadarAndRosterMode() {
+    const useGasSource = isGasRadarSourceEnabled();
     const radarOn = (typeof systemNavConfig === 'undefined') ? true : (systemNavConfig.enableFleetRadar !== false);
     const rosterOn = Boolean(typeof systemNavConfig !== 'undefined' && systemNavConfig.showOnlineFleetList);
     const isDevMode = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
@@ -2900,6 +3242,54 @@ function syncFleetRadarAndRosterMode() {
         document.visibilityState === 'visible' &&
         (typeof isDeviceRestrictedByGatekeeper !== 'function' || !isDeviceRestrictedByGatekeeper())
     );
+
+    const nextSourceTag = useGasSource ? 'gas' : 'firebase';
+    if (lastActiveRadarSource && lastActiveRadarSource !== nextSourceTag) {
+        pauseFleetRadarPolling();
+        stopOnlineRosterPolling();
+        stopGasRadarLoop();
+    }
+    lastActiveRadarSource = nextSourceTag;
+
+    if (useGasSource) {
+        // GAS 通道：完全停止 Firebase live_fleet / online_roster 輪詢
+        pauseFleetRadarPolling();
+        stopOnlineRosterPolling();
+        if (radarOn) {
+            if (canRunForeground) {
+                if (fleetRadarWatchId === null) {
+                    startFleetRadarGpsWatch();
+                }
+                if (!isGasRadarLoopActive || activeGasRadarMode !== 'radar') {
+                    startGasRadarLoop('radar');
+                }
+            } else {
+                stopGasRadarLoop();
+            }
+        } else {
+            // 雷達同步關閉：清除地圖友車，但若仍需顯示在線人員則由 GAS ?type=radar 讀取，不再讀取 Firebase online_roster.json
+            if (typeof fleetLayerGroup === 'object' && fleetLayerGroup) {
+                Object.keys(fleetLayerGroup).forEach(devId => {
+                    try { fleetLayerGroup[devId].marker.remove(); } catch (e) {}
+                    delete fleetLayerGroup[devId];
+                });
+            }
+            if (rosterOn && canRunForeground) {
+                if (!isGasRadarLoopActive || activeGasRadarMode !== 'roster') {
+                    startGasRadarLoop('roster');
+                }
+            } else {
+                stopGasRadarLoop();
+                onlineFleetMembersList = [];
+                renderOnlineFleetListUI();
+            }
+        }
+        if (typeof updateAdminIntervalDisplay === 'function') updateAdminIntervalDisplay();
+        return;
+    }
+
+    // 切回 Firebase 通道時先確保 GAS 迴圈已停用，再走原本既有的 Firebase 雷達與秒數設定邏輯
+    stopGasRadarLoop();
 
     if (radarOn) {
         // 模式一：雷達總開關開啟 -> 僅由 live_fleet.json 提供完整雷達與名單，嚴禁同時輪詢 online_roster.json
@@ -3184,8 +3574,8 @@ function startFleetRadarSystem() {
         }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
     }
 
-    // 若開發者關閉「車隊雷達總開關」，立即停止拉取 live_fleet.json，並依「顯示在線名單」自動切入模式二或模式三
-    if (typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) {
+    // 若開發者關閉「車隊雷達總開關」，或目前雷達資料來源為 GAS 通道，交由 syncFleetRadarAndRosterMode() 統一派發
+    if ((typeof systemNavConfig !== 'undefined' && systemNavConfig.enableFleetRadar === false) || isGasRadarSourceEnabled()) {
         syncFleetRadarAndRosterMode();
         return;
     }
@@ -3280,7 +3670,9 @@ async function handlePageForegroundWakeup(sourceEvent = 'visibilitychange') {
     const wakeupNow = Date.now();
     if (wakeupNow - lastForegroundWakeupSyncAt >= 10000) {
         lastForegroundWakeupSyncAt = wakeupNow;
-        if (typeof systemNavConfig === 'undefined' || systemNavConfig.enableFleetRadar !== false) {
+        if (isGasRadarSourceEnabled()) {
+            syncFleetRadarAndRosterMode();
+        } else if (typeof systemNavConfig === 'undefined' || systemNavConfig.enableFleetRadar !== false) {
             if (fleetPollTimer === null && fleetUserName) {
                 startFleetRadarSystem();
             } else {
@@ -3299,9 +3691,10 @@ document.addEventListener('visibilitychange', () => {
     if (!document.hidden && document.visibilityState === 'visible') {
         handlePageForegroundWakeup('visibilitychange');
     } else if (document.hidden || document.visibilityState === 'hidden') {
-        // 離頁／切背景／鎖屏立即停止車隊雷達與輕量在線名單輪詢／心跳，避免背景無效流量消耗
+        // 離頁／切背景／鎖屏立即停止車隊雷達、GAS 迴圈與輕量在線名單輪詢／心跳，避免背景無效流量消耗
         pauseFleetRadarPolling();
         stopOnlineRosterPolling();
+        stopGasRadarLoop();
     }
 });
 

@@ -486,6 +486,7 @@ function populateAdminSettingsForm(cfg) {
 
     setVal('adminRadarIntervalInput', c.radarIntervalSec);
     setVal('adminRosterIntervalInput', c.rosterIntervalSec);
+    syncAdminRadarSourceUI(c.radarDataSource || 'firebase');
     updateAdminIntervalDisplay();
 
     setVal('adminAnnouncementInput', c.announcementText || '');
@@ -516,6 +517,52 @@ function populateAdminSettingsForm(cfg) {
     setVal('adminFestivalThemeSelect', c.festivalTheme || 'christmas');
     syncAdminFestivalThemeBadgeUI(c.festivalThemeEnabled);
 }
+
+function syncAdminRadarSourceUI(source) {
+    const normalizedSource = (String(source || '').toLowerCase() === 'gas') ? 'gas' : 'firebase';
+    const hiddenInput = document.getElementById('adminRadarDataSourceInput');
+    if (hiddenInput) hiddenInput.value = normalizedSource;
+
+    const badgeEl = document.getElementById('adminRadarSourceBadge');
+    if (badgeEl) {
+        if (normalizedSource === 'gas') {
+            badgeEl.textContent = 'GAS 通道';
+            badgeEl.className = 'text-[10px] font-black bg-indigo-600 text-white px-2 py-0.5 rounded-full whitespace-nowrap';
+        } else {
+            badgeEl.textContent = 'Firebase';
+            badgeEl.className = 'text-[10px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full whitespace-nowrap';
+        }
+    }
+
+    const intervalWrap = document.getElementById('adminRadarIntervalSettingsWrap');
+    const gasHintEl = document.getElementById('adminGasRadarSourceHint');
+    if (intervalWrap) {
+        intervalWrap.classList.toggle('hidden', normalizedSource === 'gas');
+    }
+    if (gasHintEl) {
+        gasHintEl.classList.toggle('hidden', normalizedSource !== 'gas');
+    }
+
+    document.querySelectorAll('.admin-radar-source-btn').forEach(btn => {
+        const isSelected = btn.getAttribute('data-radar-source') === normalizedSource;
+        if (isSelected) {
+            btn.className = normalizedSource === 'gas'
+                ? 'admin-radar-source-btn py-2 px-2.5 rounded-xl border-2 border-indigo-600 bg-indigo-50 text-indigo-900 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all'
+                : 'admin-radar-source-btn py-2 px-2.5 rounded-xl border-2 border-amber-500 bg-amber-50 text-amber-900 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all';
+        } else {
+            btn.className = 'admin-radar-source-btn py-2 px-2.5 rounded-xl border border-gray-200 bg-gray-50 text-gray-600 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all';
+        }
+    });
+}
+
+document.getElementById('adminRadarSourceToggleGroup')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.admin-radar-source-btn');
+    if (!btn) return;
+    const src = btn.getAttribute('data-radar-source');
+    if (src === 'gas' || src === 'firebase') {
+        syncAdminRadarSourceUI(src);
+    }
+});
 
 function syncAdminFestivalThemeBadgeUI(enabled) {
     const badge = document.getElementById('adminFestivalThemeStatusBadge');
@@ -564,6 +611,7 @@ function readAdminSettingsForm() {
 
     const reqApprovalVal = getChecked('adminRequireUserApprovalInput');
     return normalizeSystemConfig({
+        radarDataSource: getVal('adminRadarDataSourceInput') || 'firebase',
         radarIntervalSec: getVal('adminRadarIntervalInput'),
         rosterIntervalSec: getVal('adminRosterIntervalInput'),
         announcementText: getVal('adminAnnouncementInput') || '',
@@ -635,8 +683,17 @@ function updateAdminIntervalDisplay() {
         };
 
     const topBadgeEl = document.getElementById('adminCurrentIntervalDisplay');
+    const isGasSource = (systemNavConfig.radarDataSource === 'gas');
     if (topBadgeEl) {
-        if (st.activeRadarSec > 0) {
+        if (isGasSource) {
+            if (st.radarOn) {
+                topBadgeEl.textContent = 'GAS 雷達（自然週期）';
+            } else if (st.rosterOn) {
+                topBadgeEl.textContent = 'GAS 在線名單';
+            } else {
+                topBadgeEl.textContent = 'GAS 通道已停用';
+            }
+        } else if (st.activeRadarSec > 0) {
             topBadgeEl.textContent = `雷達 每 ${st.activeRadarSec} 秒`;
         } else if (st.activeRosterSec > 0) {
             topBadgeEl.textContent = `省流 每 ${st.activeRosterSec} 秒`;

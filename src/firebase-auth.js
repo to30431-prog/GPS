@@ -12,7 +12,7 @@ const ADMIN_SETTINGS_PASSWORD = '888888';
 const SYSTEM_APP_SETTINGS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings.json`;
 const SYSTEM_APP_SETTINGS_TS_URL = `${FIREBASE_BASE_URL}/system_config/app_settings/updatedAt.json`;
 const SYSTEM_CONFIG_PURE_KEYS = [
-    'radarIntervalSec', 'rosterIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
+    'radarDataSource', 'radarIntervalSec', 'rosterIntervalSec', 'lookAheadDistMeters', 'confirmDistMeters', 'bearingToleranceDeg',
     'voiceRate', 'lowSpeedZoom', 'highSpeedZoom', 'enableDynamicZoom', 'enableFleetRadar', 'enableFleetRadio',
     'showOnlineFleetList', 'onlineFleetListDevOnly', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
     'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',

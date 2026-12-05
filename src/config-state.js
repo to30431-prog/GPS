@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.49';
+const APP_VERSION = 'v4.50';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.49
+// 確保畫面上所有版本號膠囊同步顯示為 v4.50
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -366,6 +366,7 @@ const DEFAULT_SYSTEM_CONFIG = {
     lowSpeedZoom: 18.5,
     highSpeedZoom: 14.5,
     enableDynamicZoom: true,
+    radarDataSource: 'firebase',
     enableFleetRadar: true,
     enableFleetRadio: true,
     showOnlineFleetList: true,
@@ -435,7 +436,13 @@ function normalizeSystemConfig(raw) {
     const rawLowZoomNum = Number(src.lowSpeedZoom);
     const effectiveRawLowZoom = (rawLowZoomNum === 17.5) ? 18.5 : src.lowSpeedZoom;
 
+    const rawRadarSource = typeof src.radarDataSource === 'string' ? src.radarDataSource.trim().toLowerCase() : '';
+    const radarDataSource = (rawRadarSource === 'gas' || rawRadarSource === 'firebase')
+        ? rawRadarSource
+        : DEFAULT_SYSTEM_CONFIG.radarDataSource;
+
     return {
+        radarDataSource,
         radarIntervalSec: Math.round(clampNum(src.radarIntervalSec, 2, 300, DEFAULT_SYSTEM_CONFIG.radarIntervalSec)),
         rosterIntervalSec: Math.round(clampNum(src.rosterIntervalSec, 30, 300, DEFAULT_SYSTEM_CONFIG.rosterIntervalSec)),
         lookAheadDistMeters: clampNum(src.lookAheadDistMeters, 20, 600, DEFAULT_SYSTEM_CONFIG.lookAheadDistMeters),

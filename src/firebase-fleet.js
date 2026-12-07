@@ -184,27 +184,34 @@ function parseTimestampMsSafe(val) {
 function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     if (!rawItem || typeof rawItem !== 'object') return null;
 
-    // 1. 解析內層完整路線 JSON（相容 route / data / payload / routeJson / json 欄位）
+    // 1. 解析內層完整路線 JSON（相容 route / data / payload / routeJson / json 欄位；若同時存在多個則優先選取版本／時間最新且具完整 points 者）
     let innerObj = {};
+    let bestInnerScore = -1;
     const innerCandidates = [rawItem.route, rawItem.data, rawItem.payload, rawItem.routeJson, rawItem.json];
     for (let i = 0; i < innerCandidates.length; i++) {
         const cand = innerCandidates[i];
         if (!cand) continue;
+        let parsedCand = null;
         if (typeof cand === 'string') {
             try {
-                const parsed = JSON.parse(cand);
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                    innerObj = parsed;
-                    break;
-                }
+                const p = JSON.parse(cand);
+                if (p && typeof p === 'object' && !Array.isArray(p)) parsedCand = p;
             } catch (e) {}
         } else if (typeof cand === 'object' && !Array.isArray(cand)) {
-            innerObj = cand;
-            break;
+            parsedCand = cand;
+        }
+        if (!parsedCand) continue;
+        const candVer = Math.max(parseInt(parsedCand.version, 10) || 0, parseInt(parsedCand.routeVersion, 10) || 0);
+        const candUpd = Math.max(parseTimestampMsSafe(parsedCand.updatedAt), parseTimestampMsSafe(parsedCand.uploadedAt));
+        const hasPts = Array.isArray(parsedCand.points) && parsedCand.points.length >= 2 ? 1 : 0;
+        const score = hasPts * 1e15 + candVer * 1e13 + candUpd;
+        if (score > bestInnerScore) {
+            bestInnerScore = score;
+            innerObj = parsedCand;
         }
     }
 
-    // 2. 以內層完整軌跡／標記為底，再由試算表外層最新欄位覆蓋（避免內層舊 JSON 蓋掉試算表最新 version / updatedAt）
+    // 2. 以內層完整軌跡／標記／距離為底，再由試算表外層非空欄位覆蓋 metadata（若內層已有有效距離且外層未同步更新則保留內層距離）
     const outerClean = { ...rawItem };
     delete outerClean.route;
     delete outerClean.data;
@@ -212,10 +219,12 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     delete outerClean.routeJson;
     delete outerClean.json;
     const src = { ...innerObj };
+    const contentKeysPreferInner = new Set(['points', 'events', 'callouts', 'brushStrokes', 'customPins', 'textLabels', 'daySegments', 'autoChainConfig']);
     Object.entries(outerClean).forEach(([k, v]) => {
-        if (v !== undefined && v !== null && v !== '') {
-            src[k] = v;
-        }
+        if (v === undefined || v === null || v === '') return;
+        if (contentKeysPreferInner.has(k) && Array.isArray(innerObj[k]) && innerObj[k].length > 0) return;
+        if (k === 'distance' && innerObj.distance && Number(innerObj.distance) > 0 && innerObj.updatedAt && parseTimestampMsSafe(innerObj.updatedAt) >= parseTimestampMsSafe(outerClean.updatedAt)) return;
+        src[k] = v;
     });
 
     const parseJsonField = (val, fallback) => {
@@ -234,7 +243,8 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     const brushStrokes = parseJsonField(src.brushStrokes, []);
     const customPins = parseJsonField(src.customPins, []);
     const textLabels = parseJsonField(src.textLabels, []);
-    const daySegments = parseJsonField(src.daySegments, []);
+    const daySegmentsRaw = src.daySegments !== undefined ? src.daySegments : src.branchSchedules;
+    const daySegments = parseJsonField(daySegmentsRaw, []);
     const autoChainConfig = parseJsonField(src.autoChainConfig, null);
     const resolvedKey = String(outerClean.firebaseKey || outerClean.routeId || outerClean.id || src.firebaseKey || src.routeId || src.id || fallbackKey || '').trim();
 
@@ -368,6 +378,7 @@ async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) 
         customPins: Array.isArray(routeObj.customPins) ? routeObj.customPins : [],
         textLabels: Array.isArray(routeObj.textLabels) ? routeObj.textLabels : [],
         daySegments: Array.isArray(routeObj.daySegments) ? routeObj.daySegments : [],
+        branchSchedules: Array.isArray(routeObj.daySegments) ? routeObj.daySegments : [],
         autoChainConfig: routeObj.autoChainConfig ? JSON.parse(JSON.stringify(routeObj.autoChainConfig)) : null,
         bucket: bucket,
         status: bucket
@@ -377,7 +388,8 @@ async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) 
         action: actionName,
         bucket: bucket,
         overwrite: Boolean(overwrite),
-        route: normalizedRoute
+        route: normalizedRoute,
+        data: normalizedRoute
     });
     try {
         return await postGasCloudRouteAction(buildPayload('saveRoute'));

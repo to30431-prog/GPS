@@ -202,11 +202,16 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     const daySegments = parseJsonField(src.daySegments, []);
     const autoChainConfig = parseJsonField(src.autoChainConfig, null);
     const resolvedKey = String(src.firebaseKey || src.routeId || src.id || fallbackKey || '').trim();
+    const resolvedVer = Number(src.routeVersion ?? src.version ?? 1) || 1;
 
     return {
         ...src,
+        id: src.id || resolvedKey,
+        routeId: src.routeId || resolvedKey,
         firebaseKey: resolvedKey,
         name,
+        version: resolvedVer,
+        routeVersion: resolvedVer,
         points,
         events: Array.isArray(events) ? events : [],
         callouts: Array.isArray(callouts) ? callouts : [],
@@ -220,7 +225,7 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
 
 // ☁️ 透過 GAS Web App 讀取雲端路線清單（自動跟隨 302 重導向，不存取 Firebase RTDB）
 async function fetchGasCloudRoutes(bucket = 'shared') {
-    const url = `${GAS_CLOUD_ROUTES_URL}?action=list&bucket=${encodeURIComponent(bucket)}`;
+    const url = `${GAS_CLOUD_ROUTES_URL}?type=routes&action=list&bucket=${encodeURIComponent(bucket)}`;
     const res = await fetchWithTimeout(url, {
         method: 'GET',
         cache: 'no-store',
@@ -262,7 +267,7 @@ async function fetchGasCloudRoutes(bucket = 'shared') {
     return normalized.filter(r => r.bucket !== 'pending' && r.status !== 'pending');
 }
 
-// ☁️ 透過 GAS Web App 寫入／刪除雲端路線（使用 text/plain;charset=utf-8 避免 CORS 預檢失敗，並自動跟隨 302 重導向）
+// ☁️ 透過 GAS Web App 寫入／刪除雲端路線（標準 CORS POST + text/plain;charset=utf-8 避免 OPTIONS 預檢，嚴格驗證 res.ok === true）
 async function postGasCloudRouteAction(payloadObj) {
     const res = await fetchWithTimeout(GAS_CLOUD_ROUTES_URL, {
         method: 'POST',
@@ -272,17 +277,55 @@ async function postGasCloudRouteAction(payloadObj) {
     }, GAS_ROUTES_POST_TIMEOUT_MS);
     if (!res.ok) throw new Error(`GAS POST HTTP ${res.status}`);
     const text = await res.text();
-    if (!text) return { ok: true };
+    if (!text || !text.trim()) {
+        throw new Error('GAS 寫入回傳空內容（未確認 ok: true）');
+    }
     let parsed;
     try {
         parsed = JSON.parse(text);
     } catch (e) {
-        throw new Error('GAS 寫入回傳非有效 JSON');
+        const preview = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+        throw new Error(`GAS 回傳非有效 JSON（${preview || '無法解析'}）`);
     }
-    if (parsed && parsed.ok === false) {
-        throw new Error(parsed.error || parsed.message || 'GAS 雲端寫入失敗');
+    if (!parsed || parsed.ok !== true) {
+        throw new Error(parsed?.error || parsed?.message || 'GAS 雲端寫入未回傳 ok: true');
     }
     return parsed;
+}
+
+// ☁️ 寫入單條路線至 GAS routes_store（優先送 action: "saveRoute" 與完整 route 物件；若舊版 GAS 回傳 Unknown action 才自動降級相容 "save"）
+async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) {
+    const resolvedVer = Number(routeObj.version ?? routeObj.routeVersion ?? 1) || 1;
+    const resolvedId = String(routeObj.id || routeObj.routeId || '').trim() || generateRouteId();
+    const resolvedRouteId = String(routeObj.routeId || resolvedId).trim();
+    const normalizedRoute = {
+        ...routeObj,
+        id: resolvedId,
+        routeId: resolvedRouteId,
+        name: String(routeObj.name || '').trim(),
+        author: String(routeObj.author || '熱心隊員').trim(),
+        version: resolvedVer,
+        routeVersion: resolvedVer,
+        updatedAt: Number(routeObj.updatedAt) || Date.now(),
+        bucket: bucket,
+        status: bucket
+    };
+    const buildPayload = (actionName) => ({
+        ...normalizedRoute,
+        action: actionName,
+        bucket: bucket,
+        overwrite: Boolean(overwrite),
+        route: normalizedRoute
+    });
+    try {
+        return await postGasCloudRouteAction(buildPayload('saveRoute'));
+    } catch (err) {
+        const msg = String(err?.message || '');
+        if (/unknown\s*action|unsupported\s*action|invalid\s*action|未知.*action|不支援/i.test(msg)) {
+            return await postGasCloudRouteAction(buildPayload('save'));
+        }
+        throw err;
+    }
 }
 
 function getRouteTimestampKey(r) {
@@ -612,6 +655,8 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         const nextVer = maxExistingCloudVer + 1;
 
         cleanPayload.routeId = primaryMatch.routeId || payload.targetRouteId || cleanPayload.routeId || generateRouteId();
+        cleanPayload.id = primaryMatch.id || cleanPayload.routeId;
+        cleanPayload.version = nextVer;
         cleanPayload.routeVersion = nextVer;
         cleanPayload.baseVersion = nextVer;
         cleanPayload.updatedAt = nowTs;
@@ -620,6 +665,8 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         cleanPayload.date = uploadedAtText;
     } else {
         cleanPayload.routeId = cleanPayload.routeId || payload.targetRouteId || generateRouteId();
+        cleanPayload.id = cleanPayload.id || cleanPayload.routeId;
+        cleanPayload.version = 1;
         cleanPayload.routeVersion = 1;
         cleanPayload.baseVersion = 1;
         cleanPayload.updatedAt = nowTs;
@@ -628,14 +675,11 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         cleanPayload.date = cleanPayload.date || uploadedAtText;
     }
 
-    // 寫入 GAS Web App API（網路失敗直接拋錯中止，絕不更動本機路線）
-    await postGasCloudRouteAction({
-        ...cleanPayload,
-        action: 'save',
-        bucket: 'shared',
-        overwrite: isOverwritingExisting,
-        route: cleanPayload
-    });
+    // 寫入 GAS Web App API（嚴格等待並確認 res.ok === true，失敗直接拋出 res.error 中止，絕不顯示假成功或更動本機路線）
+    const saveRes = await postGasSaveRoute(cleanPayload, 'shared', isOverwritingExisting);
+    if (!saveRes || saveRes.ok !== true) {
+        throw new Error(saveRes?.error || saveRes?.message || 'GAS 雲端寫入未確認成功');
+    }
 
     // 寫入成功後，才同步更新本機對應路線版本與快取
     for (let i = savedRoutes.length - 1; i >= 0; i--) {
@@ -647,7 +691,11 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
     await persistSavedRoutesToStorage();
 
     bumpCloudRoutesVersionTimestamp();
+    // 確認寫入成功後，立即重新呼叫 GET {GAS_URL}?type=routes 刷新雲端路線庫列表
     await checkCloudRouteUpdatesInBackground(false, true);
+    if (cloudRoutesModal && !cloudRoutesModal.classList.contains('hidden')) {
+        renderCloudRoutesList();
+    }
     return cleanPayload;
 }
 
@@ -812,14 +860,12 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             syncPreviewDetailCardIfVisible();
             alert(`✅ 管理員直通上架成功！\n路線【${finalRouteName}】(v${published.routeVersion}) 已${uploadAction === 'overwrite' ? '覆蓋更新至' : '新增至'}正式雲端路線庫。`);
         } else {
-            // 一般隊員上傳至待審核區（GAS）：先確認 GAS 寫入成功，再同步更新本機紀錄，網路失敗絕不動本機路線
-            const pendingPayload = { ...payload, bucket: 'pending', status: 'pending' };
-            await postGasCloudRouteAction({
-                ...pendingPayload,
-                action: 'save',
-                bucket: 'pending',
-                route: pendingPayload
-            });
+            // 一般隊員上傳至待審核區（GAS）：先確認 GAS 回傳 ok: true，再同步更新本機紀錄，失敗絕不動本機路線
+            const pendingPayload = { ...payload, version: nextRouteVersion, bucket: 'pending', status: 'pending' };
+            const pendingSaveRes = await postGasSaveRoute(pendingPayload, 'pending', uploadAction === 'overwrite');
+            if (!pendingSaveRes || pendingSaveRes.ok !== true) {
+                throw new Error(pendingSaveRes?.error || pendingSaveRes?.message || 'GAS 待審核區寫入未確認成功');
+            }
 
             r.routeVersion = nextRouteVersion;
             r.updatedAt = nowTs;
@@ -835,8 +881,9 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             showNavAlert('ℹ️', '已取消覆蓋上傳，保留雲端較新版本', 'bg-slate-700');
             return;
         }
+        const errDetail = (err && err.message) ? err.message : '網路不穩或連線逾時';
         console.error('上傳雲端失敗:', err);
-        alert('❌ 上傳失敗（網路不穩或連線逾時）！請檢查網路狀態後再試。');
+        alert(`❌ 上傳失敗！\n原因：${errDetail}`);
     } finally {
         if (btnEl) {
             btnEl.disabled = false;

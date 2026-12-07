@@ -184,10 +184,10 @@ function parseTimestampMsSafe(val) {
 function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     if (!rawItem || typeof rawItem !== 'object') return null;
 
-    // 1. 解析內層完整路線 JSON（相容 route / data / payload / routeJson / json 欄位；若同時存在多個則優先選取版本／時間最新且具完整 points 者）
+    // 1. 解析內層完整路線 JSON（優先相容 payloadJson / route / data / payload / routeJson / json；若同時存在多個則選取版本／時間最新且具完整 points 者）
     let innerObj = {};
     let bestInnerScore = -1;
-    const innerCandidates = [rawItem.route, rawItem.data, rawItem.payload, rawItem.routeJson, rawItem.json];
+    const innerCandidates = [rawItem.payloadJson, rawItem.route, rawItem.data, rawItem.payload, rawItem.routeJson, rawItem.json];
     for (let i = 0; i < innerCandidates.length; i++) {
         const cand = innerCandidates[i];
         if (!cand) continue;
@@ -213,6 +213,7 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
 
     // 2. 以內層完整軌跡／標記／距離為底，再由試算表外層非空欄位覆蓋 metadata（若內層已有有效距離且外層未同步更新則保留內層距離）
     const outerClean = { ...rawItem };
+    delete outerClean.payloadJson;
     delete outerClean.route;
     delete outerClean.data;
     delete outerClean.payload;
@@ -356,8 +357,15 @@ async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) 
     const resolvedUpdatedAt = Number(routeObj.updatedAt) || Date.now();
     const resolvedUploadedAt = routeObj.uploadedAt || new Date(resolvedUpdatedAt).toISOString();
     const resolvedUploadedAtText = routeObj.uploadedAtText || new Date(resolvedUpdatedAt).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const cleanRouteSource = { ...routeObj };
+    delete cleanRouteSource.payloadJson;
+    delete cleanRouteSource.route;
+    delete cleanRouteSource.data;
+    delete cleanRouteSource.routeJson;
+    delete cleanRouteSource.json;
+
     const normalizedRoute = {
-        ...routeObj,
+        ...cleanRouteSource,
         id: resolvedId,
         routeId: resolvedRouteId,
         name: String(routeObj.name || '').trim(),
@@ -383,20 +391,36 @@ async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) 
         bucket: bucket,
         status: bucket
     };
+    const serializedRouteJson = JSON.stringify(normalizedRoute);
     const buildPayload = (actionName) => ({
         ...normalizedRoute,
         action: actionName,
         bucket: bucket,
         overwrite: Boolean(overwrite),
         route: normalizedRoute,
-        data: normalizedRoute
+        data: normalizedRoute,
+        payloadJson: serializedRouteJson
     });
+
+    // 直接讀取送出前最終序列化物件計算實際送出統計
+    const finalPayloadForStats = buildPayload('saveRoute');
+    const sentRouteForStats = finalPayloadForStats.route;
+    const sentPayloadSummary = {
+        km: sentRouteForStats.distance || '0.00',
+        pointsCount: Array.isArray(sentRouteForStats.points) ? sentRouteForStats.points.length : 0,
+        markersCount: Array.isArray(sentRouteForStats.events) ? sentRouteForStats.events.length : 0,
+        stopsCount: Array.isArray(sentRouteForStats.points) ? sentRouteForStats.points.filter(p => p && p.is_stop).length : 0,
+        branchCount: Array.isArray(sentRouteForStats.daySegments) ? sentRouteForStats.daySegments.length : 0
+    };
+
     try {
-        return await postGasCloudRouteAction(buildPayload('saveRoute'));
+        const resObj = await postGasCloudRouteAction(finalPayloadForStats);
+        return { ...resObj, _sentPayloadSummary: sentPayloadSummary };
     } catch (err) {
         const msg = String(err?.message || '');
         if (/unknown\s*action|unsupported\s*action|invalid\s*action|未知.*action|不支援/i.test(msg)) {
-            return await postGasCloudRouteAction(buildPayload('save'));
+            const fallbackRes = await postGasCloudRouteAction(buildPayload('save'));
+            return { ...fallbackRes, _sentPayloadSummary: sentPayloadSummary };
         }
         throw err;
     }
@@ -790,7 +814,16 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
     if (cloudRoutesModal && !cloudRoutesModal.classList.contains('hidden')) {
         renderCloudRoutesList();
     }
-    return cleanPayload;
+    return {
+        ...cleanPayload,
+        _sentPayloadSummary: saveRes._sentPayloadSummary || {
+            km: cleanPayload.distance || '0.00',
+            pointsCount: Array.isArray(cleanPayload.points) ? cleanPayload.points.length : 0,
+            markersCount: Array.isArray(cleanPayload.events) ? cleanPayload.events.length : 0,
+            stopsCount: Array.isArray(cleanPayload.points) ? cleanPayload.points.filter(p => p && p.is_stop).length : 0,
+            branchCount: Array.isArray(cleanPayload.daySegments) ? cleanPayload.daySegments.length : 0
+        }
+    };
 }
 
 async function uploadRouteToCloud(routeIdx, btnEl) {
@@ -952,7 +985,14 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             });
             renderHistoryList();
             syncPreviewDetailCardIfVisible();
-            alert(`✅ 管理員直通上架成功！\n路線【${finalRouteName}】(v${published.routeVersion}) 已${uploadAction === 'overwrite' ? '覆蓋更新至' : '新增至'}正式雲端路線庫。`);
+            const sentStats = published._sentPayloadSummary || {
+                km: published.distance || '0.00',
+                pointsCount: Array.isArray(published.points) ? published.points.length : 0,
+                markersCount: Array.isArray(published.events) ? published.events.length : 0,
+                stopsCount: Array.isArray(published.points) ? published.points.filter(p => p && p.is_stop).length : 0,
+                branchCount: Array.isArray(published.daySegments) ? published.daySegments.length : 0
+            };
+            alert(`✅ 管理員直通上架成功！\n路線【${finalRouteName}】(v${published.routeVersion}) 已${uploadAction === 'overwrite' ? '覆蓋更新至' : '新增至'}正式雲端路線庫。\n實際送出：${sentStats.km} km / ${sentStats.pointsCount} 點 / ${sentStats.markersCount} 標記 / ${sentStats.stopsCount} 站 / ${sentStats.branchCount} 支線`);
         } else {
             // 一般隊員上傳至待審核區（GAS）：先確認 GAS 回傳 ok: true，再同步更新本機紀錄，失敗絕不動本機路線
             const pendingPayload = { ...payload, version: nextRouteVersion, bucket: 'pending', status: 'pending' };

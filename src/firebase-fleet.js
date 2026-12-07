@@ -536,19 +536,30 @@ function syncRouteUpdateBadgesAndAllBar(shouldShowTopToast = false) {
     return updatableList;
 }
 
-// 背景比對雲端路線庫版本（已改為按需載入 Lazy Load：非強制手動檢查時不再自動呼叫 GAS action=list）
+// 雲端路線新版本背景自動檢查設定（啟動延遲 1.8 秒查一次 ＋ 每 30 分鐘定時檢查 ＋ 切回前景逾 30 分鐘補查 ＋ 防併發鎖定）
+const CLOUD_ROUTE_AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+let isCheckingCloudRoutes = false;
+let lastRouteCheckAt = 0;
+let cloudRouteAutoCheckTimer = null;
+let hasInitializedCloudRouteAutoChecker = false;
+
+// 背景靜默比對雲端路線庫版本（絕不彈出雲端路線庫視窗或打擾導航的 alert）
 async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, forceCheck = false) {
-    if (!forceCheck) {
+    if (!navigator.onLine) return;
+    if (document.hidden || document.visibilityState === 'hidden') return;
+    if (isCheckingCloudRoutes || isCheckingCloudUpdatesBg || isFetchingCloudRoutesNow) return;
+
+    const now = Date.now();
+    if (!forceCheck && lastRouteCheckAt > 0 && (now - lastRouteCheckAt) < CLOUD_ROUTE_AUTO_CHECK_INTERVAL_MS) {
         if (cachedCloudRoutes.length > 0) {
             syncRouteUpdateBadgesAndAllBar(false);
         }
         return;
     }
-    if (!navigator.onLine || isCheckingCloudUpdatesBg) return;
-    if (document.visibilityState === 'hidden') return;
-    const now = Date.now();
 
+    isCheckingCloudRoutes = true;
     isCheckingCloudUpdatesBg = true;
+    lastRouteCheckAt = now;
     lastCloudBgCheckAt = now;
     try {
         const rawShared = await fetchGasCloudRoutes('shared');
@@ -560,6 +571,7 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
         cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
         hasFetchedCloudRoutesInSession = true;
         lastCloudRoutesFetchAt = Date.now();
+        lastRouteCheckAt = lastCloudRoutesFetchAt;
         const computedShallowSig = rawShared.map(r => r.firebaseKey || r.routeId).filter(Boolean).sort().join(',');
         const syncedTs = String(lastCloudRoutesFetchAt);
         markCloudRoutesSyncSignature(syncedTs, computedShallowSig);
@@ -571,8 +583,9 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
             pendingRoutes: cachedPendingRoutes
         });
 
-        syncRouteUpdateBadgesAndAllBar(shouldShowTopToast);
-        if (historyModal && !historyModal.classList.contains('hidden')) {
+        // 靜默更新首頁「有更新」徽章、橘色「偵測到 X 條路線在雲端有新版本」提示條與路線卡片 vX -> vY 按鈕
+        syncRouteUpdateBadgesAndAllBar(Boolean(shouldShowTopToast));
+        if (typeof renderHistoryList === 'function') {
             renderHistoryList();
         }
     } catch (e) {
@@ -580,8 +593,41 @@ async function checkCloudRouteUpdatesInBackground(shouldShowTopToast = false, fo
             firebaseRoutesBlockedUntil = Date.now() + FIREBASE_AUTH_DENIED_BACKOFF_MS;
         }
     } finally {
+        isCheckingCloudRoutes = false;
         isCheckingCloudUpdatesBg = false;
     }
+}
+
+function initCloudRouteAutoVersionChecker() {
+    if (hasInitializedCloudRouteAutoChecker) return;
+    hasInitializedCloudRouteAutoChecker = true;
+
+    // 1. 開啟 App 延遲 1.8 秒避開首屏地圖渲染後，靜默執行一次背景版本比對
+    setTimeout(() => {
+        if (document.hidden || document.visibilityState === 'hidden') return;
+        checkCloudRouteUpdatesInBackground(false, true);
+    }, 1800);
+
+    // 2. 每 30 分鐘定時靜默檢查一次
+    if (cloudRouteAutoCheckTimer !== null) {
+        clearInterval(cloudRouteAutoCheckTimer);
+    }
+    cloudRouteAutoCheckTimer = setInterval(() => {
+        if (document.hidden || document.visibilityState === 'hidden') return;
+        if (!navigator.onLine) return;
+        if (Date.now() - lastRouteCheckAt >= CLOUD_ROUTE_AUTO_CHECK_INTERVAL_MS) {
+            checkCloudRouteUpdatesInBackground(false, false);
+        }
+    }, CLOUD_ROUTE_AUTO_CHECK_INTERVAL_MS);
+
+    // 3. 切回頁面可見狀態且距離上次檢查已超過 30 分鐘時，立即背景補查（未滿 30 分鐘不重複請求）
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && !document.hidden && navigator.onLine) {
+            if (lastRouteCheckAt === 0 || (Date.now() - lastRouteCheckAt) >= CLOUD_ROUTE_AUTO_CHECK_INTERVAL_MS) {
+                checkCloudRouteUpdatesInBackground(false, false);
+            }
+        }
+    });
 }
 
 // 單條路線一鍵升級至雲端最新版（原地覆蓋 In-Place Overwrite，保留原排序位置與本機 id）
@@ -1115,8 +1161,9 @@ tabPendingRoutesBtn.onclick = () => {
 };
 
 async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false) {
-    if (isFetchingCloudRoutesNow) return;
+    if (isFetchingCloudRoutesNow || isCheckingCloudRoutes) return;
     isFetchingCloudRoutesNow = true;
+    isCheckingCloudRoutes = true;
     const refreshBtnEl = document.getElementById('refreshCloudBtn');
     if (refreshBtnEl) refreshBtnEl.disabled = true;
 
@@ -1182,6 +1229,7 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
             cachedCloudRoutes = deduplicateCloudRoutesList(rawShared);
             hasFetchedCloudRoutesInSession = true;
             lastCloudRoutesFetchAt = Date.now();
+            lastRouteCheckAt = lastCloudRoutesFetchAt;
             const computedShallowSig = rawShared.map(r => r.firebaseKey || r.routeId).filter(Boolean).sort().join(',');
             const syncedTs = String(lastCloudRoutesFetchAt);
             markCloudRoutesSyncSignature(syncedTs, computedShallowSig);
@@ -1220,6 +1268,7 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
         }
     } finally {
         isFetchingCloudRoutesNow = false;
+        isCheckingCloudRoutes = false;
         if (refreshBtnEl) refreshBtnEl.disabled = false;
     }
 }

@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.59';
+const APP_VERSION = 'v4.60';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.59
+// 確保畫面上所有版本號膠囊同步顯示為 v4.60
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -1311,9 +1311,6 @@ localforage.getItem('yinggeCleanRoutes_v2').then((value) => {
     }
     if (! deduplicateSavedRoutes(true)) {
         persistSavedRoutesToStorage();
-    }
-    if (typeof checkCloudRouteUpdatesInBackground === 'function') {
-        checkCloudRouteUpdatesInBackground(true);
     }
 }).catch((err) => console.log("讀取路線失敗:", err));
 

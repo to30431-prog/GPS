@@ -149,7 +149,10 @@ if (map.loaded()) {
     } else if (cloudCfg.enableFleetRadar !== false && fleetUserName && !isDeviceRestrictedByGatekeeper()) {
         startFleetRadarSystem();
     }
-    // 雲端路線庫（GAS action=list）已改為按需載入（Lazy Load），開啟／重整頁面或恢復連線時不再背景自動全量下載
+    // 啟動雲端路線新版本背景自動檢查機制（延遲 1.8 秒首查 ＋ 每 30 分鐘定時檢查 ＋ 切回前景逾 30 分鐘補查）
+    if (typeof initCloudRouteAutoVersionChecker === 'function') {
+        initCloudRouteAutoVersionChecker();
+    }
     window.addEventListener('online', () => {
         checkMyFleetUserAccessStatus();
     });

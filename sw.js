@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v4.60';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v4.60';
+const CACHE_VERSION = 'v4.61';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v4.61';
 const CACHE_ASSETS = [
   './',
   './index.html',
@@ -23,24 +23,24 @@ const CACHE_ASSETS = [
   './src/fleet-radio-ptt.js',
   './src/main.js',
   './manifest.json',
-  './icon-512.png',
-  './garbage-truck.png',
-  './assets/cars/garbage_yellow.png',
-  './assets/cars/recycle_white.png',
-  './assets/cars/claw_truck.png',
-  './assets/cars/thousand_sunny.png',
-  './assets/cars/turtle.png',
-  './assets/cars/sports_car.png',
-  './assets/cars/santa_sleigh_1.png',
-  './assets/cars/santa_sleigh_2.png',
-  './assets/cars/santa_sleigh_3.png',
-  './assets/cars/lion_dance_1.png',
-  './assets/cars/lion_dance_2.png',
-  './assets/cars/lion_dance_3.png',
-  './assets/cars/lion_dance_4.png',
-  './assets/cars/pumpkin_carriage_1.png',
-  './assets/cars/pumpkin_carriage_2.png',
-  './assets/cars/pumpkin_carriage_3.png'
+  './icon-512.webp',
+  './garbage-truck.webp',
+  './assets/cars/garbage_yellow.webp',
+  './assets/cars/recycle_white.webp',
+  './assets/cars/claw_truck.webp',
+  './assets/cars/thousand_sunny.webp',
+  './assets/cars/turtle.webp',
+  './assets/cars/sports_car.webp',
+  './assets/cars/santa_sleigh_1.webp',
+  './assets/cars/santa_sleigh_2.webp',
+  './assets/cars/santa_sleigh_3.webp',
+  './assets/cars/lion_dance_1.webp',
+  './assets/cars/lion_dance_2.webp',
+  './assets/cars/lion_dance_3.webp',
+  './assets/cars/lion_dance_4.webp',
+  './assets/cars/pumpkin_carriage_1.webp',
+  './assets/cars/pumpkin_carriage_2.webp',
+  './assets/cars/pumpkin_carriage_3.webp'
 ];
 
 // 判斷是否為 MapLibre GL 向量圖磚 (*.pbf, *.mvt) 或地圖圖磚請求

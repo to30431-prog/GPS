@@ -18,7 +18,7 @@
     garbage_yellow: {
       id: 'garbage_yellow',
       name: '經典清運車',
-      src: './assets/cars/garbage_yellow.png',
+      src: './assets/cars/garbage_yellow.webp',
       width: 124,
       height: 124,
       mapScale: 1.0,
@@ -27,7 +27,7 @@
     recycle_white: {
       id: 'recycle_white',
       name: '白藍資收車',
-      src: './assets/cars/recycle_white.png',
+      src: './assets/cars/recycle_white.webp',
       width: 124,
       height: 124,
       baseAngle: 0
@@ -35,7 +35,7 @@
     claw_truck: {
       id: 'claw_truck',
       name: '重型抓斗車',
-      src: './assets/cars/claw_truck.png',
+      src: './assets/cars/claw_truck.webp',
       width: 132,
       height: 132,
       baseAngle: 0
@@ -43,7 +43,7 @@
     thousand_sunny: {
       id: 'thousand_sunny',
       name: '千陽號',
-      src: './assets/cars/thousand_sunny.png',
+      src: './assets/cars/thousand_sunny.webp',
       width: 140,
       height: 140,
       mapScale: 0.76,
@@ -52,7 +52,7 @@
     turtle: {
       id: 'turtle',
       name: '爬行綠蠵龜',
-      src: './assets/cars/turtle.png',
+      src: './assets/cars/turtle.webp',
       width: 132,
       height: 132,
       baseAngle: 0
@@ -60,7 +60,7 @@
     sports_car: {
       id: 'sports_car',
       name: '赤紅超跑',
-      src: './assets/cars/sports_car.png',
+      src: './assets/cars/sports_car.webp',
       width: 120,
       height: 120,
       baseAngle: 0
@@ -68,11 +68,11 @@
     santa_sleigh: {
       id: 'santa_sleigh',
       name: '聖誕馴鹿雪橇',
-      src: './assets/cars/santa_sleigh_1.png',
+      src: './assets/cars/santa_sleigh_1.webp',
       frames: [
-        './assets/cars/santa_sleigh_1.png',
-        './assets/cars/santa_sleigh_2.png',
-        './assets/cars/santa_sleigh_3.png'
+        './assets/cars/santa_sleigh_1.webp',
+        './assets/cars/santa_sleigh_2.webp',
+        './assets/cars/santa_sleigh_3.webp'
       ],
       width: 136,
       height: 136,
@@ -82,12 +82,12 @@
     lion_dance: {
       id: 'lion_dance',
       name: '祥獅獻瑞',
-      src: './assets/cars/lion_dance_1.png',
+      src: './assets/cars/lion_dance_1.webp',
       frames: [
-        './assets/cars/lion_dance_1.png',
-        './assets/cars/lion_dance_2.png',
-        './assets/cars/lion_dance_3.png',
-        './assets/cars/lion_dance_4.png'
+        './assets/cars/lion_dance_1.webp',
+        './assets/cars/lion_dance_2.webp',
+        './assets/cars/lion_dance_3.webp',
+        './assets/cars/lion_dance_4.webp'
       ],
       width: 92,
       height: 92,
@@ -97,11 +97,11 @@
     pumpkin_carriage: {
       id: 'pumpkin_carriage',
       name: '🎃 萬聖節南瓜馬車',
-      src: './assets/cars/pumpkin_carriage_1.png',
+      src: './assets/cars/pumpkin_carriage_1.webp',
       frames: [
-        './assets/cars/pumpkin_carriage_1.png',
-        './assets/cars/pumpkin_carriage_2.png',
-        './assets/cars/pumpkin_carriage_3.png'
+        './assets/cars/pumpkin_carriage_1.webp',
+        './assets/cars/pumpkin_carriage_2.webp',
+        './assets/cars/pumpkin_carriage_3.webp'
       ],
       width: 136,
       height: 136,

@@ -4,7 +4,7 @@
 (function initFleetMessageBoardModule() {
     const BOARD_GAS_URL = (typeof window.GAS_WEB_APP_URL === 'string' && window.GAS_WEB_APP_URL)
         ? window.GAS_WEB_APP_URL
-        : 'https://script.google.com/macros/s/AKfycbwuWpiIzt5u_NRGnKmBmEQcoZcbCj62X-f4hwQ3EagzoY4fsNY4k-bFYHMYGHAL0yH4/exec';
+        : 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
     const BOARD_GET_TIMEOUT_MS = 15000;
     const BOARD_POST_TIMEOUT_MS = 20000;
 

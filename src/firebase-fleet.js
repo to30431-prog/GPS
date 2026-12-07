@@ -5,7 +5,7 @@
 
 // --- 8.5 ☁️ 車隊雲端路線共享（改接 Google Apps Script Web App API，完全停止 Firebase RTDB 路線讀寫以節省流量） ---
 const FIREBASE_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app';
-const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbwuWpiIzt5u_NRGnKmBmEQcoZcbCj62X-f4hwQ3EagzoY4fsNY4k-bFYHMYGHAL0yH4/exec';
+const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
 window.GAS_WEB_APP_URL = GAS_CLOUD_ROUTES_URL;
 const GAS_ROUTES_GET_TIMEOUT_MS = 15000;
 const GAS_ROUTES_POST_TIMEOUT_MS = 20000;

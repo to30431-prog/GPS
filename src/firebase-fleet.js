@@ -489,35 +489,99 @@ function getCloudRouteUpdateInfo(localRoute, cloudList = cachedCloudRoutes) {
     };
 }
 
-// 同步首頁「有更新」橘紅徽章、已儲存清單頂端「一鍵全部更新」列與頂部輕量提示條
+// 同步首頁「有更新／新路線」徽章、藍色「雲端路線庫」按鈕未讀紅點數字徽章與頂端橘色雙重主動提示橫幅
 function syncRouteUpdateBadgesAndAllBar(shouldShowTopToast = false) {
     const updatableList = [];
+    const newRoutesList = [];
+    const validLocalRoutes = Array.isArray(savedRoutes)
+        ? savedRoutes.filter(r => r && !r.isPendingPreview)
+        : [];
+
     if (Array.isArray(savedRoutes) && Array.isArray(cachedCloudRoutes) && cachedCloudRoutes.length > 0) {
+        // 1. 可更新路線（updates）：本機已有同 id 或同名路線，且雲端版本號大於本機版本號
         savedRoutes.forEach((localRoute, idx) => {
             const info = getCloudRouteUpdateInfo(localRoute);
             if (info.hasUpdate && info.cloudRoute) {
                 updatableList.push({ localIdx: idx, localRoute, ...info });
             }
         });
+        // 2. 雲端新路線（newRoutes）：雲端正式路線庫中有，但本機路線庫尚未匯入（無同 id 且無同名）
+        cachedCloudRoutes.forEach((cloudRoute) => {
+            if (!cloudRoute || !cloudRoute.name) return;
+            const existsLocally = validLocalRoutes.some(local => isSameRouteIdentity(local, cloudRoute));
+            if (!existsLocally) {
+                newRoutesList.push(cloudRoute);
+            }
+        });
     }
 
-    const count = updatableList.length;
+    const updatesCount = updatableList.length;
+    const newCount = newRoutesList.length;
+    const totalCount = updatesCount + newCount;
+
     const homeBadgeEl = document.getElementById('historyUpdateBadge');
     if (homeBadgeEl) {
-        if (count > 0) {
-            homeBadgeEl.textContent = `有更新 (${count})`;
+        if (totalCount > 0) {
+            homeBadgeEl.textContent = (updatesCount === 0 && newCount > 0)
+                ? `新路線 (${newCount})`
+                : `有更新 (${totalCount})`;
             homeBadgeEl.classList.remove('hidden');
         } else {
             homeBadgeEl.classList.add('hidden');
         }
     }
 
+    // 藍色「雲端路線庫」按鈕右上角紅底白字未讀數字徽章（總數 = newRoutes + updates，為 0 時自動隱藏）
+    const cloudUnreadBadgeEl = document.getElementById('cloudModalUnreadBadge');
+    if (cloudUnreadBadgeEl) {
+        if (totalCount > 0) {
+            cloudUnreadBadgeEl.textContent = String(totalCount);
+            cloudUnreadBadgeEl.classList.remove('hidden');
+        } else {
+            cloudUnreadBadgeEl.classList.add('hidden');
+        }
+    }
+
     const updateAllBarEl = document.getElementById('historyUpdateAllBar');
     const updateAllTextEl = document.getElementById('historyUpdateAllText');
+    const updateAllSubTextEl = document.getElementById('historyUpdateAllSubText');
+    const updateAllBtnEl = document.getElementById('btnUpdateAllLocalRoutes');
     if (updateAllBarEl) {
-        if (count > 0) {
-            if (updateAllTextEl) {
-                updateAllTextEl.textContent = `偵測到 ${count} 條路線在雲端有新版本`;
+        if (totalCount > 0) {
+            if (newCount > 0 && updatesCount > 0) {
+                if (updateAllTextEl) {
+                    updateAllTextEl.textContent = `偵測到 ${newCount} 條雲端新路線、${updatesCount} 條可更新`;
+                }
+                if (updateAllSubTextEl) {
+                    updateAllSubTextEl.textContent = '一鍵更新既有路線，或點「雲端路線庫」匯入新路線';
+                }
+                if (updateAllBtnEl) {
+                    updateAllBtnEl.dataset.mode = 'update';
+                    updateAllBtnEl.innerHTML = '<span>🔄 一鍵全部更新</span>';
+                }
+            } else if (newCount > 0) {
+                const firstNewName = String(newRoutesList[0]?.name || '新路線').trim();
+                if (updateAllTextEl) {
+                    updateAllTextEl.textContent = `偵測到 ${newCount} 條雲端新路線（${firstNewName}${newCount > 1 ? ' 等' : ''}）`;
+                }
+                if (updateAllSubTextEl) {
+                    updateAllSubTextEl.textContent = '點擊前往車隊雲端路線庫挑選匯入';
+                }
+                if (updateAllBtnEl) {
+                    updateAllBtnEl.dataset.mode = 'browse';
+                    updateAllBtnEl.innerHTML = '<span>☁️ 前往查看</span>';
+                }
+            } else {
+                if (updateAllTextEl) {
+                    updateAllTextEl.textContent = `偵測到 ${updatesCount} 條路線在雲端有新版本`;
+                }
+                if (updateAllSubTextEl) {
+                    updateAllSubTextEl.textContent = '一鍵同步最新軌跡與語音標記點';
+                }
+                if (updateAllBtnEl) {
+                    updateAllBtnEl.dataset.mode = 'update';
+                    updateAllBtnEl.innerHTML = '<span>🔄 一鍵全部更新</span>';
+                }
             }
             updateAllBarEl.classList.remove('hidden');
         } else {
@@ -525,11 +589,19 @@ function syncRouteUpdateBadgesAndAllBar(shouldShowTopToast = false) {
         }
     }
 
-    if (shouldShowTopToast && count > 0) {
-        const sig = updatableList.map(u => `${u.localRoute.routeId || u.localRoute.name}:${u.localVer}->${u.cloudVer}`).join('|');
+    if (shouldShowTopToast && totalCount > 0) {
+        const sig = [
+            ...updatableList.map(u => `U:${u.localRoute.routeId || u.localRoute.name}:${u.localVer}->${u.cloudVer}`),
+            ...newRoutesList.map(nr => `N:${nr.routeId || nr.name}`)
+        ].join('|');
         if (sig && sig !== lastToastedUpdateSignature) {
             lastToastedUpdateSignature = sig;
-            showNavAlert('🔄', `偵測到 ${count} 條路線在雲端有新版本，請至已儲存路線更新`, 'bg-orange-600');
+            const toastMsg = (newCount > 0 && updatesCount > 0)
+                ? `偵測到 ${newCount} 條雲端新路線、${updatesCount} 條可更新`
+                : (newCount > 0
+                    ? `偵測到 ${newCount} 條雲端新路線（${newRoutesList[0]?.name || ''}${newCount > 1 ? ' 等' : ''}）`
+                    : `偵測到 ${updatesCount} 條路線在雲端有新版本，請至已儲存路線更新`);
+            showNavAlert('🔄', toastMsg, 'bg-orange-600');
         }
     }
 
@@ -668,7 +740,13 @@ function applyAllCloudRouteUpdates() {
     });
 }
 
-document.getElementById('btnUpdateAllLocalRoutes')?.addEventListener('click', () => {
+document.getElementById('btnUpdateAllLocalRoutes')?.addEventListener('click', (e) => {
+    const mode = e.currentTarget?.dataset?.mode || 'update';
+    if (mode === 'browse') {
+        if (cloudRoutesModal) cloudRoutesModal.classList.remove('hidden');
+        fetchCloudRoutes(true, true);
+        return;
+    }
     applyAllCloudRouteUpdates();
 });
 

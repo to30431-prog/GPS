@@ -592,20 +592,25 @@ document.getElementById('btnUpdateAllLocalRoutes')?.addEventListener('click', ()
 
 function isRouteAlreadyInLocal(cloudRoute) {
     if (!cloudRoute) return false;
-    const cVer = getRouteVersion(cloudRoute);
-    const cUpd = getRouteUpdatedAt(cloudRoute);
+    const cVer = Number(getRouteVersion(cloudRoute));
+    const cUpd = Number(getRouteUpdatedAt(cloudRoute)) || 0;
 
     return savedRoutes.some(local => {
         if (!local || local.isPendingPreview) return false;
         if (!isSameRouteIdentity(local, cloudRoute)) return false;
-        const lVer = getRouteVersion(local);
-        const lBaseVer = getRouteBaseVersion(local);
-        const lUpd = getRouteUpdatedAt(local);
-        // 若雲端版本號大於本機版本號，或本機有修改但雲端版本已大於本機 baseVersion，代表雲端有新版可覆蓋更新
+        const lVer = Number(getRouteVersion(local));
+        const lBaseVer = Number(getRouteBaseVersion(local));
+        const lUpd = Number(getRouteUpdatedAt(local)) || 0;
+
+        // 優先比對版本號：雲端版本號大於本機版本號（或本機修改但雲端已超越基準版）才需更新
         if (cVer > lVer) return false;
         if (local.hasLocalEdit && cVer > lBaseVer) return false;
-        if (cVer === lVer && cloudRoute.uploadedAt && local.uploadedAt && cloudRoute.uploadedAt !== local.uploadedAt && cUpd > lUpd) {
-            return false;
+        if (lVer > cVer) return true;
+
+        // 版號相同時：時間差在 60 秒內一律視為同版本（吸收 GAS 與手機端時鐘誤差，避免剛上傳完仍顯示「匯入/更新」）
+        if (cUpd > 0 && lUpd > 0) {
+            if (Math.abs(cUpd - lUpd) <= 60000) return true;
+            if (cUpd > lUpd + 60000) return false;
         }
         return true;
     });
@@ -743,7 +748,22 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         throw new Error(saveRes?.error || saveRes?.message || 'GAS 雲端寫入未確認成功');
     }
 
-    // 寫入成功後，才同步更新本機對應路線版本與快取
+    // 若 GAS 回傳標準化的 version / updatedAt，優先對齊為雲端標準值，確保本機與雲端路線庫 100% 一致
+    const gasReturnedRoute = (saveRes.route && typeof saveRes.route === 'object') ? saveRes.route : saveRes;
+    const finalSyncedVer = Math.max(
+        parseInt(gasReturnedRoute.version, 10) || 0,
+        parseInt(gasReturnedRoute.routeVersion, 10) || 0,
+        Number(cleanPayload.version || cleanPayload.routeVersion || 1)
+    );
+    const gasReturnedUpd = parseTimestampMsSafe(gasReturnedRoute.updatedAt);
+    const finalSyncedUpd = gasReturnedUpd > 0 ? gasReturnedUpd : cleanPayload.updatedAt;
+    cleanPayload.version = finalSyncedVer;
+    cleanPayload.routeVersion = finalSyncedVer;
+    cleanPayload.cloudVersion = finalSyncedVer;
+    cleanPayload.baseVersion = finalSyncedVer;
+    cleanPayload.updatedAt = finalSyncedUpd;
+
+    // 寫入成功後，立即同步更新本機對應路線的 version / cloudVersion / updatedAt 並寫回 localStorage
     for (let i = savedRoutes.length - 1; i >= 0; i--) {
         if (savedRoutes[i]?.isPendingPreview) {
             savedRoutes.splice(i, 1);
@@ -929,8 +949,10 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
                 throw new Error(pendingSaveRes?.error || pendingSaveRes?.message || 'GAS 待審核區寫入未確認成功');
             }
 
+            r.version = nextRouteVersion;
             r.routeVersion = nextRouteVersion;
-            r.updatedAt = nowTs;
+            r.cloudVersion = nextRouteVersion;
+            r.updatedAt = parseTimestampMsSafe(pendingSaveRes?.updatedAt || pendingSaveRes?.route?.updatedAt) || nowTs;
             r.uploadedAt = nowIso;
             r.uploadedAtText = uploadedAtText;
             await persistSavedRoutesToStorage();
@@ -1711,7 +1733,9 @@ function cloneCloudRouteForLocal(cr, existingLocal = null) {
         originId: existingLocal?.originId || existingLocal?.id || cr.originId || cr.id || Date.now(),
         name: cleanName,
         author: cr.author || existingLocal?.author || '熱心隊員',
+        version: resolvedVersion,
         routeVersion: resolvedVersion,
+        cloudVersion: resolvedVersion,
         baseVersion: resolvedBaseVersion,
         hasLocalEdit: isLocalDraft,
         updatedAt: getRouteUpdatedAt(cr),

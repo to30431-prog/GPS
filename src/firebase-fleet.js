@@ -170,18 +170,53 @@ const CloudRoutesIDB = (() => {
     return { load, save };
 })();
 
+function parseTimestampMsSafe(val) {
+    if (typeof val === 'number' && isFinite(val) && val > 0) return val;
+    if (typeof val === 'string' && val.trim()) {
+        const asNum = Number(val);
+        if (isFinite(asNum) && asNum > 0) return asNum;
+        const parsed = new Date(val).getTime();
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+    }
+    return 0;
+}
+
 function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     if (!rawItem || typeof rawItem !== 'object') return null;
-    let src = rawItem;
-    if (typeof rawItem.route === 'string') {
-        try { src = { ...rawItem, ...JSON.parse(rawItem.route) }; } catch (e) {}
-    } else if (rawItem.route && typeof rawItem.route === 'object') {
-        src = { ...rawItem, ...rawItem.route };
-    } else if (typeof rawItem.data === 'string') {
-        try { src = { ...rawItem, ...JSON.parse(rawItem.data) }; } catch (e) {}
-    } else if (rawItem.data && typeof rawItem.data === 'object' && !Array.isArray(rawItem.data)) {
-        src = { ...rawItem, ...rawItem.data };
+
+    // 1. 解析內層完整路線 JSON（相容 route / data / payload / routeJson / json 欄位）
+    let innerObj = {};
+    const innerCandidates = [rawItem.route, rawItem.data, rawItem.payload, rawItem.routeJson, rawItem.json];
+    for (let i = 0; i < innerCandidates.length; i++) {
+        const cand = innerCandidates[i];
+        if (!cand) continue;
+        if (typeof cand === 'string') {
+            try {
+                const parsed = JSON.parse(cand);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    innerObj = parsed;
+                    break;
+                }
+            } catch (e) {}
+        } else if (typeof cand === 'object' && !Array.isArray(cand)) {
+            innerObj = cand;
+            break;
+        }
     }
+
+    // 2. 以內層完整軌跡／標記為底，再由試算表外層最新欄位覆蓋（避免內層舊 JSON 蓋掉試算表最新 version / updatedAt）
+    const outerClean = { ...rawItem };
+    delete outerClean.route;
+    delete outerClean.data;
+    delete outerClean.payload;
+    delete outerClean.routeJson;
+    delete outerClean.json;
+    const src = { ...innerObj };
+    Object.entries(outerClean).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && v !== '') {
+            src[k] = v;
+        }
+    });
 
     const parseJsonField = (val, fallback) => {
         if (typeof val === 'string') {
@@ -191,7 +226,7 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     };
 
     const points = parseJsonField(src.points, []);
-    const name = String(src.name || '').trim();
+    const name = String(outerClean.name || src.name || '').trim();
     if (!name || !Array.isArray(points) || points.length < 2) return null;
 
     const events = parseJsonField(src.events, []);
@@ -201,17 +236,27 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     const textLabels = parseJsonField(src.textLabels, []);
     const daySegments = parseJsonField(src.daySegments, []);
     const autoChainConfig = parseJsonField(src.autoChainConfig, null);
-    const resolvedKey = String(src.firebaseKey || src.routeId || src.id || fallbackKey || '').trim();
-    const resolvedVer = Number(src.routeVersion ?? src.version ?? 1) || 1;
+    const resolvedKey = String(outerClean.firebaseKey || outerClean.routeId || outerClean.id || src.firebaseKey || src.routeId || src.id || fallbackKey || '').trim();
+
+    // 版本號與更新時間一律以試算表外層與內層之較新者為準，絕不被內層舊版 v1 降版覆蓋
+    const outerVer = Math.max(parseInt(outerClean.version, 10) || 0, parseInt(outerClean.routeVersion, 10) || 0);
+    const innerVer = Math.max(parseInt(innerObj.version, 10) || 0, parseInt(innerObj.routeVersion, 10) || 0);
+    const resolvedVer = Math.max(outerVer, innerVer, 1);
+
+    const outerUpd = Math.max(parseTimestampMsSafe(outerClean.updatedAt), parseTimestampMsSafe(outerClean.uploadedAt));
+    const innerUpd = Math.max(parseTimestampMsSafe(innerObj.updatedAt), parseTimestampMsSafe(innerObj.uploadedAt));
+    const resolvedUpdatedAt = Math.max(outerUpd, innerUpd);
 
     return {
         ...src,
-        id: src.id || resolvedKey,
-        routeId: src.routeId || resolvedKey,
+        id: outerClean.id || src.id || resolvedKey,
+        routeId: outerClean.routeId || src.routeId || resolvedKey,
         firebaseKey: resolvedKey,
         name,
         version: resolvedVer,
         routeVersion: resolvedVer,
+        baseVersion: resolvedVer,
+        ...(resolvedUpdatedAt > 0 ? { updatedAt: resolvedUpdatedAt } : {}),
         points,
         events: Array.isArray(events) ? events : [],
         callouts: Array.isArray(callouts) ? callouts : [],
@@ -223,9 +268,9 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
     };
 }
 
-// ☁️ 透過 GAS Web App 讀取雲端路線清單（自動跟隨 302 重導向，不存取 Firebase RTDB）
+// ☁️ 透過 GAS Web App 即時讀取雲端路線清單（強制帶 _t 時間戳防快取 ＋ cache: 'no-store'，絕不讀取舊 Firebase 路線節點）
 async function fetchGasCloudRoutes(bucket = 'shared') {
-    const url = `${GAS_CLOUD_ROUTES_URL}?type=routes&action=list&bucket=${encodeURIComponent(bucket)}`;
+    const url = `${GAS_CLOUD_ROUTES_URL}?type=routes&action=list&bucket=${encodeURIComponent(bucket)}&_t=${Date.now()}`;
     const res = await fetchWithTimeout(url, {
         method: 'GET',
         cache: 'no-store',
@@ -293,11 +338,14 @@ async function postGasCloudRouteAction(payloadObj) {
     return parsed;
 }
 
-// ☁️ 寫入單條路線至 GAS routes_store（優先送 action: "saveRoute" 與完整 route 物件；若舊版 GAS 回傳 Unknown action 才自動降級相容 "save"）
+// ☁️ 寫入單條路線至 GAS routes_store（確保外層與內層 route 物件的 version / routeVersion / updatedAt / 完整軌跡與標記皆已同步為新版）
 async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) {
-    const resolvedVer = Number(routeObj.version ?? routeObj.routeVersion ?? 1) || 1;
+    const resolvedVer = Math.max(parseInt(routeObj.version, 10) || 0, parseInt(routeObj.routeVersion, 10) || 0, 1);
     const resolvedId = String(routeObj.id || routeObj.routeId || '').trim() || generateRouteId();
     const resolvedRouteId = String(routeObj.routeId || resolvedId).trim();
+    const resolvedUpdatedAt = Number(routeObj.updatedAt) || Date.now();
+    const resolvedUploadedAt = routeObj.uploadedAt || new Date(resolvedUpdatedAt).toISOString();
+    const resolvedUploadedAtText = routeObj.uploadedAtText || new Date(resolvedUpdatedAt).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const normalizedRoute = {
         ...routeObj,
         id: resolvedId,
@@ -306,7 +354,21 @@ async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) 
         author: String(routeObj.author || '熱心隊員').trim(),
         version: resolvedVer,
         routeVersion: resolvedVer,
-        updatedAt: Number(routeObj.updatedAt) || Date.now(),
+        baseVersion: resolvedVer,
+        updatedAt: resolvedUpdatedAt,
+        uploadedAt: resolvedUploadedAt,
+        uploadedAtText: resolvedUploadedAtText,
+        date: resolvedUploadedAtText,
+        distance: routeObj.distance || '0.00',
+        timeStr: routeObj.timeStr || '0m 0s',
+        points: Array.isArray(routeObj.points) ? routeObj.points : [],
+        events: Array.isArray(routeObj.events) ? routeObj.events : [],
+        callouts: Array.isArray(routeObj.callouts) ? routeObj.callouts : [],
+        brushStrokes: Array.isArray(routeObj.brushStrokes) ? routeObj.brushStrokes : [],
+        customPins: Array.isArray(routeObj.customPins) ? routeObj.customPins : [],
+        textLabels: Array.isArray(routeObj.textLabels) ? routeObj.textLabels : [],
+        daySegments: Array.isArray(routeObj.daySegments) ? routeObj.daySegments : [],
+        autoChainConfig: routeObj.autoChainConfig ? JSON.parse(JSON.stringify(routeObj.autoChainConfig)) : null,
         bucket: bucket,
         status: bucket
     };
@@ -1763,20 +1825,17 @@ importAllCloudBtn.onclick = () => {
 
 document.getElementById('openCloudModalBtn').onclick = () => {
     cloudRoutesModal.classList.remove('hidden');
-    fetchCloudRoutes(false);
+    // 開啟「車隊雲端路線庫」時向 GAS 發起即時請求，確保顯示試算表最新路線資料
+    fetchCloudRoutes(true, true);
 };
 document.getElementById('refreshCloudBtn').onclick = () => {
     if (isFetchingCloudRoutesNow) return;
     const now = Date.now();
-    const remainSec = Math.ceil((CLOUD_REFRESH_BTN_COOLDOWN_MS - (now - lastManualCloudRefreshAt)) / 1000);
-    if (lastManualCloudRefreshAt > 0 && remainSec > 0) {
-        if (cloudCountBadge) {
-            cloudCountBadge.innerText = `⏳ 請稍候 ${remainSec} 秒後再重新整理`;
-        }
+    if (lastManualCloudRefreshAt > 0 && (now - lastManualCloudRefreshAt) < 1500) {
         return;
     }
     lastManualCloudRefreshAt = now;
-    fetchCloudRoutes(true);
+    fetchCloudRoutes(true, true);
 };
 document.getElementById('closeCloudModalBtn').onclick = () => cloudRoutesModal.classList.add('hidden');
 

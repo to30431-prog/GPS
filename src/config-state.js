@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.54';
+const APP_VERSION = 'v4.55';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.54
+// 確保畫面上所有版本號膠囊同步顯示為 v4.55
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -1083,8 +1083,10 @@ function resolveUniqueNewRouteName(rawName, existingRoutes = savedRoutes, suffix
 
 // 取得路線版本號（向下相容：舊路線若無 routeVersion 預設視為 1）
 function getRouteVersion(r) {
-    const v = parseInt(r?.routeVersion, 10);
-    return (!isNaN(v) && v >= 1) ? v : 1;
+    const rv = parseInt(r?.routeVersion, 10);
+    const v = parseInt(r?.version, 10);
+    const best = Math.max((!isNaN(rv) && rv >= 1) ? rv : 0, (!isNaN(v) && v >= 1) ? v : 0);
+    return best >= 1 ? best : 1;
 }
 
 // 取得路線基準版本號（baseVersion：從雲端載入/下載或上次同步成功時的雲端版本號）

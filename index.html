@@ -8,16 +8,16 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>鶯歌清運路線助手 Pro Max</title>
-    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.63)">
+    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.64)">
     <meta property="og:title" content="鶯歌清運路線助手 Pro Max">
-    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.63)">
+    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.64)">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
     <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="style.css?v=4.63">
+    <link rel="stylesheet" href="style.css?v=4.64">
     <link rel="manifest" href="manifest.json">
 </head>
 <body class="bg-black relative" style="background-color: #000000;">
@@ -138,7 +138,7 @@
                 <div id="topStatusPill" class="bg-white/95 backdrop-blur px-2.5 py-1.5 rounded-xl shadow-lg text-gray-800 font-extrabold text-[11px] sm:text-xs flex items-center gap-1.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap">
                     <span id="statusDot" class="w-2 h-2 rounded-full bg-green-500 flex-shrink-0"></span>
                     <span id="appStatusTitle" class="cursor-pointer select-none whitespace-nowrap truncate min-w-0">鶯歌清運路線助手 Pro Max</span>
-                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="點擊開啟開發者模式">v4.63</span>
+                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="點擊開啟開發者模式">v4.64</span>
                 </div>
                 <!-- 🚛 家具模式專屬：左上角「家具模式」徽章旁一鍵「返回一般清運」按鈕 -->
                 <button id="btnExitFurnitureMode" type="button" class="hidden bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] px-2.5 py-1.5 rounded-xl shadow-lg border-2 border-white/90 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 relative z-[70]" title="結束家具模式並返回一般清運模式">
@@ -288,26 +288,26 @@
     <div id="mainUI" class="absolute bottom-3 left-3 right-3 sm:left-4 sm:right-4 ui-layer flex justify-center">
         <div class="bg-white rounded-3xl px-3.5 py-2.5 shadow-2xl pointer-events-auto w-full max-w-md border border-gray-100">
             <div id="idleTopRow" class="flex justify-between items-center mb-2 gap-2">
-                <div id="settingsBtn" class="bg-green-50 text-green-800 px-3 py-1.5 rounded-2xl flex-1 flex items-center justify-between border border-green-200 cursor-pointer active:scale-95">
+                <div id="settingsBtn" class="min-w-0 bg-green-50 text-green-800 px-3 py-1.5 rounded-2xl flex-1 flex items-center justify-between border border-green-200 cursor-pointer active:scale-95">
                     <div class="flex items-center gap-2 min-w-0">
-                        <i class="fa-solid fa-satellite-dish text-green-600 text-sm"></i>
+                        <i class="fa-solid fa-satellite-dish text-green-600 text-sm flex-shrink-0"></i>
                         <div class="leading-tight truncate">
                             <div class="text-xs font-extrabold truncate" id="currentModeText">高精度 (2秒)</div>
                             <div id="accuracyText" class="text-[10px] text-green-700 truncate">等待定位...</div>
                         </div>
                     </div>
-                    <i class="fa-solid fa-sliders text-xs opacity-50 ml-1"></i>
+                    <i class="fa-solid fa-sliders text-xs opacity-50 ml-1 flex-shrink-0"></i>
                 </div>
-                <div id="historyBtn" class="relative bg-blue-50 text-blue-800 px-3 py-1.5 rounded-2xl flex-1 flex items-center justify-between border border-blue-200 cursor-pointer active:scale-95">
+                <div id="historyBtn" class="min-w-0 relative bg-blue-50 text-blue-800 px-3 py-1.5 rounded-2xl flex-1 flex items-center justify-between border border-blue-200 cursor-pointer active:scale-95">
                     <span id="historyUpdateBadge" class="hidden absolute -top-2 -right-1.5 bg-gradient-to-r from-orange-500 to-red-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-md border border-white animate-pulse whitespace-nowrap z-10">有更新</span>
                     <div class="flex items-center gap-2 min-w-0">
-                        <i class="fa-solid fa-bookmark text-blue-600 text-sm"></i>
+                        <i class="fa-solid fa-bookmark text-blue-600 text-sm flex-shrink-0"></i>
                         <div class="leading-tight truncate">
                             <div class="text-xs font-extrabold truncate">已儲存路線</div>
                             <div class="text-[10px] text-blue-600 truncate">複習 / 遵循</div>
                         </div>
                     </div>
-                    <span id="historyCount" class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-full ml-1">0</span>
+                    <span id="historyCount" class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-full ml-1 flex-shrink-0">0</span>
                 </div>
             </div>
 
@@ -439,7 +439,7 @@
 
     <!-- ✨ 家具模式：AI 批次派工自動插針彈窗（結合全隊已標註之橘色水滴社區大樓＋門牌定位＋純木頭火紅標記） -->
     <div id="aiDispatchModal" class="hidden fixed inset-0 bg-black/75 z-[100003] flex items-center justify-center p-3 sm:p-4 pointer-events-auto">
-        <div class="bg-white w-full max-w-md rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-violet-500 max-h-[90vh] overflow-y-auto">
+        <div class="bg-white w-full max-w-md rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-violet-500 max-h-[90dvh] overflow-y-auto">
             <div class="flex items-center justify-between gap-2">
                 <div>
                     <h3 class="text-base sm:text-lg font-black text-violet-800 flex items-center gap-1.5">
@@ -941,7 +941,7 @@
                 </button>
             </div>
             <div class="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-center">
-                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.63</span>
+                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.64</span>
             </div>
         </div>
     </div>
@@ -1027,7 +1027,7 @@
 
     <!-- 💬 車隊交流區（路況留言板）彈窗（全程走 GAS Web App API，零 Firebase 流量消耗） -->
     <div id="fleetBoardModal" class="hidden fixed inset-0 bg-black/65 z-[100001] flex items-end sm:items-center justify-center p-2.5 sm:p-4 pointer-events-auto">
-        <div class="bg-gray-50 w-full max-w-md max-h-[90vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-[#06C755]/40">
+        <div class="bg-gray-50 w-full max-w-md max-h-[90dvh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-[#06C755]/40">
             <!-- 標題列（LINE 風格綠色） -->
             <div class="bg-gradient-to-r from-[#06C755] to-[#05B34C] px-4 py-3 flex items-center justify-between border-b border-[#05B34C] gap-2">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1099,7 +1099,7 @@
 
     <!-- ☁️ 車隊雲端路線庫彈窗 -->
     <div id="cloudRoutesModal" class="hidden fixed inset-0 bg-black/60 z-[70] flex items-center justify-center p-4 pointer-events-auto">
-        <div class="route-lib-page route-lib-modal-shell bg-gray-50 w-full max-w-md max-h-[88vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-gray-100">
+        <div class="route-lib-page route-lib-modal-shell bg-gray-50 w-full max-w-md max-h-[88dvh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-gray-100">
             <div class="route-lib-header bg-white px-4 py-3.5 flex items-center justify-between border-b border-gray-100 gap-2">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="text-xl flex-shrink-0">☁️</span>
@@ -1224,7 +1224,7 @@
 
     <!-- 📍 路線編輯模式「自訂插釘」設定視窗（形狀＋高對比顏色＋簡短標題＋詳細文字敘述） -->
     <div id="customRoutePinModal" class="hidden fixed inset-0 bg-black/30 z-[100003] flex items-end sm:items-center justify-center p-3 pb-4 pointer-events-auto">
-        <div class="bg-white w-full max-w-sm rounded-3xl p-4 shadow-2xl flex flex-col gap-2.5 border-2 border-indigo-300 max-h-[88vh] overflow-y-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-4 shadow-2xl flex flex-col gap-2.5 border-2 border-indigo-300 max-h-[88dvh] overflow-y-auto">
             <div class="flex items-center justify-between">
                 <h3 id="customRoutePinModalTitle" class="text-base font-black text-gray-900 flex items-center gap-1.5">
                     <span>📍 設定自訂插釘提醒</span>
@@ -1457,7 +1457,7 @@
 
     <!-- 📸 開發者測速相機新增／校正／刪除彈窗 -->
     <div id="speedCameraEditorModal" class="hidden fixed inset-0 bg-black/70 z-[100000] flex items-center justify-center p-4 pointer-events-auto">
-        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border-2 border-rose-500 max-h-[90vh] overflow-y-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border-2 border-rose-500 max-h-[90dvh] overflow-y-auto">
             <div class="flex items-center justify-between gap-2">
                 <h3 id="speedCamModalTitle" class="text-base sm:text-lg font-black text-rose-700">📸 新增固定式測速相機</h3>
                 <button type="button" id="btnCloseSpeedCamModalTop" class="w-8 h-8 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90 flex-shrink-0">
@@ -1509,7 +1509,7 @@
 
     <!-- 📍 長按地圖：新增全車隊共享路段警示／現場地標彈窗 -->
     <div id="createMapPinModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
-        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 max-h-[90vh] overflow-y-auto border-2 border-red-500">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 max-h-[90dvh] overflow-y-auto border-2 border-red-500">
             <div class="flex items-center justify-between gap-2">
                 <h3 class="text-base sm:text-lg font-black text-gray-900 flex items-center gap-1.5">
                     <span>⚠️ 新增路段警示／現場地標</span>
@@ -1605,7 +1605,7 @@
 
     <!-- 👀 點擊藍色水滴地標／長按 0.5 秒橘色水滴社區大樓：檢視詳情、編輯備註、修改名稱與全隊同步銷案彈窗 -->
     <div id="viewMapPinModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
-        <div id="viewMapPinModalCard" class="bg-white w-full max-w-sm rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3 max-h-[90vh] overflow-y-auto border-2 border-blue-500">
+        <div id="viewMapPinModalCard" class="bg-white w-full max-w-sm rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3 max-h-[90dvh] overflow-y-auto border-2 border-blue-500">
             <div class="flex items-center justify-between">
                 <span id="viewMapPinCategoryBadge" class="bg-blue-100 text-blue-800 text-xs font-black px-3 py-1 rounded-full flex items-center gap-1.5">
                     <i class="fa-solid fa-location-dot text-blue-600"></i> 全車隊共享現場地標
@@ -1759,14 +1759,14 @@
 
     <!-- 🛠️ 開發者模式：系統與 AI 參數設定 ＋ 👥 管理使用者 面板 -->
     <div id="adminSettingsModal" class="hidden fixed inset-0 bg-black/75 z-[100005] flex items-center justify-center p-3 sm:p-4 pointer-events-auto">
-        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl flex flex-col border-2 border-amber-400 max-h-[90vh] overflow-hidden">
+        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl flex flex-col border-2 border-amber-400 max-h-[90dvh] overflow-hidden">
             <!-- 固定頂部標題列 -->
             <div class="px-5 py-3 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between flex-shrink-0">
                 <div>
                     <h3 class="text-base sm:text-lg font-black text-amber-700 flex items-center gap-2">
                         <span>🛠️</span> 開發者模式控制中心
                     </h3>
-                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.63)</p>
+                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.64)</p>
                 </div>
                 <button type="button" id="btnCloseAdminSettings" class="w-8 h-8 rounded-full bg-white text-gray-500 hover:bg-gray-100 flex items-center justify-center active:scale-90 shadow-sm border border-amber-200 flex-shrink-0">
                     <i class="fa-solid fa-xmark"></i>
@@ -2297,7 +2297,7 @@
     </div>
 
     <!-- 模組化核心腳本（依相依順序載入，避免循環依賴） -->
-    <script src="src/config-state.js?v=4.63"></script>
+    <script src="src/config-state.js?v=4.64"></script>
     <script src="src/carModels.js?v=4.61"></script>
     <script src="src/map-core.js?v=4.44"></script>
     <script src="src/photo-motion-box.js?v=4.10"></script>

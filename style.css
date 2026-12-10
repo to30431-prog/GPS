@@ -12,6 +12,8 @@ html, body {
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     box-sizing: border-box;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
@@ -31,7 +33,9 @@ html, body {
     left: 0;
     right: 0;
     bottom: 0;
-    width: 100vw;
+    width: 100%;
+    width: 100dvw;
+    height: 100%;
     height: 100dvh;
     background-color: #000000 !important;
     padding-top: env(safe-area-inset-top, 0px);
@@ -1184,18 +1188,54 @@ input, textarea {
 }
 
 /* ==========================================
-   📱 螢幕旋轉、系統列收合與前景回切防重疊／防跑版保護
+   📱 螢幕旋轉、系統列收合、iPhone 大字體與底部安全距離防截斷保護
    ========================================== */
+#mainUI {
+    bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)) !important;
+}
+#routeDetailUI {
+    bottom: calc(0.625rem + env(safe-area-inset-bottom, 0px)) !important;
+}
+#tacticalTimePanel {
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)) !important;
+}
+#tacticalStopBtn {
+    bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)) !important;
+}
+#historyModal {
+    height: 100%;
+    height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+#historyList {
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px)) !important;
+    -webkit-overflow-scrolling: touch;
+}
+#mainUI button,
+#mainUI #idleTopRow > div {
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.25;
+}
+#mainUI #stopRecordBtn span,
+#mainUI #musicToggleBtn span,
+#mainUI #startManualDrawBtn span,
+#mainUI #recordBtn span {
+    white-space: normal;
+    word-break: break-word;
+    text-align: center;
+}
 #routeDetailUI > div,
 #mainUI > div,
 #editRouteBar > div:last-child {
-    max-height: calc(100dvh - 150px);
+    max-height: calc(100dvh - 130px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     overflow-y: auto;
     overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
 }
 
 #rightMapToolbar {
-    max-height: calc(100dvh - 205px);
+    max-height: calc(100dvh - 205px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     overflow-y: auto;
     overflow-x: visible;
     scrollbar-width: none;
@@ -1230,11 +1270,11 @@ body.hide-building-pins .shared-pin-wrapper.is-building-pin {
         border-radius: 0.85rem !important;
     }
     #routeDetailUI {
-        bottom: 0.5rem !important;
+        bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px)) !important;
     }
     #routeDetailUI > div {
         padding: 0.85rem 1rem !important;
-        max-height: calc(100dvh - 110px);
+        max-height: calc(100dvh - 100px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     }
 }
 

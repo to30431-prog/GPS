@@ -3474,13 +3474,15 @@ function renderPathEditNodes(route) {
         renderFreehandSpliceNodes(route);
         return;
     }
-    if (editSubMode !== 'path') return;
+    if (editSubMode !== 'path' && editSubMode !== 'marker') return;
 
     const pts = route.points;
     const keyIndices = computeRouteKeyNodeIndices(pts);
     const visualPts = computeVisualRightOffsetCoords(pts);
+    const isMarkerPickMode = (editSubMode === 'marker');
 
-    // 1. 渲染兩關鍵節點之間的「+ 虛擬中點」（只插點、不動原線段形狀、絕不跳成 V 字角）
+    // 1. 僅於「拖曳/微調」模式渲染兩關鍵節點之間的「+ 虛擬中點」；標記模式僅保留白色可點擊節點
+    if (!isMarkerPickMode) {
     for (let k = 0; k < keyIndices.length - 1; k++) {
         const idxA = keyIndices[k];
         const idxB = keyIndices[k + 1];
@@ -3570,8 +3572,9 @@ function renderPathEditNodes(route) {
             .addTo(map);
         pathEditMarkers.push(midMarker);
     }
+    }
 
-    // 2. 渲染可拖曳、可點擊修剪的關鍵節點（跟隨右側平行偏移後的視覺位置顯示，拖曳時自動還原扣回偏移量以保存真實道路中心線座標）
+    // 2. 渲染關鍵節點（跟隨右側平行偏移後的視覺位置顯示；拖曳模式可拖曳修剪，標記模式可直接點擊鎖定該節點）
     keyIndices.forEach((ptIdx) => {
         const pt = pts[ptIdx];
         if (!pt) return;
@@ -3579,10 +3582,42 @@ function renderPathEditNodes(route) {
         const initDLng = vPt.dLng || 0;
         const initDLat = vPt.dLat || 0;
 
-        const isSelected = (ptIdx === selectedEditNodeIdx);
+        const isSelected = isMarkerPickMode ? (ptIdx === editStartIndex) : (ptIdx === selectedEditNodeIdx);
         const isEndpoint = (ptIdx === 0 || ptIdx === pts.length - 1 || Boolean(pt.isSegmentStart) || Boolean(pts[ptIdx + 1]?.isSegmentStart));
 
         const el = document.createElement('div');
+        if (isMarkerPickMode) {
+            if (isSelected) {
+                el.className = 'w-5 h-5 bg-amber-300 border-[4px] border-blue-700 ring-4 ring-amber-400/70 rounded-full shadow-xl cursor-pointer z-30';
+            } else if (isEndpoint) {
+                el.className = 'w-4 h-4 bg-white border-[4px] border-indigo-600 rounded-full shadow-md cursor-pointer hover:scale-110 transition-transform z-20';
+            } else {
+                const borderColorCls = (pt.musicActive !== undefined ? pt.musicActive : pt.music)
+                    ? 'border-emerald-600'
+                    : 'border-blue-600';
+                el.className = `w-4 h-4 bg-white border-[3.5px] ${borderColorCls} hover:border-amber-500 rounded-full shadow-md cursor-pointer hover:scale-110 transition-transform z-20`;
+            }
+            el.title = `節點 #${ptIdx + 1}（點擊直接鎖定此節點進行標記）`;
+            el.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                if (typeof handleMarkerModeSelectNode === 'function') {
+                    handleMarkerModeSelectNode(route, ptIdx, visualPts);
+                }
+            });
+            const m = new maplibregl.Marker({
+                element: el,
+                anchor: 'center',
+                draggable: false,
+                rotationAlignment: 'viewport',
+                pitchAlignment: 'viewport'
+            })
+                .setLngLat([vPt.lng, vPt.lat])
+                .addTo(map);
+            m._ptIdx = ptIdx;
+            pathEditMarkers.push(m);
+            return;
+        }
+
         if (isSelected) {
             el.className = 'w-6 h-6 bg-amber-300 border-[4px] border-red-600 ring-4 ring-amber-400/60 rounded-full shadow-xl cursor-grab active:cursor-grabbing z-30 flex items-center justify-center';
             el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-red-700"></span>';
@@ -4308,11 +4343,15 @@ function setEditSubMode(mode) {
 
     const promptEl = document.getElementById('editPromptText');
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+    if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+        clearEditorMarkerSegmentHighlight();
+    }
     clearPendingCalloutAnchor();
     if (typeof clearLockedRoutePointPreviewMarker === 'function') {
         clearLockedRoutePointPreviewMarker();
     }
     editStep = 0;
+    editStartIndex = -1;
     cancelActiveFreehandStroke(true);
     if (typeof cancelActiveBrushAnnotationStroke === 'function') {
         cancelActiveBrushAnnotationStroke();
@@ -4339,10 +4378,10 @@ function setEditSubMode(mode) {
     } else if (mode === 'marker') {
         selectedEditNodeIdx = -1;
         updateNodeTrimPanelUI(route);
-        clearPathEditMarkers();
+        renderPathEditNodes(route);
         if (promptEl) {
             promptEl.className = "bg-blue-600 text-white font-extrabold text-xs px-4 py-1.5 rounded-full shadow-lg pointer-events-auto transition-colors text-center max-w-md";
-            promptEl.innerText = "📍 請點擊地圖軌跡，選擇音樂開關區段『起點 (A點)』或新增語音提醒/站牌";
+            promptEl.innerText = "📍 請點擊線上白色節點或軌跡，選擇音樂開關區段『起點 (A點)』或新增語音提醒/站牌";
         }
     } else if (mode === 'callout') {
         selectedEditNodeIdx = -1;
@@ -7409,47 +7448,14 @@ map.on('click', (e) => {
         const visualPts = computeVisualRightOffsetCoords(route.points);
         let minDist = Infinity, closestIdx = -1;
         route.points.forEach((p, idx) => {
-            const dRaw = getDistanceKm(e.lngLat.lng, e.lngLat.lat, p.lng, p.lat);
             const vPt = visualPts[idx] || p;
+            // 優先比對畫面上實際平行偏移顯示的視覺座標，避免誤點到隔壁平行線的原始中心線
             const dVis = getDistanceKm(e.lngLat.lng, e.lngLat.lat, vPt.lng, vPt.lat);
-            const d = Math.min(dRaw, dVis);
-            if (d < minDist) { minDist = d; closestIdx = idx; }
+            if (dVis < minDist) { minDist = dVis; closestIdx = idx; }
         });
 
         if (minDist * 1000 > 50 || closestIdx === -1) { alert("請點擊在路線軌跡附近！"); return; }
-
-        if (editStep === 0) {
-            editStartIndex = closestIdx;
-            const lockedPt = route.points[closestIdx];
-            showLockedRoutePointPreviewMarker(
-                [lockedPt.lng, lockedPt.lat],
-                'select',
-                `🎯 已鎖定位置 · 節點 #${closestIdx + 1}`
-            );
-            focusMapAboveBottomModal([lockedPt.lng, lockedPt.lat]);
-
-            window.currentEditData = { route, editStartIndex };
-            document.getElementById('customActionModal').classList.remove('hidden');
-        } else if (editStep === 1) {
-            pushEditUndoSnapshot(route);
-            let editEndIndex = closestIdx;
-            let start = Math.min(editStartIndex, editEndIndex);
-            let end = Math.max(editStartIndex, editEndIndex);
-            
-            const action = window.currentEditData.action;
-            const turnOn = (action === '1');
-            for (let i = start; i <= end; i++) {
-                route.points[i].musicActive = turnOn;
-                route.points[i].music = turnOn;
-            }
-            
-            syncRouteMarkersAndIndicesAfterSpline(route);
-
-            if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
-            editStep = 0;
-            document.getElementById('editPromptText').innerText = "🛠️ 區段設定完成！請點擊軌跡選擇下一個『目標點』";
-            updateRouteLayers(route.points); renderEditableRouteMarkers(route);
-        }
+        handleMarkerModeSelectNode(route, closestIdx, visualPts);
     } else if (editSubMode === 'path') {
         if (activeDraggingEditNodeIdx !== -1 || (Date.now() - lastEditNodeDragEndTime < 220)) return;
         // 點擊軌跡線條時：自動選取最近的節點（同時比對真實座標與右側平行偏移後的視覺座標）並顯示預設收合的迷你小膠囊抽屜鈕
@@ -7497,40 +7503,164 @@ map.on('click', (e) => {
     }
 });
 
+// 🎯 取得節點在畫面上套用平行偏移後的精準視覺座標，以及去程／回程＋線色中文標示
+function getVisualLngLatForRoutePoint(route, ptIdx, precomputedVisualPts = null) {
+    const pts = route?.points;
+    if (!Array.isArray(pts) || ptIdx < 0 || ptIdx >= pts.length) return null;
+    const rawPt = pts[ptIdx];
+    if (!rawPt || !Number.isFinite(Number(rawPt.lng)) || !Number.isFinite(Number(rawPt.lat))) return null;
+    const visualPts = (Array.isArray(precomputedVisualPts) && precomputedVisualPts.length === pts.length)
+        ? precomputedVisualPts
+        : (typeof computeVisualRightOffsetCoords === 'function' ? computeVisualRightOffsetCoords(pts) : null);
+    const vPt = visualPts && visualPts[ptIdx] ? visualPts[ptIdx] : rawPt;
+    return [Number(vPt.lng), Number(vPt.lat)];
+}
+
+function describeMarkerNodeSegmentLabel(route, ptIdx, precomputedVisualPts = null) {
+    const pts = route?.points;
+    if (!Array.isArray(pts) || ptIdx < 0 || ptIdx >= pts.length) return '軌跡線';
+    const pt = pts[ptIdx];
+    const isMusicOn = Boolean(pt && (pt.musicActive !== undefined ? pt.musicActive : pt.music));
+    const colorLabel = isMusicOn ? '綠線' : '藍線';
+    const visualPts = (Array.isArray(precomputedVisualPts) && precomputedVisualPts.length === pts.length)
+        ? precomputedVisualPts
+        : (typeof computeVisualRightOffsetCoords === 'function' ? computeVisualRightOffsetCoords(pts) : null);
+
+    if (!Array.isArray(visualPts) || visualPts.length !== pts.length) {
+        return `${isMusicOn ? '音樂開' : '音樂關'}・${colorLabel}`;
+    }
+
+    let firstOffsetIdx = -1;
+    for (let i = 0; i < visualPts.length; i++) {
+        if (visualPts[i]?.isOffset) {
+            firstOffsetIdx = i;
+            break;
+        }
+    }
+    if (firstOffsetIdx === -1) {
+        // 該路線無去回程平行重疊，安全降級顯示音樂狀態與線色（絕不出現 undefined）
+        return `${isMusicOn ? '音樂開' : '音樂關'}・${colorLabel}`;
+    }
+
+    if (visualPts[ptIdx]?.isOffset) {
+        return `回程・${colorLabel}`;
+    }
+
+    // 確認該未偏移點後方是否存在近距離（< 22m）之回程重疊段，或位於首次折返之前
+    let hasLaterParallelPass = false;
+    for (let j = Math.max(ptIdx + 3, firstOffsetIdx); j < pts.length; j++) {
+        if (!visualPts[j]?.isOffset) continue;
+        if (Math.abs(pts[j].lat - pt.lat) > 0.00025 || Math.abs(pts[j].lng - pt.lng) > 0.00028) continue;
+        const dM = getDistanceKm(pt.lng, pt.lat, pts[j].lng, pts[j].lat) * 1000;
+        if (dM < 22) {
+            hasLaterParallelPass = true;
+            break;
+        }
+    }
+    if (hasLaterParallelPass || ptIdx < firstOffsetIdx) {
+        return `去程・${colorLabel}`;
+    }
+    return `回程・${colorLabel}`;
+}
+
+function handleMarkerModeSelectNode(route, closestIdx, precomputedVisualPts = null) {
+    if (!route || !Array.isArray(route.points) || closestIdx < 0 || closestIdx >= route.points.length) return;
+    const visualPts = (Array.isArray(precomputedVisualPts) && precomputedVisualPts.length === route.points.length)
+        ? precomputedVisualPts
+        : computeVisualRightOffsetCoords(route.points);
+
+    if (editStep === 0) {
+        editStartIndex = closestIdx;
+        const visLngLat = getVisualLngLatForRoutePoint(route, closestIdx, visualPts) || [route.points[closestIdx].lng, route.points[closestIdx].lat];
+        const segDesc = describeMarkerNodeSegmentLabel(route, closestIdx, visualPts);
+        if (typeof highlightEditorMarkerSegment === 'function') {
+            highlightEditorMarkerSegment(route.points, closestIdx, visualPts);
+        }
+        showLockedRoutePointPreviewMarker(
+            visLngLat,
+            'select',
+            `🎯 已鎖定位置 · 節點 #${closestIdx + 1}（${segDesc}）`
+        );
+        focusMapAboveBottomModal(visLngLat);
+        if (editSubMode === 'marker') {
+            renderPathEditNodes(route);
+        }
+
+        window.currentEditData = { route, editStartIndex };
+        document.getElementById('customActionModal')?.classList.remove('hidden');
+    } else if (editStep === 1) {
+        pushEditUndoSnapshot(route);
+        const editEndIndex = closestIdx;
+        const start = Math.min(editStartIndex, editEndIndex);
+        const end = Math.max(editStartIndex, editEndIndex);
+
+        const action = window.currentEditData?.action;
+        const turnOn = (action === '1');
+        for (let i = start; i <= end; i++) {
+            route.points[i].musicActive = turnOn;
+            route.points[i].music = turnOn;
+        }
+
+        syncRouteMarkersAndIndicesAfterSpline(route);
+
+        if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+        if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+            clearEditorMarkerSegmentHighlight();
+        }
+        editStep = 0;
+        editStartIndex = -1;
+        const promptEl = document.getElementById('editPromptText');
+        if (promptEl) promptEl.innerText = "🛠️ 區段設定完成！請點擊線上白色節點或軌跡選擇下一個『目標點』";
+        updateRouteLayers(route.points);
+        renderEditableRouteMarkers(route);
+        if (editSubMode === 'marker') {
+            renderPathEditNodes(route);
+        }
+    }
+}
+
 window.handleRouteAction = function(action) {
     document.getElementById('customActionModal').classList.add('hidden');
     if (!window.currentEditData) return;
 
-    const { route, editStartIndex } = window.currentEditData;
-    const targetPt = route?.points?.[editStartIndex];
+    const { route, editStartIndex: lockedIdx } = window.currentEditData;
+    const targetPt = route?.points?.[lockedIdx];
 
     if (action === '1' || action === '2') {
         window.currentEditData.action = action;
         editStep = 1;
         if (targetPt) {
+            const visualPts = computeVisualRightOffsetCoords(route.points);
+            const visLngLat = getVisualLngLatForRoutePoint(route, lockedIdx, visualPts) || [targetPt.lng, targetPt.lat];
+            const segDesc = describeMarkerNodeSegmentLabel(route, lockedIdx, visualPts);
             const actLabel = action === '1' ? '開啟音樂起點 A' : '關閉音樂起點 A';
             showLockedRoutePointPreviewMarker(
-                [targetPt.lng, targetPt.lat],
+                visLngLat,
                 'music',
-                `🎵 ${actLabel} (#${editStartIndex + 1})`
+                `🎵 ${actLabel} (#${lockedIdx + 1}・${segDesc})`
             );
         }
         document.getElementById('editPromptText').innerText = "🎵 已鎖定音樂區段起點 A！請點選軌跡另一處作為『區段終點 (B點)』";
         return;
     } 
     else if (action === '3') {
-        openAlertModalForCreate(route, editStartIndex);
+        openAlertModalForCreate(route, lockedIdx);
         return;
     } 
     else if (action === '5') {
-        openStopModalForCreate(route, editStartIndex);
+        openStopModalForCreate(route, lockedIdx);
         return;
     }
     
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+    if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+        clearEditorMarkerSegmentHighlight();
+    }
     editStep = 0;
-    document.getElementById('editPromptText').innerText = "🛠️ 已取消選點！請點擊地圖軌跡選擇下一個『目標點』";
+    editStartIndex = -1;
+    document.getElementById('editPromptText').innerText = "🛠️ 已取消選點！請點擊線上白色節點或軌跡選擇下一個『目標點』";
     updateRouteLayers(route.points); renderEditableRouteMarkers(route);
+    if (editSubMode === 'marker') renderPathEditNodes(route);
 };
 
 function executeSaveUpgradeEditRoute() {
@@ -7548,6 +7678,9 @@ function executeSaveUpgradeEditRoute() {
     try { map.dragPan.enable(); } catch (e) {}
     ensureEditorMapZoomEnabled();
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+    if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+        clearEditorMarkerSegmentHighlight();
+    }
     closeCustomRoutePinModal();
     closeRouteTextLabelModal();
     closeActiveCustomRoutePinPopup();
@@ -7671,6 +7804,9 @@ function executeSaveAsNewEditRoute() {
     try { map.dragPan.enable(); } catch (e) {}
     ensureEditorMapZoomEnabled();
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+    if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+        clearEditorMarkerSegmentHighlight();
+    }
     closeCustomRoutePinModal();
     closeRouteTextLabelModal();
     closeActiveCustomRoutePinPopup();
@@ -7730,6 +7866,9 @@ function executeDiscardAndExitEditMode() {
     try { map.dragPan.enable(); } catch (e) {}
     ensureEditorMapZoomEnabled();
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+    if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+        clearEditorMarkerSegmentHighlight();
+    }
     closeCustomRoutePinModal();
     closeRouteTextLabelModal();
     closeActiveCustomRoutePinPopup();
@@ -8200,12 +8339,17 @@ function focusMapAboveBottomModal(lngLat) {
 function finishAlertModalCleanup(route) {
     editAlertModal.classList.add('hidden');
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+    if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+        clearEditorMarkerSegmentHighlight();
+    }
     editStep = 0;
+    editStartIndex = -1;
     if (route) {
         if (isEditingMode) {
-            document.getElementById('editPromptText').innerText = "🛠️ 標記完成！請點擊地圖軌跡選擇下一個『目標點』";
+            document.getElementById('editPromptText').innerText = "🛠️ 標記完成！請點擊線上白色節點或軌跡選擇下一個『目標點』";
             updateRouteLayers(route.points);
             renderEditableRouteMarkers(route);
+            if (editSubMode === 'marker') renderPathEditNodes(route);
         } else {
             if (typeof persistSavedRoutesToStorage === 'function') {
                 persistSavedRoutesToStorage();
@@ -8242,18 +8386,20 @@ function openStopModalForCreate(route, ptIndex) {
     nameInput.value = targetPt.stop_name || '新增定點';
     if (delBtn) delBtn.classList.add('hidden');
 
+    const stopVisLngLat = getVisualLngLatForRoutePoint(route, ptIndex) || [lockedLng, lockedLat];
+    const stopSegDesc = describeMarkerNodeSegmentLabel(route, ptIndex);
     const updateStopPreviewLabel = () => {
         const t = (timeInput.value || '17:00').trim();
         const n = (nameInput.value || '新增定點').trim();
-        updateLockedRoutePointPreviewLabel(`🕒 站牌鎖定點 (#${ptIndex + 1})：${t} ${n}`);
+        updateLockedRoutePointPreviewLabel(`🕒 站牌鎖定點 (#${ptIndex + 1}・${stopSegDesc})：${t} ${n}`);
     };
 
     showLockedRoutePointPreviewMarker(
-        [lockedLng, lockedLat],
+        stopVisLngLat,
         'stop',
-        `🕒 站牌鎖定點 (#${ptIndex + 1})：${timeInput.value} ${nameInput.value}`
+        `🕒 站牌鎖定點 (#${ptIndex + 1}・${stopSegDesc})：${timeInput.value} ${nameInput.value}`
     );
-    focusMapAboveBottomModal([lockedLng, lockedLat]);
+    focusMapAboveBottomModal(stopVisLngLat);
 
     timeInput.oninput = updateStopPreviewLabel;
     nameInput.oninput = updateStopPreviewLabel;
@@ -8276,18 +8422,28 @@ function openStopModalForCreate(route, ptIndex) {
         targetPt.stop_name = newName;
         modal.classList.add('hidden');
         if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+        if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+            clearEditorMarkerSegmentHighlight();
+        }
         editStep = 0;
+        editStartIndex = -1;
         const promptEl = document.getElementById('editPromptText');
-        if (promptEl) promptEl.innerText = '🛠️ 時刻站牌已新增！請點擊地圖軌跡選擇下一個『目標點』';
+        if (promptEl) promptEl.innerText = '🛠️ 時刻站牌已新增！請點擊線上白色節點或軌跡選擇下一個『目標點』';
         updateRouteLayers(route.points);
         renderEditableRouteMarkers(route);
+        if (editSubMode === 'marker') renderPathEditNodes(route);
     };
 
     if (cancelBtn) {
         cancelBtn.onclick = () => {
             modal.classList.add('hidden');
             if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+            if (typeof clearEditorMarkerSegmentHighlight === 'function') {
+                clearEditorMarkerSegmentHighlight();
+            }
             editStep = 0;
+            editStartIndex = -1;
+            if (editSubMode === 'marker') renderPathEditNodes(route);
         };
     }
 }
@@ -8317,18 +8473,23 @@ function openStopModalForEdit(route, idx) {
     nameInput.value = p.stop_name || '';
     if (delBtn) delBtn.classList.remove('hidden');
 
+    const stopEditVisLngLat = getVisualLngLatForRoutePoint(route, idx) || [p.lng, p.lat];
+    const stopEditSegDesc = describeMarkerNodeSegmentLabel(route, idx);
     const updateStopPreviewLabel = () => {
         const t = (timeInput.value || '').trim();
         const n = (nameInput.value || '').trim();
-        updateLockedRoutePointPreviewLabel(`🕒 編輯站牌 (#${idx + 1})：${t} ${n}`);
+        updateLockedRoutePointPreviewLabel(`🕒 編輯站牌 (#${idx + 1}・${stopEditSegDesc})：${t} ${n}`);
     };
 
+    if (typeof highlightEditorMarkerSegment === 'function') {
+        highlightEditorMarkerSegment(route.points, idx);
+    }
     showLockedRoutePointPreviewMarker(
-        [p.lng, p.lat],
+        stopEditVisLngLat,
         'stop',
-        `🕒 編輯站牌 (#${idx + 1})：${p.scheduled_time || ''} ${p.stop_name || ''}`
+        `🕒 編輯站牌 (#${idx + 1}・${stopEditSegDesc})：${p.scheduled_time || ''} ${p.stop_name || ''}`
     );
-    focusMapAboveBottomModal([p.lng, p.lat]);
+    focusMapAboveBottomModal(stopEditVisLngLat);
 
     timeInput.oninput = updateStopPreviewLabel;
     nameInput.oninput = updateStopPreviewLabel;
@@ -8343,6 +8504,7 @@ function openStopModalForEdit(route, idx) {
             route.points[idx].stop_name = newName;
             modal.classList.add('hidden');
             if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+            if (typeof clearEditorMarkerSegmentHighlight === 'function') clearEditorMarkerSegmentHighlight();
             renderEditableRouteMarkers(route);
         } else {
             alert('時間與站名不可空白！');
@@ -8358,6 +8520,7 @@ function openStopModalForEdit(route, idx) {
                 delete route.points[idx].scheduled_time;
                 modal.classList.add('hidden');
                 if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+                if (typeof clearEditorMarkerSegmentHighlight === 'function') clearEditorMarkerSegmentHighlight();
                 renderEditableRouteMarkers(route);
             }
         };
@@ -8367,6 +8530,7 @@ function openStopModalForEdit(route, idx) {
         cancelBtn.onclick = () => {
             modal.classList.add('hidden');
             if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
+            if (typeof clearEditorMarkerSegmentHighlight === 'function') clearEditorMarkerSegmentHighlight();
         };
     }
 }
@@ -8378,17 +8542,19 @@ function openAlertModalForCreate(route, ptIndex) {
     const lockedLat = Number(targetPt.lat);
     const lockedBearing = Number(targetPt.bearing) || 0;
 
-    // 1. 事先在地圖鎖定座標上顯示高對比脈動準星與即時預覽標籤，並將地圖中心微調至彈窗上方可視區
+    // 1. 事先在地圖套用平行偏移後的鎖定座標上顯示高對比脈動準星與即時預覽標籤，並將地圖中心微調至彈窗上方可視區
+    const alertVisLngLat = getVisualLngLatForRoutePoint(route, ptIndex) || [lockedLng, lockedLat];
+    const alertSegDesc = describeMarkerNodeSegmentLabel(route, ptIndex);
     showLockedRoutePointPreviewMarker(
-        [lockedLng, lockedLat],
+        alertVisLngLat,
         'alert',
-        `⚠️ 提醒鎖定點 (#${ptIndex + 1})：注意路段`
+        `⚠️ 提醒鎖定點 (#${ptIndex + 1}・${alertSegDesc})：注意路段`
     );
-    focusMapAboveBottomModal([lockedLng, lockedLat]);
+    focusMapAboveBottomModal(alertVisLngLat);
 
     const promptEl = document.getElementById('editPromptText');
     if (promptEl) {
-        promptEl.innerText = `🎯 已鎖定節點 #${ptIndex + 1}！請確認地圖閃爍準星落點並輸入提醒內容`;
+        promptEl.innerText = `🎯 已鎖定節點 #${ptIndex + 1}（${alertSegDesc}）！請確認地圖閃爍準星落點並輸入提醒內容`;
     }
 
     if (window.CautionEditor && typeof window.CautionEditor.openForm === 'function') {
@@ -8478,14 +8644,24 @@ function openAlertModalForEdit(route, eventIdx) {
 
     const lockedLng = Number(ev.lng);
     const lockedLat = Number(ev.lat);
-    const ptLabel = typeof ev.ptIdx === 'number' ? ` (#${ev.ptIdx + 1})` : '';
+    const boundPtIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < (route.points?.length || 0))
+        ? ev.pointIndex
+        : ((typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < (route.points?.length || 0)) ? ev.ptIdx : -1);
+    const editAlertVisLngLat = (boundPtIdx >= 0 ? getVisualLngLatForRoutePoint(route, boundPtIdx) : null) || [lockedLng, lockedLat];
+    const editAlertSegDesc = boundPtIdx >= 0 ? describeMarkerNodeSegmentLabel(route, boundPtIdx) : '';
+    const ptLabel = boundPtIdx >= 0
+        ? ` (#${boundPtIdx + 1}${editAlertSegDesc ? `・${editAlertSegDesc}` : ''})`
+        : '';
 
+    if (boundPtIdx >= 0 && typeof highlightEditorMarkerSegment === 'function') {
+        highlightEditorMarkerSegment(route.points, boundPtIdx);
+    }
     showLockedRoutePointPreviewMarker(
-        [lockedLng, lockedLat],
+        editAlertVisLngLat,
         'alert',
         `⚠️ 編輯提醒鎖定點${ptLabel}：${ev.note || '注意路段'}`
     );
-    focusMapAboveBottomModal([lockedLng, lockedLat]);
+    focusMapAboveBottomModal(editAlertVisLngLat);
 
     if (window.CautionEditor && typeof window.CautionEditor.openForm === 'function') {
         window.CautionEditor.openForm({

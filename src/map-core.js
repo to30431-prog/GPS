@@ -864,6 +864,38 @@ function ensureCustomRouteSourcesAndLayers() {
             });
         }
 
+        // 3.1 🎯 路線編輯器「標記模式」鎖定路段高亮圖層（加粗高對比發光邊框＋原線色內帶，一眼辨識鎖定的是去程或回程）
+        if (!map.getSource('editor-marker-highlight-route')) {
+            map.addSource('editor-marker-highlight-route', { type: 'geojson', data: emptyGeoJSON() });
+        }
+        if (!map.getLayer('editor-marker-highlight-glow')) {
+            map.addLayer({
+                id: 'editor-marker-highlight-glow',
+                type: 'line',
+                source: 'editor-marker-highlight-route',
+                layout: { 'line-join': 'round', 'line-cap': 'round' },
+                paint: {
+                    'line-color': '#fde047',
+                    'line-width': 14,
+                    'line-opacity': 0.92,
+                    'line-blur': 1.5
+                }
+            });
+        }
+        if (!map.getLayer('editor-marker-highlight-line')) {
+            map.addLayer({
+                id: 'editor-marker-highlight-line',
+                type: 'line',
+                source: 'editor-marker-highlight-route',
+                layout: { 'line-join': 'round', 'line-cap': 'round' },
+                paint: {
+                    'line-color': ['coalesce', ['get', 'lineColor'], '#3b82f6'],
+                    'line-width': 7.5,
+                    'line-opacity': 1.0
+                }
+            });
+        }
+
         // 3.2 ➡️ 亮色填滿道路帶內之順向白色流動小箭頭（>>>，僅繪製於前方點亮區段，於迴轉頂點前自然停住）
         if (!map.hasImage('route-ribbon-chevron-icon')) {
             const cSize = 36;
@@ -3464,6 +3496,114 @@ function updateRouteLayers(points, throttleMs = 0) {
     map.getSource('route-uturn-badge-source')?.setData(cachedUTurnBadgeGeoJSON);
     map.getSource('route-inactive-day-branch')?.setData(cachedInactiveDayBranchGeoJSON);
 }
+
+// 🎯 路線編輯器「標記模式」高亮被選中節點所屬的同向連續路段，並暫時降低其他非選中路段不透明度
+function highlightEditorMarkerSegment(points, lockedIdx, precomputedVisualPts = null) {
+    if (!map || !Array.isArray(points) || points.length < 2) return;
+    const n = points.length;
+    const idx = Math.min(Math.max(Math.floor(Number(lockedIdx)), 0), n - 1);
+    if (!Number.isFinite(idx)) return;
+
+    ensureCustomRouteSourcesAndLayers();
+    const visualPts = (Array.isArray(precomputedVisualPts) && precomputedVisualPts.length === n)
+        ? precomputedVisualPts
+        : computeVisualRightOffsetCoords(points);
+
+    const lockedIsOffset = Boolean(visualPts[idx]?.isOffset);
+    const lockedMusicOn = Boolean(points[idx]?.musicActive !== undefined ? points[idx].musicActive : points[idx]?.music);
+
+    const isSharpUTurnAt = (k) => {
+        if (k <= 1 || k >= n - 2) return false;
+        if (points[k]?.isSegmentStart || points[k + 1]?.isSegmentStart) return false;
+        const prev = points[Math.max(0, k - 2)];
+        const curr = points[k];
+        const next = points[Math.min(n - 1, k + 2)];
+        const d1 = getDistanceKm(prev.lng, prev.lat, curr.lng, curr.lat) * 1000;
+        const d2 = getDistanceKm(curr.lng, curr.lat, next.lng, next.lat) * 1000;
+        if (d1 < 3 || d2 < 3) return false;
+        const b1 = getBearing(prev.lng, prev.lat, curr.lng, curr.lat);
+        const b2 = getBearing(curr.lng, curr.lat, next.lng, next.lat);
+        return getAngleDiff(b1, b2) >= 125;
+    };
+
+    let segStart = idx;
+    while (segStart > 0) {
+        if (points[segStart]?.isSegmentStart) break;
+        const prevIdx = segStart - 1;
+        const prevIsOffset = Boolean(visualPts[prevIdx]?.isOffset);
+        const prevMusicOn = Boolean(points[prevIdx]?.musicActive !== undefined ? points[prevIdx].musicActive : points[prevIdx]?.music);
+        if (prevIsOffset !== lockedIsOffset || prevMusicOn !== lockedMusicOn) break;
+        if (prevIdx !== idx && isSharpUTurnAt(prevIdx)) {
+            segStart = prevIdx;
+            break;
+        }
+        segStart = prevIdx;
+    }
+
+    let segEnd = idx;
+    while (segEnd < n - 1) {
+        const nextIdx = segEnd + 1;
+        if (points[nextIdx]?.isSegmentStart) break;
+        const nextIsOffset = Boolean(visualPts[nextIdx]?.isOffset);
+        const nextMusicOn = Boolean(points[nextIdx]?.musicActive !== undefined ? points[nextIdx].musicActive : points[nextIdx]?.music);
+        if (nextIsOffset !== lockedIsOffset || nextMusicOn !== lockedMusicOn) break;
+        segEnd = nextIdx;
+        if (nextIdx !== idx && isSharpUTurnAt(nextIdx)) break;
+    }
+
+    // 確保至少包含 2 個點可形成高亮線段
+    if (segEnd === segStart) {
+        if (segEnd + 1 < n && !points[segEnd + 1]?.isSegmentStart) segEnd += 1;
+        else if (segStart > 0 && !points[segStart]?.isSegmentStart) segStart -= 1;
+    }
+
+    const coords = [];
+    for (let k = segStart; k <= segEnd; k++) {
+        const v = visualPts[k] || points[k];
+        if (v && Number.isFinite(v.lng) && Number.isFinite(v.lat)) {
+            coords.push([v.lng, v.lat]);
+        }
+    }
+
+    if (coords.length >= 2) {
+        const smoothed = smoothRouteLineCoords(coords);
+        const highlightGeoJSON = {
+            type: 'FeatureCollection',
+            features: [{
+                type: 'Feature',
+                properties: {
+                    lineColor: lockedMusicOn ? '#22c55e' : '#3b82f6'
+                },
+                geometry: {
+                    type: 'LineString',
+                    coordinates: smoothed
+                }
+            }]
+        };
+        map.getSource('editor-marker-highlight-route')?.setData(highlightGeoJSON);
+
+        // 暫時降低非選中平行路段的不透明度，讓被鎖定的同向連續路段一目了然
+        try {
+            if (map.getLayer('route-silent-casing')) map.setPaintProperty('route-silent-casing', 'line-opacity', 0.25);
+            if (map.getLayer('route-silent-line')) map.setPaintProperty('route-silent-line', 'line-opacity', 0.28);
+            if (map.getLayer('route-music-casing')) map.setPaintProperty('route-music-casing', 'line-opacity', 0.25);
+            if (map.getLayer('route-music-line')) map.setPaintProperty('route-music-line', 'line-opacity', 0.28);
+        } catch (e) {}
+    }
+}
+window.highlightEditorMarkerSegment = highlightEditorMarkerSegment;
+
+function clearEditorMarkerSegmentHighlight() {
+    if (!map) return;
+    try {
+        map.getSource('editor-marker-highlight-route')?.setData(emptyGeoJSON());
+        if (map.getLayer('route-silent-casing')) map.setPaintProperty('route-silent-casing', 'line-opacity', 0.94);
+        if (map.getLayer('route-silent-line')) map.setPaintProperty('route-silent-line', 'line-opacity', 1.0);
+        if (map.getLayer('route-music-casing')) map.setPaintProperty('route-music-casing', 'line-opacity', 0.94);
+        if (map.getLayer('route-music-line')) map.setPaintProperty('route-music-line', 'line-opacity', 1.0);
+    } catch (e) {}
+}
+window.clearEditorMarkerSegmentHighlight = clearEditorMarkerSegmentHighlight;
 
 // ==========================================
 // 👾 動態軌跡變色（小精靈吃路線）與路線進度／雙層語音預警核心輔助函數

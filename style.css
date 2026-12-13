@@ -1159,6 +1159,11 @@ input, textarea {
     box-shadow: 0 2px 6px rgba(16, 185, 129, 0.35);
 }
 
+.admin-user-toggle-switch.is-mid {
+    background-color: #f59e0b;
+    box-shadow: 0 2px 6px rgba(245, 158, 11, 0.38);
+}
+
 .admin-user-toggle-switch.is-off {
     background-color: #cbd5e1;
     box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.15);
@@ -1181,6 +1186,10 @@ input, textarea {
 
 .admin-user-toggle-switch.is-on .admin-user-toggle-knob {
     transform: translateX(20px);
+}
+
+.admin-user-toggle-switch.is-mid .admin-user-toggle-knob {
+    transform: translateX(10px);
 }
 
 .admin-user-toggle-switch.is-off .admin-user-toggle-knob {

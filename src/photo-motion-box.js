@@ -56,7 +56,8 @@
     // ==========================================
     function canEditMotionBox() {
         const isDev = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
-        const canManage = (typeof canCurrentUserManageRoutes === 'function' && canCurrentUserManageRoutes());
+        const canManage = (typeof canCurrentUserEditRoutes === 'function' && canCurrentUserEditRoutes()) ||
+            (typeof canCurrentUserManageRoutes === 'function' && canCurrentUserManageRoutes());
         return Boolean(isDev || canManage);
     }
 

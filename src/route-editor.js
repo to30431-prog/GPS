@@ -1115,9 +1115,20 @@ function renderHistoryList() {
             ? `<span class="text-[10px] font-extrabold text-orange-600 whitespace-nowrap flex-shrink-0">☁️ ${updateInfo.updateTimeText}</span>`
             : `<span class="route-lib-date text-[10px] font-bold text-gray-400 whitespace-nowrap flex-shrink-0">${r.date || ''}</span>`;
 
-        const editBtnHtml = (typeof canCurrentUserManageRoutes === 'function' && canCurrentUserManageRoutes())
+        const routePermLevel = (typeof getCurrentUserRoutePermission === 'function')
+            ? getCurrentUserRoutePermission()
+            : ((typeof canCurrentUserManageRoutes === 'function' && canCurrentUserManageRoutes()) ? 2 : 0);
+        const canEditRoutePerm = routePermLevel >= 1;
+
+        const editBtnHtml = canEditRoutePerm
             ? `<button type="button" class="edit-name-btn text-gray-400 hover:text-amber-500 w-6 h-6 flex items-center justify-center rounded-lg active:bg-gray-100 transition-colors flex-shrink-0" title="更改名稱"><i class="fa-solid fa-pen text-[11px]"></i></button>`
             : '';
+
+        const uploadBtnHtml = routePermLevel >= 2
+            ? `<button type="button" class="upload-cloud-btn bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="上傳／更新至車隊雲端正式庫">⬆️ 上傳至雲端</button>`
+            : (routePermLevel === 1
+                ? `<button type="button" class="upload-cloud-btn bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-300 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="上傳至雲端待審核區（待管理者審核）">⬆️ 上傳待審區</button>`
+                : '');
 
         card.innerHTML = `
             <div class="drag-handle text-red-400 w-7 min-h-[36px] -ml-1 -my-1 px-1 flex items-center justify-center cursor-grab active:cursor-grabbing hover:text-red-500 flex-shrink-0 rounded-l-xl" title="長按拖曳排序">
@@ -1145,9 +1156,7 @@ function renderHistoryList() {
                         <button type="button" class="update-from-cloud-btn bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-600 hover:to-red-700 text-white px-2 py-0.5 rounded-lg text-[10.5px] font-black shadow-sm flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="立即覆蓋更新為雲端最新版">
                             🔄 更新路線
                         </button>` : ''}
-                        <button type="button" class="upload-cloud-btn bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="上傳分享至車隊雲端">
-                            ⬆️ 上傳至雲端
-                        </button>
+                        ${uploadBtnHtml}
                     </div>
                 </div>
             </div>
@@ -1170,7 +1179,10 @@ function renderHistoryList() {
         if (editNameBtn) {
             editNameBtn.onclick = (e) => {
                 e.stopPropagation();
-                if (typeof canCurrentUserManageRoutes === 'function' && !canCurrentUserManageRoutes()) return;
+                const hasEditPerm = (typeof canCurrentUserEditRoutes === 'function')
+                    ? canCurrentUserEditRoutes()
+                    : (typeof canCurrentUserManageRoutes === 'function' ? canCurrentUserManageRoutes() : false);
+                if (!hasEditPerm) return;
                 const idx = Number(card.dataset.routeIdx);
                 const targetRoute = savedRoutes[idx];
                 if (!targetRoute) return;
@@ -1191,11 +1203,13 @@ function renderHistoryList() {
             };
         }
         const uploadBtn = card.querySelector('.upload-cloud-btn');
-        uploadBtn.onclick = (e) => {
-            e.stopPropagation();
-            const idx = Number(card.dataset.routeIdx);
-            if (!isNaN(idx)) uploadRouteToCloud(idx, uploadBtn);
-        };
+        if (uploadBtn) {
+            uploadBtn.onclick = (e) => {
+                e.stopPropagation();
+                const idx = Number(card.dataset.routeIdx);
+                if (!isNaN(idx)) uploadRouteToCloud(idx, uploadBtn);
+            };
+        }
         const dragHandle = card.querySelector('.drag-handle');
         if (dragHandle) {
             dragHandle.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1430,10 +1444,24 @@ function openRouteDetail(idx, skipFitBounds = false) {
     document.getElementById('topBackBtn').classList.remove('hidden');
     document.getElementById('appStatusTitle').innerText = '路線預覽';
 
-    // 依本機 Device ID 路線管理員／開發者授權狀態動態顯示或隱藏「編輯」與「刪除」按鈕
-    const hasRouteManageAuth = typeof canCurrentUserManageRoutes === 'function' ? canCurrentUserManageRoutes() : false;
-    document.getElementById('editRouteBtn')?.classList.toggle('hidden', !hasRouteManageAuth);
-    document.getElementById('deleteRouteBtn')?.classList.toggle('hidden', !hasRouteManageAuth);
+    // 依本機三段式路線權限（0 一般隊員／1 路線編輯員／2 授權路線管理者）動態顯示或隱藏「編輯」、「刪除」與「上傳雲端」按鈕
+    const routePermLevel = (typeof getCurrentUserRoutePermission === 'function')
+        ? getCurrentUserRoutePermission()
+        : ((typeof canCurrentUserManageRoutes === 'function' && canCurrentUserManageRoutes()) ? 2 : 0);
+    const hasRouteEditAuth = routePermLevel >= 1;
+    document.getElementById('editRouteBtn')?.classList.toggle('hidden', !hasRouteEditAuth);
+    document.getElementById('deleteRouteBtn')?.classList.toggle('hidden', !hasRouteEditAuth);
+    const detailUploadEl = document.getElementById('detailUploadCloudBtn');
+    if (detailUploadEl) {
+        detailUploadEl.classList.toggle('hidden', !hasRouteEditAuth);
+        if (routePermLevel === 1) {
+            detailUploadEl.title = '上傳至雲端待審核區';
+            detailUploadEl.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> 上傳待審區';
+        } else if (routePermLevel >= 2) {
+            detailUploadEl.title = '上傳至車隊雲端正式路線庫';
+            detailUploadEl.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> 上傳雲端';
+        }
+    }
 
     const curVer = getRouteVersion(route);
     document.getElementById('detailTitle').innerText = `${route.name} (v${curVer})`;
@@ -1540,8 +1568,11 @@ if (deleteRouteBtnEl) {
     const handleDeleteLocalRoute = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (typeof canCurrentUserManageRoutes === 'function' && !canCurrentUserManageRoutes()) {
-            alert('🔒 目前為唯讀權限，僅限「🛡️ 路線管理員」或「🛠️ 開發者」可刪除路線！');
+        const hasRouteEditAuth = (typeof canCurrentUserEditRoutes === 'function')
+            ? canCurrentUserEditRoutes()
+            : (typeof canCurrentUserManageRoutes === 'function' ? canCurrentUserManageRoutes() : false);
+        if (!hasRouteEditAuth) {
+            alert('🔒 目前為一般隊員（唯讀）權限，僅限「✏️ 路線編輯員」、「🛡️ 授權路線管理者」或「🛠️ 開發者」可刪除本機路線！');
             return;
         }
         setTimeout(() => {
@@ -4677,8 +4708,11 @@ if (btnUndoFreehand) {
 })();
 
 document.getElementById('editRouteBtn').onclick = () => {
-    if (typeof canCurrentUserManageRoutes === 'function' && !canCurrentUserManageRoutes()) {
-        alert('🔒 目前為唯讀權限，僅限「🛡️ 路線管理員」或「🛠️ 開發者」可編輯路線！');
+    const hasRouteEditAuth = (typeof canCurrentUserEditRoutes === 'function')
+        ? canCurrentUserEditRoutes()
+        : (typeof canCurrentUserManageRoutes === 'function' ? canCurrentUserManageRoutes() : false);
+    if (!hasRouteEditAuth) {
+        alert('🔒 目前為一般隊員（唯讀）權限，僅限「✏️ 路線編輯員」、「🛡️ 授權路線管理者」或「🛠️ 開發者」可編輯路線！');
         return;
     }
     const route = savedRoutes[selectedRouteIdx];

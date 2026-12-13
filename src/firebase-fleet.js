@@ -954,6 +954,14 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
     let r = savedRoutes[routeIdx];
     if (!r) return;
 
+    const initialRoutePerm = (typeof getCurrentUserRoutePermission === 'function')
+        ? getCurrentUserRoutePermission()
+        : (isAdminUnlocked ? 2 : 0);
+    if (initialRoutePerm < 1) {
+        alert('🔒 目前為一般隊員（唯讀）權限，僅可瀏覽路線與導航，無法上傳至雲端路線庫！');
+        return;
+    }
+
     if (!navigator.onLine) {
         alert('⚠️ 目前無網路連線，請確認網路狀態後再上傳至雲端！');
         return;
@@ -968,7 +976,10 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
     r.updatedAt = getRouteUpdatedAt(r);
     await localforage.setItem('yinggeCleanRoutes_v2', savedRoutes);
 
-    if (!confirm(`確定要將路線【${r.name}】上傳至車隊雲端路線庫嗎？`)) return;
+    const confirmUploadMsg = initialRoutePerm >= 2
+        ? `確定要將路線【${r.name}】上傳至車隊雲端路線庫嗎？`
+        : `確定要將路線【${r.name}】上傳至「雲端待審核區」嗎？\n（待授權路線管理者審核確認後才會上架至正式庫）`;
+    if (!confirm(confirmUploadMsg)) return;
 
     const defaultAuthor = r.author || localStorage.getItem('fleet_user_name') || localStorage.getItem('yinggeRouteLastAuthor') || '凱哥';
     const authorInput = prompt('請輸入分享者（創作者）名稱：', defaultAuthor);
@@ -1050,9 +1061,17 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             }
         }
 
-        // 2. 嚴格權限隔離：非管理員（!isAdminUnlocked）點擊上傳時，一律寫入 pending_routes；
-        // 僅在開啟管理員權限（isAdminUnlocked === true）下，才可直接覆蓋 shared_routes。
-        const publishDirectlyAsAdmin = Boolean(isAdminUnlocked);
+        // 2. 嚴格三段式權限隔離（送出請求前再次檢查最新權限）：
+        // - 等級 0（灰）：禁止上傳
+        // - 等級 1（黃，路線編輯員）：強制寫入 pending_routes（status: 'pending'），嚴禁直發正式庫
+        // - 等級 2（綠，授權路線管理者／開發者）：允許直接發布／覆蓋 shared_routes
+        const sendTimeRoutePerm = (typeof getCurrentUserRoutePermission === 'function')
+            ? getCurrentUserRoutePermission()
+            : (isAdminUnlocked ? 2 : 0);
+        if (sendTimeRoutePerm < 1) {
+            throw new Error('權限不足：目前為一般隊員（唯讀），無法上傳雲端路線');
+        }
+        const publishDirectlyAsAdmin = (sendTimeRoutePerm >= 2);
 
         if (btnEl) {
             btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 上傳中...';
@@ -1158,12 +1177,22 @@ function setAdminModeUI(unlocked) {
     if (!adminToggleBtn) return;
 
     const isDev = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
-    const isCommunityOnly = !isAdminUnlocked && (typeof canCurrentUserManageBuildings === 'function' && canCurrentUserManageBuildings());
+    const routePermLevel = (typeof getCurrentUserRoutePermission === 'function')
+        ? getCurrentUserRoutePermission()
+        : (isAdminUnlocked ? 2 : 0);
+    const isRouteEditorOnly = !isAdminUnlocked && routePermLevel === 1;
+    const isCommunityOnly = !isAdminUnlocked && !isRouteEditorOnly && (typeof canCurrentUserManageBuildings === 'function' && canCurrentUserManageBuildings());
 
     if (isAdminUnlocked) {
         adminToggleBtn.className = "px-2.5 h-9 rounded-xl bg-indigo-600 text-white border border-indigo-700 text-xs font-extrabold flex items-center gap-1 shadow-sm active:scale-95 transition-all whitespace-nowrap";
         adminToggleBtn.innerHTML = isDev ? '🛠️ 開發者管理' : '🛡️ 路線管理員';
         cloudAdminTabBar?.classList.remove('hidden');
+    } else if (isRouteEditorOnly) {
+        adminToggleBtn.className = "px-2.5 h-9 rounded-xl bg-amber-50 text-amber-700 border border-amber-300 text-xs font-extrabold flex items-center gap-1 active:scale-95 transition-all whitespace-nowrap";
+        adminToggleBtn.innerHTML = '✏️ 路線編輯員';
+        cloudAdminTabBar?.classList.add('hidden');
+        currentCloudTab = 'shared';
+        updateCloudTabButtons();
     } else if (isCommunityOnly) {
         adminToggleBtn.className = "px-2.5 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-300 text-xs font-extrabold flex items-center gap-1 active:scale-95 transition-all whitespace-nowrap";
         adminToggleBtn.innerHTML = '🏢 社區標註員';
@@ -1192,10 +1221,12 @@ function updateCloudTabButtons() {
 
 adminToggleBtn.onclick = () => {
     const isDev = (typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
-    const hasRouteAuth = typeof canCurrentUserManageRoutes === 'function' && canCurrentUserManageRoutes();
+    const routePermLevel = typeof getCurrentUserRoutePermission === 'function' ? getCurrentUserRoutePermission() : 0;
     const hasBldgAuth = typeof canCurrentUserManageBuildings === 'function' && canCurrentUserManageBuildings();
-    if (hasRouteAuth) {
-        alert(isDev ? '本裝置已獲得開發者管理授權' : '本裝置已獲得管理授權');
+    if (routePermLevel >= 2) {
+        alert(isDev ? '本裝置已獲得開發者管理授權' : '本裝置已獲得授權路線管理者權限（完整編輯／直發正式庫／審核／刪除）');
+    } else if (routePermLevel === 1) {
+        alert('本裝置已獲得「路線編輯員」授權（可編輯本機路線，並上傳至雲端待審核區）');
     } else if (hasBldgAuth) {
         alert('本裝置已獲得社區標註授權');
     }
@@ -2163,18 +2194,60 @@ function isDeviceRestrictedByGatekeeper() {
     return isCurrentDeviceBlocked() || isCurrentDevicePendingApproval();
 }
 
-// 🛡️ 路線管理權限判斷：開發者模式 或 雲端 canManageRoute === true（免密碼自動解鎖路線審核、修改、刪除）
-function canCurrentUserManageRoutes() {
+// 🛡️ 三段式路線權限正規化（向下相容舊版布林值 canManageRoute）：
+// - 0（灰 / none）：一般隊員（僅瀏覽與導航，禁止編輯與雲端上傳／審核／刪除）
+// - 1（黃 / editor）：路線編輯員（可本機新增編輯，僅可上傳至待審核區）
+// - 2（綠 / admin）：授權路線管理者（完整編輯、直發正式庫、待審區審核、刪除雲端路線）
+function normalizeRoutePermission(rawVal) {
+    if (rawVal === true) return 2;
+    if (rawVal === false || rawVal === null || rawVal === undefined) return 0;
+    if (typeof rawVal === 'number') {
+        if (!Number.isFinite(rawVal)) return 0;
+        if (rawVal >= 2) return 2;
+        if (rawVal >= 1) return 1;
+        return 0;
+    }
+    const str = String(rawVal).trim().toLowerCase();
+    if (str === '2' || str === 'admin' || str === 'true' || str === 'manager') return 2;
+    if (str === '1' || str === 'editor' || str === 'edit') return 1;
+    return 0;
+}
+window.normalizeRoutePermission = normalizeRoutePermission;
+
+function getUserRoutePermissionLevel(userObj) {
+    if (!userObj || typeof userObj !== 'object') return 0;
+    if (userObj.blocked === true || userObj.isBlocked === true) return 0;
+    if (userObj.routePermission !== undefined && userObj.routePermission !== null) {
+        return normalizeRoutePermission(userObj.routePermission);
+    }
+    return normalizeRoutePermission(userObj.canManageRoute);
+}
+window.getUserRoutePermissionLevel = getUserRoutePermissionLevel;
+
+function getCurrentUserRoutePermission() {
     if (localUserPermissionRole === 'developer') {
-        return true;
+        return 2;
     }
     if (isDeviceRestrictedByGatekeeper()) {
-        return false;
+        return 0;
     }
-    return Boolean(myCloudUserProfile && myCloudUserProfile.canManageRoute === true);
+    return getUserRoutePermissionLevel(myCloudUserProfile);
 }
+window.getCurrentUserRoutePermission = getCurrentUserRoutePermission;
 
-// 🏢 社區大樓標註權限判斷：開發者模式 或 路線管理員(canManageRoute === true) 或 社區標註員(canEditCommunity === true)
+// ✏️ 路線編輯權限判斷：等級 >= 1（路線編輯員／授權路線管理者／開發者）
+function canCurrentUserEditRoutes() {
+    return getCurrentUserRoutePermission() >= 1;
+}
+window.canCurrentUserEditRoutes = canCurrentUserEditRoutes;
+
+// 🛡️ 路線管理者權限判斷：等級 >= 2（授權路線管理者／開發者：直發正式庫、審核待審區、刪除雲端路線）
+function canCurrentUserManageRoutes() {
+    return getCurrentUserRoutePermission() >= 2;
+}
+window.canCurrentUserManageRoutes = canCurrentUserManageRoutes;
+
+// 🏢 社區大樓標註權限判斷：開發者模式 或 授權路線管理者(等級 2) 或 社區標註員(canEditCommunity === true)
 function canCurrentUserManageBuildings() {
     if (localUserPermissionRole === 'developer') {
         return true;
@@ -2182,10 +2255,12 @@ function canCurrentUserManageBuildings() {
     if (isDeviceRestrictedByGatekeeper()) {
         return false;
     }
+    if (getCurrentUserRoutePermission() >= 2) {
+        return true;
+    }
     if (
         myCloudUserProfile &&
-        (myCloudUserProfile.canManageRoute === true ||
-         myCloudUserProfile.canEditCommunity === true ||
+        (myCloudUserProfile.canEditCommunity === true ||
          myCloudUserProfile.canManageBuildings === true)
     ) {
         return true;
@@ -2193,24 +2268,46 @@ function canCurrentUserManageBuildings() {
     return false;
 }
 
-// 即時同步路線管理與社區標註相關 UI 按鈕顯示／隱藏狀態（當雲端權限開啟或收回時立即生效）
+// 即時同步三段式路線權限與社區標註相關 UI 按鈕顯示／隱藏狀態（當雲端權限異動時立即生效）
 function syncRoutePermissionControlsUI() {
-    const hasRouteAuth = canCurrentUserManageRoutes();
-    isAdminUnlocked = hasRouteAuth;
+    const routePermLevel = getCurrentUserRoutePermission();
+    const canEditRoute = routePermLevel >= 1;
+    const isRouteAdmin = routePermLevel >= 2;
+    isAdminUnlocked = isRouteAdmin;
 
     const editBtnEl = document.getElementById('editRouteBtn');
     const delBtnEl = document.getElementById('deleteRouteBtn');
+    const detailUploadBtnEl = document.getElementById('detailUploadCloudBtn');
     if (editBtnEl) {
-        editBtnEl.classList.toggle('hidden', !hasRouteAuth);
+        editBtnEl.classList.toggle('hidden', !canEditRoute);
     }
     if (delBtnEl) {
-        delBtnEl.classList.toggle('hidden', !hasRouteAuth);
+        delBtnEl.classList.toggle('hidden', !canEditRoute);
+    }
+    if (detailUploadBtnEl) {
+        detailUploadBtnEl.classList.toggle('hidden', !canEditRoute);
+        if (routePermLevel === 1) {
+            detailUploadBtnEl.title = '上傳至雲端待審核區';
+            detailUploadBtnEl.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> 上傳待審區';
+        } else if (routePermLevel >= 2) {
+            detailUploadBtnEl.title = '上傳至車隊雲端正式路線庫';
+            detailUploadBtnEl.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> 上傳雲端';
+        }
     }
 
-    // 若原本正在路線編輯模式或正在審核待審路線，但路線管理權限被即時收回，立即退出編輯／審核
-    if (!hasRouteAuth) {
+    // 若原本正在路線編輯模式但編輯權限被收回（降為 0），立即退出編輯
+    if (!canEditRoute) {
+        if (typeof isEditingMode !== 'undefined' && isEditingMode && typeof exitEditRouteMode === 'function') {
+            exitEditRouteMode();
+        }
         if (typeof isEditingRoute !== 'undefined' && isEditingRoute && typeof exitEditRouteMode === 'function') {
             exitEditRouteMode();
+        }
+    }
+    // 若原本正在審核待審路線但管理者權限被收回（降為 < 2），立即退出審核
+    if (!isRouteAdmin) {
+        if (typeof isReviewingPendingMode !== 'undefined' && isReviewingPendingMode && typeof closePendingReviewMode === 'function') {
+            closePendingReviewMode();
         }
         if (typeof currentReviewingPendingRoute !== 'undefined' && currentReviewingPendingRoute && typeof closePendingReviewMode === 'function') {
             closePendingReviewMode();
@@ -2218,7 +2315,7 @@ function syncRoutePermissionControlsUI() {
     }
 
     if (typeof setAdminModeUI === 'function') {
-        setAdminModeUI(hasRouteAuth);
+        setAdminModeUI(isRouteAdmin);
     }
 
     const historyModalEl = document.getElementById('historyModal');
@@ -2228,7 +2325,10 @@ function syncRoutePermissionControlsUI() {
 
     const cloudModalEl = document.getElementById('cloudRoutesModal');
     if (cloudModalEl && !cloudModalEl.classList.contains('hidden')) {
-        if (!hasRouteAuth && currentCloudModalTab === 'pending') {
+        if (!isRouteAdmin && typeof currentCloudTab !== 'undefined' && currentCloudTab === 'pending') {
+            currentCloudTab = 'shared';
+        }
+        if (!isRouteAdmin && typeof currentCloudModalTab !== 'undefined' && currentCloudModalTab === 'pending') {
             currentCloudModalTab = 'shared';
         }
         if (typeof renderCloudRoutesList === 'function') {
@@ -2342,6 +2442,7 @@ async function syncMyFleetUserRecordToCloud(options = {}) {
                 isApproved: defaultApproved,
                 blocked: false,
                 isBlocked: false,
+                routePermission: 0,
                 canManageRoute: false,
                 canEditCommunity: false,
                 canManageBuildings: false,

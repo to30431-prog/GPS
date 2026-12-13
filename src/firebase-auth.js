@@ -557,16 +557,21 @@ function isAdminModalSuppressedByNav() {
 function syncAdminCurrentRoleBadgeUI() {
     const badgeEl = document.getElementById('adminCurrentRoleBadge');
     const logoutBtn = document.getElementById('btnLogoutAdminRole');
-    const hasRouteAuth = Boolean(!isDeviceRestrictedByGatekeeper() && myCloudUserProfile && myCloudUserProfile.canManageRoute === true);
+    const routePermLevel = (typeof getCurrentUserRoutePermission === 'function')
+        ? getCurrentUserRoutePermission()
+        : (Boolean(!isDeviceRestrictedByGatekeeper() && myCloudUserProfile && myCloudUserProfile.canManageRoute === true) ? 2 : 0);
     const hasBldgAuth = Boolean(!isDeviceRestrictedByGatekeeper() && myCloudUserProfile && (myCloudUserProfile.canEditCommunity === true || myCloudUserProfile.canManageBuildings === true));
 
     if (badgeEl) {
         if (localUserPermissionRole === 'developer') {
             badgeEl.className = 'text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-500 text-white shadow-sm';
             badgeEl.textContent = '🛠️ 開發者模式（最高權限）';
-        } else if (hasRouteAuth) {
+        } else if (routePermLevel >= 2) {
             badgeEl.className = 'text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-indigo-600 text-white shadow-sm';
-            badgeEl.textContent = '🛡️ 路線管理員（路線＋社區授權）';
+            badgeEl.textContent = '🛡️ 授權路線管理者（路線＋社區）';
+        } else if (routePermLevel === 1) {
+            badgeEl.className = 'text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-800 border border-amber-300';
+            badgeEl.textContent = '✏️ 路線編輯員（可編輯／上傳待審區）';
         } else if (hasBldgAuth) {
             badgeEl.className = 'text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-300';
             badgeEl.textContent = '🏢 社區標註員（僅社區大樓授權）';
@@ -630,6 +635,7 @@ document.getElementById('btnVerifyAdminPassword')?.addEventListener('click', () 
                     isApproved: true,
                     blocked: false,
                     isBlocked: false,
+                    routePermission: 2,
                     canManageRoute: true,
                     canEditCommunity: true,
                     canManageBuildings: true,
@@ -828,11 +834,20 @@ function normalizeFleetUserRecord(devId, u, existingUser = null) {
         isApprovedVal = true;
     }
 
-    const canManageRouteVal = isBlockedVal
-        ? false
-        : (raw.canManageRoute !== undefined
-            ? Boolean(raw.canManageRoute)
-            : Boolean(base.canManageRoute));
+    const normRoutePerm = (val) => (typeof normalizeRoutePermission === 'function')
+        ? normalizeRoutePermission(val)
+        : (val === true ? 2 : (Number(val) === 2 ? 2 : (Number(val) === 1 ? 1 : 0)));
+
+    const routePermissionVal = isBlockedVal
+        ? 0
+        : (raw.routePermission !== undefined && raw.routePermission !== null
+            ? normRoutePerm(raw.routePermission)
+            : (raw.canManageRoute !== undefined
+                ? normRoutePerm(raw.canManageRoute)
+                : (base.routePermission !== undefined && base.routePermission !== null
+                    ? normRoutePerm(base.routePermission)
+                    : normRoutePerm(base.canManageRoute))));
+    const canManageRouteVal = (routePermissionVal >= 2);
 
     const canEditVal = isBlockedVal
         ? false
@@ -874,6 +889,7 @@ function normalizeFleetUserRecord(devId, u, existingUser = null) {
         isApproved: isApprovedVal,
         blocked: isBlockedVal,
         isBlocked: isBlockedVal,
+        routePermission: routePermissionVal,
         canManageRoute: canManageRouteVal,
         canEditCommunity: canEditVal,
         canManageBuildings: canEditVal,
@@ -1013,11 +1029,15 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
     userList.forEach(user => {
         const targetDeviceId = user.deviceId;
         const isSelf = (targetDeviceId === fleetDeviceId);
-        // 統一讀取與寫入完全相同的欄位（approved / blocked / canManageRoute / canEditCommunity / hiddenFromRadar / realName）
+        // 統一讀取與寫入完全相同的欄位（approved / blocked / routePermission / canManageRoute / canEditCommunity / hiddenFromRadar / realName）
         const isBlocked = Boolean(user.blocked !== undefined ? user.blocked : user.isBlocked);
         const isApproved = !isBlocked && (user.approved !== undefined ? Boolean(user.approved) : Boolean(user.isApproved));
         const isPending = !isApproved && !isBlocked;
-        const canManageRoute = !isBlocked && Boolean(user.canManageRoute);
+        const routePermLevel = isBlocked
+            ? 0
+            : (typeof getUserRoutePermissionLevel === 'function'
+                ? getUserRoutePermissionLevel(user)
+                : (user.canManageRoute ? 2 : 0));
         const canEditCommunity = !isBlocked && Boolean(
             user.canEditCommunity !== undefined ? user.canEditCommunity : user.canManageBuildings
         );
@@ -1147,6 +1167,7 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
                     isApproved: false,
                     blocked: true,
                     isBlocked: true,
+                    routePermission: 0,
                     canManageRoute: false,
                     canEditCommunity: false,
                     canManageBuildings: false
@@ -1162,15 +1183,24 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
         accessSwitchBtn.addEventListener('click', handleToggleApprovedAccess);
         accessCell.appendChild(accessSwitchBtn);
 
-        // 開關 2：「路線（路線管理含社區）」(控制 canManageRoute)
+        // 開關 2：「路線（三段式：0 灰一般隊員 → 1 黃路線編輯員 → 2 綠授權管理者）」(同步寫入 routePermission 與 canManageRoute)
         const routeCell = document.createElement('div');
         routeCell.className = 'w-[28px] flex items-center justify-center';
         const routeSwitchBtn = document.createElement('button');
         routeSwitchBtn.type = 'button';
-        routeSwitchBtn.title = '路線管理（含社區）';
-        routeSwitchBtn.setAttribute('role', 'switch');
-        routeSwitchBtn.setAttribute('aria-checked', canManageRoute ? 'true' : 'false');
-        routeSwitchBtn.className = `admin-user-toggle-switch ${canManageRoute ? 'is-on' : 'is-off'}`;
+        const routeLevelMeta = routePermLevel === 2
+            ? { cls: 'is-on', label: '授權路線管理者（完整編輯／直發正式庫／審核／刪除）', short: '管理' }
+            : (routePermLevel === 1
+                ? { cls: 'is-mid', label: '路線編輯員（可編輯本機路線／僅可上傳待審區）', short: '編輯' }
+                : { cls: 'is-off', label: '一般隊員（僅瀏覽與導航）', short: '唯讀' });
+        routeSwitchBtn.title = `路線權限：${routeLevelMeta.label}（點擊切換下一段）`;
+        routeSwitchBtn.setAttribute('role', 'slider');
+        routeSwitchBtn.setAttribute('aria-label', `路線權限：${routeLevelMeta.short}`);
+        routeSwitchBtn.setAttribute('aria-valuemin', '0');
+        routeSwitchBtn.setAttribute('aria-valuemax', '2');
+        routeSwitchBtn.setAttribute('aria-valuenow', String(routePermLevel));
+        routeSwitchBtn.setAttribute('aria-valuetext', routeLevelMeta.label);
+        routeSwitchBtn.className = `admin-user-toggle-switch ${routeLevelMeta.cls}`;
         routeSwitchBtn.style.transform = 'scale(0.58)';
         routeSwitchBtn.innerHTML = `<span class="admin-user-toggle-knob"></span>`;
 
@@ -1180,13 +1210,15 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
             routeSwitchBtn.disabled = true;
             try { navigator.vibrate?.(25); } catch (err) {}
 
-            const nextRouteState = !canManageRoute;
+            // 三段式循環：0（灰）→ 1（黃）→ 2（綠）→ 0（灰）
+            const nextRouteLevel = (routePermLevel + 1) % 3;
             const patchPayload = {
-                canManageRoute: Boolean(nextRouteState),
+                routePermission: nextRouteLevel,
+                canManageRoute: nextRouteLevel >= 2,
                 updatedAt: Date.now()
             };
-            // 若開啟路線管理員權限時該帳號原本被封鎖或未核准，一併設為准許使用
-            if (nextRouteState && (!isApproved || isBlocked)) {
+            // 若升階為路線編輯員(1)或授權管理者(2)時該帳號原本被封鎖或未核准，一併設為准許使用
+            if (nextRouteLevel > 0 && (!isApproved || isBlocked)) {
                 patchPayload.approved = true;
                 patchPayload.isApproved = true;
                 patchPayload.blocked = false;
@@ -1195,12 +1227,14 @@ function renderAdminFleetUsersCardsFromMap(mergedMap) {
 
             const ok = await updateCloudFleetUserFields(targetDeviceId, patchPayload);
             if (ok) {
-                showAdminUserActionToast(
-                    nextRouteState
-                        ? `🛡️ 已授權「${annotatedRealName || user.displayName}」路線管理員（含社區）`
-                        : `🔒 已收回「${annotatedRealName || user.displayName}」路線管理員權限`,
-                    nextRouteState ? 'success' : 'info'
-                );
+                const targetName = annotatedRealName || user.displayName;
+                if (nextRouteLevel === 1) {
+                    showAdminUserActionToast(`✏️ 已設「${targetName}」為路線編輯員（黃：可編輯／上傳待審區）`, 'info');
+                } else if (nextRouteLevel === 2) {
+                    showAdminUserActionToast(`🛡️ 已授權「${targetName}」授權路線管理者（綠：完整權限）`, 'success');
+                } else {
+                    showAdminUserActionToast(`🔒 已將「${targetName}」切回一般隊員（灰：僅瀏覽導航）`, 'info');
+                }
             }
         };
         routeSwitchBtn.addEventListener('click', handleToggleRouteManagerAuth);
@@ -1549,8 +1583,13 @@ async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
                     if (liveName && (!mergedMap[devId].displayName || mergedMap[devId].displayName === '未命名隊員' || mergedMap[devId].displayName === '車隊隊員')) {
                         mergedMap[devId].displayName = liveName;
                     }
-                    if (liveInfo.canManageRoute !== undefined && rawUsers?.[devId]?.canManageRoute === undefined) {
-                        mergedMap[devId].canManageRoute = !mergedMap[devId].blocked && Boolean(liveInfo.canManageRoute);
+                    const hasRawRoutePerm = rawUsers?.[devId]?.routePermission !== undefined || rawUsers?.[devId]?.canManageRoute !== undefined;
+                    if (!hasRawRoutePerm && (liveInfo.routePermission !== undefined || liveInfo.canManageRoute !== undefined)) {
+                        const liveRouteLvl = mergedMap[devId].blocked
+                            ? 0
+                            : (typeof getUserRoutePermissionLevel === 'function' ? getUserRoutePermissionLevel(liveInfo) : (liveInfo.canManageRoute ? 2 : 0));
+                        mergedMap[devId].routePermission = liveRouteLvl;
+                        mergedMap[devId].canManageRoute = (liveRouteLvl >= 2);
                     }
                     if (liveInfo.canEditCommunity !== undefined && rawUsers?.[devId]?.canEditCommunity === undefined) {
                         const canEditFromLive = !mergedMap[devId].blocked && Boolean(liveInfo.canEditCommunity);
@@ -1558,7 +1597,9 @@ async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
                         mergedMap[devId].canManageBuildings = canEditFromLive;
                     }
                 } else {
-                    const liveCanRoute = Boolean(liveInfo.canManageRoute);
+                    const liveRouteLvl = (typeof getUserRoutePermissionLevel === 'function')
+                        ? getUserRoutePermissionLevel(liveInfo)
+                        : (liveInfo.canManageRoute ? 2 : 0);
                     const liveCanEdit = Boolean(liveInfo.canEditCommunity !== undefined ? liveInfo.canEditCommunity : liveInfo.canManageBuildings);
                     const liveBlocked = Boolean(liveInfo.blocked !== undefined ? liveInfo.blocked : liveInfo.isBlocked);
                     const liveApproved = liveBlocked ? false : (liveInfo.approved !== undefined ? Boolean(liveInfo.approved) : (liveInfo.isApproved !== undefined ? Boolean(liveInfo.isApproved) : true));
@@ -1571,7 +1612,8 @@ async function fetchAndRenderAdminFleetUsersList(forceRefresh = false) {
                         isApproved: liveApproved,
                         blocked: liveBlocked,
                         isBlocked: liveBlocked,
-                        canManageRoute: liveBlocked ? false : liveCanRoute,
+                        routePermission: liveBlocked ? 0 : liveRouteLvl,
+                        canManageRoute: liveBlocked ? false : (liveRouteLvl >= 2),
                         canEditCommunity: liveBlocked ? false : liveCanEdit,
                         canManageBuildings: liveBlocked ? false : liveCanEdit,
                         lastSeen: liveTs || now,
@@ -1674,8 +1716,13 @@ async function updateCloudFleetUserFields(targetDeviceId, patchFields) {
         syncedPatch.realName = nameVal;
         syncedPatch.originalName = nameVal;
     }
-    if (patchFields.canManageRoute !== undefined) {
-        syncedPatch.canManageRoute = Boolean(patchFields.canManageRoute);
+    if (patchFields.routePermission !== undefined || patchFields.canManageRoute !== undefined) {
+        const rawPerm = (patchFields.routePermission !== undefined) ? patchFields.routePermission : patchFields.canManageRoute;
+        const normLvl = (typeof normalizeRoutePermission === 'function')
+            ? normalizeRoutePermission(rawPerm)
+            : (rawPerm === true ? 2 : (Number(rawPerm) === 2 ? 2 : (Number(rawPerm) === 1 ? 1 : 0)));
+        syncedPatch.routePermission = normLvl;
+        syncedPatch.canManageRoute = (normLvl >= 2);
     }
     if (patchFields.canEditCommunity !== undefined || patchFields.canManageBuildings !== undefined) {
         const val = Boolean(patchFields.canEditCommunity !== undefined ? patchFields.canEditCommunity : patchFields.canManageBuildings);
@@ -1746,6 +1793,9 @@ async function updateCloudFleetUserFields(targetDeviceId, patchFields) {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                    routePermission: (typeof getUserRoutePermissionLevel === 'function')
+                        ? getUserRoutePermissionLevel(allCloudFleetUsersMap[targetDeviceId])
+                        : (allCloudFleetUsersMap[targetDeviceId].canManageRoute ? 2 : 0),
                     canManageRoute: Boolean(allCloudFleetUsersMap[targetDeviceId].canManageRoute),
                     canEditCommunity: Boolean(allCloudFleetUsersMap[targetDeviceId].canEditCommunity),
                     canManageBuildings: Boolean(allCloudFleetUsersMap[targetDeviceId].canEditCommunity),

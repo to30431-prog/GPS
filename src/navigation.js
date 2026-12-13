@@ -1925,6 +1925,149 @@ function updateTacticalSnapBackBtnUI(mode = 'normal', remainSec = 0) {
     }
 }
 
+// 🏎️ 遵循導航左下角即時車速計算與顯示（優先採用 GPS coords.speed，缺失時以相鄰有效定位點距離/時間推算並防呆過濾飄移）
+const NAV_SPEED_MAX_VALID_KMH = 140;
+const NAV_SPEED_MIN_DT_SEC = 0.4;
+const NAV_SPEED_MAX_DT_SEC = 15;
+const NAV_SPEED_STATIONARY_DIST_M = 2.0;
+const NAV_SPEED_STALE_SIGNAL_MS = 12000;
+
+const navSpeedState = {
+    lastValidLat: null,
+    lastValidLng: null,
+    lastValidTimestampMs: 0,
+    lastDisplayedKmh: null,
+    lastUpdateWallMs: 0,
+    staleTimerId: null
+};
+
+function renderNavSpeedBadge(speedKmh) {
+    const badge = document.getElementById('navSpeedBadge');
+    const valueEl = document.getElementById('navSpeedValue');
+    if (!badge || !valueEl) return;
+    if (typeof speedKmh !== 'number' || !Number.isFinite(speedKmh) || speedKmh < 0) {
+        valueEl.textContent = '--';
+        badge.classList.add('is-idle');
+        return;
+    }
+    const rounded = Math.max(0, Math.round(speedKmh));
+    valueEl.textContent = String(rounded);
+    badge.classList.toggle('is-idle', rounded === 0);
+}
+
+function resetNavSpeedState() {
+    if (navSpeedState.staleTimerId !== null) {
+        clearInterval(navSpeedState.staleTimerId);
+        navSpeedState.staleTimerId = null;
+    }
+    navSpeedState.lastValidLat = null;
+    navSpeedState.lastValidLng = null;
+    navSpeedState.lastValidTimestampMs = 0;
+    navSpeedState.lastDisplayedKmh = null;
+    navSpeedState.lastUpdateWallMs = 0;
+}
+
+function showNavSpeedBadge() {
+    resetNavSpeedState();
+    const badge = document.getElementById('navSpeedBadge');
+    if (!badge) return;
+    renderNavSpeedBadge(null);
+    badge.classList.remove('hidden');
+    navSpeedState.staleTimerId = setInterval(() => {
+        const stopBtn = document.getElementById('tacticalStopBtn');
+        if (stopBtn && stopBtn.classList.contains('hidden')) {
+            hideNavSpeedBadge();
+            return;
+        }
+        if (navSpeedState.lastUpdateWallMs > 0 && (Date.now() - navSpeedState.lastUpdateWallMs) > NAV_SPEED_STALE_SIGNAL_MS) {
+            navSpeedState.lastDisplayedKmh = null;
+            renderNavSpeedBadge(null);
+        }
+    }, 3000);
+}
+
+function hideNavSpeedBadge() {
+    resetNavSpeedState();
+    const badge = document.getElementById('navSpeedBadge');
+    if (!badge) return;
+    badge.classList.add('hidden');
+    renderNavSpeedBadge(null);
+}
+
+function updateNavSpeedFromGpsPosition(pos, filtered) {
+    if (!pos || !pos.coords) return;
+    const badge = document.getElementById('navSpeedBadge');
+    if (!badge || badge.classList.contains('hidden')) return;
+
+    const accuracy = pos.coords.accuracy;
+    if (typeof accuracy === 'number' && Number.isFinite(accuracy) && accuracy > 50) {
+        return;
+    }
+
+    const lat = Number(pos.coords.latitude);
+    const lng = Number(pos.coords.longitude);
+    const hasValidCoords = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+    const rawTs = (typeof pos.timestamp === 'number' && Number.isFinite(pos.timestamp) && pos.timestamp > 0)
+        ? pos.timestamp
+        : Date.now();
+    const configuredMaxKmh = Number(typeof systemNavConfig !== 'undefined' ? systemNavConfig?.maxSpeedKmh : NaN);
+    const maxValidKmh = Number.isFinite(configuredMaxKmh) && configuredMaxKmh >= 60
+        ? Math.min(configuredMaxKmh, 160)
+        : NAV_SPEED_MAX_VALID_KMH;
+
+    let computedKmh = null;
+    let isSpikeRejected = false;
+
+    const rawHardwareSpeed = pos.coords.speed;
+    const hasHardwareSpeed = typeof rawHardwareSpeed === 'number' && Number.isFinite(rawHardwareSpeed) && rawHardwareSpeed >= 0;
+
+    if (hasHardwareSpeed) {
+        const hardwareKmh = rawHardwareSpeed * 3.6;
+        if (hardwareKmh <= maxValidKmh) {
+            if (filtered && filtered.isStationary && hardwareKmh < 2.5) {
+                computedKmh = 0;
+            } else {
+                computedKmh = Math.round(hardwareKmh);
+            }
+        } else {
+            isSpikeRejected = true;
+        }
+    } else if (hasValidCoords) {
+        if (navSpeedState.lastValidLat !== null && navSpeedState.lastValidLng !== null && navSpeedState.lastValidTimestampMs > 0) {
+            const dtSec = (rawTs - navSpeedState.lastValidTimestampMs) / 1000;
+            if (dtSec >= NAV_SPEED_MIN_DT_SEC && dtSec <= NAV_SPEED_MAX_DT_SEC) {
+                const distMeters = getDistanceKm(navSpeedState.lastValidLng, navSpeedState.lastValidLat, lng, lat) * 1000;
+                if (Number.isFinite(distMeters) && distMeters >= 0) {
+                    const fallbackKmh = (distMeters / dtSec) * 3.6;
+                    if (fallbackKmh > maxValidKmh) {
+                        isSpikeRejected = true;
+                    } else if (distMeters < NAV_SPEED_STATIONARY_DIST_M || fallbackKmh < 2.0 || (filtered && filtered.isStationary && fallbackKmh < 3.0)) {
+                        computedKmh = 0;
+                    } else {
+                        computedKmh = Math.round(fallbackKmh);
+                    }
+                }
+            } else if (dtSec > NAV_SPEED_MAX_DT_SEC) {
+                computedKmh = 0;
+            }
+        } else {
+            computedKmh = 0;
+        }
+    }
+
+    if (hasValidCoords && !isSpikeRejected) {
+        navSpeedState.lastValidLat = lat;
+        navSpeedState.lastValidLng = lng;
+        navSpeedState.lastValidTimestampMs = rawTs;
+    }
+
+    if (computedKmh !== null && Number.isFinite(computedKmh) && computedKmh >= 0) {
+        navSpeedState.lastDisplayedKmh = computedKmh;
+        navSpeedState.lastUpdateWallMs = Date.now();
+        renderNavSpeedBadge(computedKmh);
+    }
+}
+
 function ensureFollowDirectionArrowsLayer() {
     if (!map || !map.isStyleLoaded?.()) return false;
     try {
@@ -2033,8 +2176,9 @@ document.getElementById('startFollowBtn').onclick = async () => {
         document.getElementById('furnitureLeftConnectControls')?.classList.add('hidden');
         document.getElementById('topBackBtn')?.classList.add('hidden');
     }
-    // 顯示右下角的獨立結束按鈕、左下角的一鍵標記黃色注意點按鈕與省電導航切換鈕
+    // 顯示右下角的獨立結束按鈕、左下角的一鍵標記黃色注意點按鈕、即時車速徽章與省電導航切換鈕
     document.getElementById('tacticalStopBtn').classList.remove('hidden');
+    showNavSpeedBadge();
     window.isEcoFollowNavActive = Boolean(isEcoFollowNavEnabled);
     syncEcoFollowNavButtonUI();
     if (!window.isFurnitureNavOrReplayActive) {
@@ -2505,6 +2649,8 @@ document.getElementById('startFollowBtn').onclick = async () => {
         markGpsUpdateReceived();
         const filtered = processFilteredGpsPosition(pos);
         if (!filtered) return; // 剔除 accuracy > 45m 低精度與 > 160km/h 衛星反射瞬移
+
+        updateNavSpeedFromGpsPosition(pos, filtered);
 
         const lng = filtered.lng, lat = filtered.lat;
         lastRawFollowGpsLngLat = [lng, lat];
@@ -3309,10 +3455,11 @@ const endFollowAction = () => {
     window.activeFollowMappedEvents = null;
     if (typeof closeQuickNavAlertModal === 'function') closeQuickNavAlertModal();
     document.getElementById('tacticalTimePanel').classList.add('hidden');
-    // 隱藏右下角的獨立結束按鈕與左下角的一鍵標記按鈕
+    // 隱藏右下角的獨立結束按鈕與左下角的一鍵標記按鈕、即時車速徽章
     document.getElementById('tacticalStopBtn').classList.add('hidden');
     document.getElementById('tacticalQuickAlertBtn')?.classList.add('hidden');
     document.getElementById('tacticalEcoNavBtn')?.classList.add('hidden');
+    hideNavSpeedBadge();
     window.isEcoFollowNavActive = false;
     document.getElementById('musicAlertBanner').classList.add('hidden');
     document.getElementById('offRouteWarning').classList.add('hidden');

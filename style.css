@@ -2165,7 +2165,7 @@ body[data-theme="night"] #fleetUserBadgeBtn {
     box-shadow: 0 4px 10px rgba(0, 0, 0, 0.28);
 }
 
-/* 🔋↩️ 導航左下控制垂直群組（省電開關置於進度回退正上方，固定 gap: 10px 並保留手機底部安全距離） */
+/* 🏎️🔋↩️ 導航左下控制垂直群組（即時車速置於最上方，省電開關與進度回退依序向下，固定 gap: 10px 並保留手機底部安全距離） */
 .tactical-nav-left-dock {
     position: fixed;
     left: 1rem;
@@ -2176,6 +2176,55 @@ body[data-theme="night"] #fleetUserBadgeBtn {
     align-items: flex-start;
     gap: 10px;
     pointer-events: none;
+}
+.nav-speed-badge {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 3px;
+    min-width: 74px;
+    max-width: 102px;
+    padding: 5px 10px;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.88);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(255, 255, 255, 0.78);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+    color: #ffffff;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    white-space: nowrap;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+}
+.nav-speed-badge.hidden {
+    display: none;
+}
+.nav-speed-value {
+    font-size: 18px;
+    font-weight: 900;
+    letter-spacing: -0.02em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: #38bdf8;
+}
+.nav-speed-badge.is-idle .nav-speed-value {
+    color: #e2e8f0;
+}
+.nav-speed-unit {
+    font-size: 10px;
+    font-weight: 800;
+    color: rgba(226, 232, 240, 0.9);
+    letter-spacing: 0.01em;
+}
+@media (max-height: 760px) {
+    .route-progress-hud {
+        top: 43%;
+    }
+    .route-progress-hud-track-wrap {
+        height: clamp(104px, 24vh, 170px);
+    }
 }
 #tacticalSnapBackBtn {
     bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px)) !important;

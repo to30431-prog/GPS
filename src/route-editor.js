@@ -40,7 +40,15 @@ if (musicToggleBtn) {
         renderMusicButtonState();
         vibrate(25);
         const evtType = musicActive ? 'on' : 'off';
-        musicEvents.push({ type: evtType, lng: lastKnownLngLat[0], lat: lastKnownLngLat[1], bearing: currentHeading });
+        const lockedPtIdx = Math.max(0, routePoints.length - 1);
+        musicEvents.push({
+            type: evtType,
+            lng: lastKnownLngLat[0],
+            lat: lastKnownLngLat[1],
+            ptIdx: lockedPtIdx,
+            pointIndex: lockedPtIdx,
+            bearing: currentHeading
+        });
 
         const badgeHtml = musicActive
             ? `<div class="music-marker music-on-pin"><i class="fa-solid fa-music"></i> 開音樂</div>`
@@ -1370,9 +1378,9 @@ function renderRouteMarkers(route) {
         const evIdx = getEventBoundPointIndex(ev, pts.length);
         const renderLngLat = resolveVisualLngLatForPoint(pts, visualPts, evIdx, ev.lng, ev.lat);
         if (ev.type === 'on') {
-            addPinMarker(renderLngLat, `<div class="music-marker music-on-pin"><i class="fa-solid fa-music"></i> 開</div>`, { rawLngLat: [ev.lng, ev.lat] });
+            addPinMarker(renderLngLat, `<div class="music-marker music-on-pin"><i class="fa-solid fa-music"></i> 開</div>`, { rawLngLat: [ev.lng, ev.lat], ptIdx: evIdx });
         } else if (ev.type === 'off') {
-            addPinMarker(renderLngLat, `<div class="music-marker music-off-pin"><i class="fa-solid fa-volume-xmark"></i> 關</div>`, { rawLngLat: [ev.lng, ev.lat] });
+            addPinMarker(renderLngLat, `<div class="music-marker music-off-pin"><i class="fa-solid fa-volume-xmark"></i> 關</div>`, { rawLngLat: [ev.lng, ev.lat], ptIdx: evIdx });
         } else if (ev.type === 'alert') {
             const stackKey = evIdx >= 0 ? `idx_${evIdx}` : `${Number(ev.lng).toFixed(5)},${Number(ev.lat).toFixed(5)}`;
             const stackIdx = alertStackCountByKey.get(stackKey) || 0;
@@ -3134,15 +3142,25 @@ document.getElementById('btnEditorAutoChain')?.addEventListener('click', (e) => 
 });
 
 // 🛡️ 依既有標記（時刻站牌 / 黃色提醒點 / 音樂事件）原始經緯度重新匹配最近節點索引，避免點數增減造成標記飄移
-function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTrimmedOutliers = false, affectedStartIdx = 1, affectedEndIdx = -1) {
+function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTrimmedOutliers = false, affectedStartIdx = 1, affectedEndIdx = -1, mutationMeta = null) {
     if (!route || !Array.isArray(route.points) || route.points.length === 0) return;
     const pts = route.points;
+    const hasDeleteMeta = Boolean(mutationMeta && typeof mutationMeta.deletedIdx === 'number' && mutationMeta.deletedIdx >= 0);
+    const deletedIdx = hasDeleteMeta ? mutationMeta.deletedIdx : -1;
+    const insertedCount = hasDeleteMeta ? (Number(mutationMeta.insertedCount) || 0) : 0;
+    const idxDeltaAfterDelete = insertedCount - 1;
+    const prevPtsLen = (mutationMeta && typeof mutationMeta.prevPtsLen === 'number' && mutationMeta.prevPtsLen > 1)
+        ? mutationMeta.prevPtsLen
+        : pts.length;
+    const prevDenominator = Math.max(1, prevPtsLen - 1);
+    const EXACT_COORD_EPS = 1e-6;
 
     const stopsToRestore = Array.isArray(preservedStops)
         ? preservedStops
         : pts.reduce((acc, p, idx) => {
             if (p && p.is_stop) {
                 acc.push({
+                    origIdx: idx,
                     lng: p.lng,
                     lat: p.lat,
                     stop_name: p.stop_name,
@@ -3180,7 +3198,7 @@ function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTr
     }
     route.distance = totalDistKm.toFixed(2);
 
-    // 2. 依原始經緯度重新匹配時刻站牌 (is_stop) 至最近節點（優先精準座標配對，次採相對進度加權防對向誤吸）
+    // 2. 保留未受影響之時刻站牌 (is_stop) 原始節點；僅在站牌剛好位於被刪／重畫節點時才重新吸附
     pts.forEach(p => {
         delete p.is_stop;
         delete p.stop_name;
@@ -3192,12 +3210,26 @@ function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTr
             const stRatio = (typeof st._origProgressRatio === 'number' && Number.isFinite(st._origProgressRatio))
                 ? st._origProgressRatio
                 : null;
-            const snapped = (typeof findNearestRoutePointIndexForReminder === 'function')
-                ? findNearestRoutePointIndexForReminder(pts, st.lng, st.lat, -1, stRatio)
-                : null;
-            if (!snapped) return;
-            if (dropTrimmedOutliers && snapped.distMeters > 55) return;
-            const bestIdx = snapped.idx;
+            let bestIdx = -1;
+            if (hasDeleteMeta && typeof st.origIdx === 'number' && st.origIdx >= 0 && st.origIdx !== deletedIdx) {
+                const mappedIdx = st.origIdx < deletedIdx ? st.origIdx : (st.origIdx + idxDeltaAfterDelete);
+                if (
+                    mappedIdx >= 0 &&
+                    mappedIdx < pts.length &&
+                    Math.abs(pts[mappedIdx].lng - st.lng) < EXACT_COORD_EPS &&
+                    Math.abs(pts[mappedIdx].lat - st.lat) < EXACT_COORD_EPS
+                ) {
+                    bestIdx = mappedIdx;
+                }
+            }
+            if (bestIdx < 0) {
+                const snapped = (typeof findNearestRoutePointIndexForReminder === 'function')
+                    ? findNearestRoutePointIndexForReminder(pts, st.lng, st.lat, -1, stRatio)
+                    : null;
+                if (!snapped) return;
+                if (dropTrimmedOutliers && snapped.distMeters > 55) return;
+                bestIdx = snapped.idx;
+            }
             pts[bestIdx].is_stop = true;
             pts[bestIdx].stop_name = st.stop_name;
             pts[bestIdx].scheduled_time = st.scheduled_time;
@@ -3207,28 +3239,43 @@ function rebindRouteMarkersByOriginalCoords(route, preservedStops = null, dropTr
         });
     }
 
-    // 3. 依原始經緯度重新匹配黃色提醒點 (alert) 之最近節點索引（優先精準座標 0 誤差配對，次採相對進度加權防對向誤吸）
+    // 3. 保留未受影響之黃色提醒點 (alert) 精準索引；刪點時以刪前長度換算比例防錯位與跨趟誤吸
     const updatedAlerts = [];
     (route.events || []).forEach(ev => {
         if (!ev || ev.type !== 'alert') return;
-        const prevIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < pts.length)
+        const prevIdx = (typeof ev.pointIndex === 'number' && ev.pointIndex >= 0 && ev.pointIndex < prevPtsLen)
             ? ev.pointIndex
-            : ((typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < pts.length) ? ev.ptIdx : -1);
+            : ((typeof ev.ptIdx === 'number' && ev.ptIdx >= 0 && ev.ptIdx < prevPtsLen) ? ev.ptIdx : -1);
         const origLng = Number(ev.lng);
         const origLat = Number(ev.lat);
-        const targetLng = Number.isFinite(origLng) ? origLng : (prevIdx >= 0 ? pts[prevIdx].lng : NaN);
-        const targetLat = Number.isFinite(origLat) ? origLat : (prevIdx >= 0 ? pts[prevIdx].lat : NaN);
+        const safeFallbackIdx = (prevIdx >= 0 && prevIdx < pts.length) ? prevIdx : -1;
+        const targetLng = Number.isFinite(origLng) ? origLng : (safeFallbackIdx >= 0 ? pts[safeFallbackIdx].lng : NaN);
+        const targetLat = Number.isFinite(origLat) ? origLat : (safeFallbackIdx >= 0 ? pts[safeFallbackIdx].lat : NaN);
         if (!Number.isFinite(targetLng) || !Number.isFinite(targetLat)) return;
         const preferredRatio = (typeof ev._origProgressRatio === 'number' && Number.isFinite(ev._origProgressRatio))
             ? ev._origProgressRatio
-            : (prevIdx >= 0 ? (prevIdx / Math.max(1, pts.length - 1)) : null);
-        const snapped = (typeof findNearestRoutePointIndexForReminder === 'function')
-            ? findNearestRoutePointIndexForReminder(pts, targetLng, targetLat, -1, preferredRatio)
-            : null;
-        if (!snapped) return;
-        const bestIdx = snapped.idx;
-        const distMeters = snapped.distMeters;
-        if (dropTrimmedOutliers && distMeters > 55) return;
+            : (prevIdx >= 0 ? (prevIdx / prevDenominator) : null);
+
+        let bestIdx = -1;
+        if (hasDeleteMeta && prevIdx >= 0 && prevIdx !== deletedIdx) {
+            const mappedIdx = prevIdx < deletedIdx ? prevIdx : (prevIdx + idxDeltaAfterDelete);
+            if (
+                mappedIdx >= 0 &&
+                mappedIdx < pts.length &&
+                Math.abs(pts[mappedIdx].lng - targetLng) < EXACT_COORD_EPS &&
+                Math.abs(pts[mappedIdx].lat - targetLat) < EXACT_COORD_EPS
+            ) {
+                bestIdx = mappedIdx;
+            }
+        }
+        if (bestIdx < 0) {
+            const snapped = (typeof findNearestRoutePointIndexForReminder === 'function')
+                ? findNearestRoutePointIndexForReminder(pts, targetLng, targetLat, -1, preferredRatio)
+                : null;
+            if (!snapped) return;
+            if (dropTrimmedOutliers && snapped.distMeters > 55) return;
+            bestIdx = snapped.idx;
+        }
         const nextEv = {
             ...ev,
             lng: pts[bestIdx].lng,
@@ -3984,16 +4031,23 @@ async function executeDeleteSingleSelectedNode() {
 
     pushEditUndoSnapshot(route);
 
+    const prevPtsLen = pts.length;
+    const removedWasSegmentStart = Boolean(pts[delIdx] && pts[delIdx].isSegmentStart);
+    const removedSegWeekdays = Array.isArray(pts[delIdx]?.segmentWeekdays)
+        ? [...pts[delIdx].segmentWeekdays]
+        : null;
+
     const preservedStops = pts.reduce((acc, p, idx) => {
         if (p && p.is_stop) {
             acc.push({
+                origIdx: idx,
                 lng: p.lng,
                 lat: p.lat,
                 stop_name: p.stop_name,
                 scheduled_time: p.scheduled_time,
                 _origProgressRatio: (typeof p._origProgressRatio === 'number' && Number.isFinite(p._origProgressRatio))
                     ? p._origProgressRatio
-                    : (idx / Math.max(1, pts.length - 1))
+                    : (idx / Math.max(1, prevPtsLen - 1))
             });
         }
         return acc;
@@ -4007,6 +4061,25 @@ async function executeDeleteSingleSelectedNode() {
         !pts[delIdx].isSegmentStart &&
         !pts[delIdx + 1].isSegmentStart
     );
+
+    const shiftDaySegmentsAfterNodeDelete = (insertedCnt) => {
+        if (!Array.isArray(route.daySegments) || route.daySegments.length === 0) return;
+        const delta = insertedCnt - 1;
+        const maxValidIdx = Math.max(0, route.points.length - 1);
+        route.daySegments = route.daySegments
+            .map(seg => {
+                if (!seg || typeof seg.startIdx !== 'number' || typeof seg.endIdx !== 'number') return null;
+                let s = seg.startIdx;
+                let e = seg.endIdx;
+                if (s > delIdx) s += delta;
+                if (e >= delIdx) e += delta;
+                s = Math.min(Math.max(0, s), maxValidIdx);
+                e = Math.min(Math.max(0, e), maxValidIdx);
+                if (e <= s) return null;
+                return { ...seg, startIdx: s, endIdx: e };
+            })
+            .filter(Boolean);
+    };
 
     if (canBridgeWithOsrm) {
         const reqSeq = ++editorLocalSnapRequestSeq;
@@ -4033,13 +4106,36 @@ async function executeDeleteSingleSelectedNode() {
 
         // 嚴格凍結 0..i-1 與 i+1..終點，僅替換被刪除的單一節點區間
         route.points = [...pts.slice(0, delIdx), ...bridgeMidPts, ...pts.slice(delIdx + 1)];
+        shiftDaySegmentsAfterNodeDelete(bridgeMidPts.length);
         selectedEditNodeIdx = Math.min(delIdx, route.points.length - 1);
-        rebindRouteMarkersByOriginalCoords(route, preservedStops, true, Math.max(1, delIdx), delIdx + bridgeMidPts.length + 1);
+        rebindRouteMarkersByOriginalCoords(
+            route,
+            preservedStops,
+            true,
+            Math.max(1, delIdx),
+            delIdx + bridgeMidPts.length + 1,
+            { deletedIdx: delIdx, prevPtsLen, insertedCount: bridgeMidPts.length }
+        );
     } else {
         // 純手動直線模式（或首尾／斷點處）：僅移除第 i 點，0..i-1 與 i+1..終點座標完全凍結
         pts.splice(delIdx, 1);
+        // 若被刪節點為獨立分段起點且後方仍有節點，將 isSegmentStart 傳遞給下一個保留節點避免兩段硬連成直線
+        if (removedWasSegmentStart && delIdx > 0 && delIdx < pts.length && pts[delIdx]) {
+            pts[delIdx].isSegmentStart = true;
+            if (removedSegWeekdays && !Array.isArray(pts[delIdx].segmentWeekdays)) {
+                pts[delIdx].segmentWeekdays = removedSegWeekdays;
+            }
+        }
+        shiftDaySegmentsAfterNodeDelete(0);
         selectedEditNodeIdx = Math.min(delIdx, pts.length - 1);
-        rebindRouteMarkersByOriginalCoords(route, preservedStops, true, Math.max(1, delIdx), delIdx + 1);
+        rebindRouteMarkersByOriginalCoords(
+            route,
+            preservedStops,
+            true,
+            Math.max(1, delIdx),
+            delIdx + 1,
+            { deletedIdx: delIdx, prevPtsLen, insertedCount: 0 }
+        );
     }
 
     vibrate(35);

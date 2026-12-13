@@ -3386,8 +3386,8 @@ document.getElementById('startFollowBtn').onclick = async () => {
             }
         }
 
-        // 🔊 遵循路線提醒點雙重防呆觸發（半徑 >= 35~45m 容錯 OR 路線進度越過提醒點），即便 GPS 飄移仍必定觸發不漏接
-        if (minDist <= 85) {
+        // 🔊 遵循路線提醒點雙重防呆觸發（半徑容錯＋順向比對 OR 路線進度越過追趕補報），放寬瞬時偏移與推進補判避免漏接
+        if (minDist <= 120 || currentTrackIndex > prevTrackIndex) {
             evaluateVoiceMarkersWithProgress({
                 events: mappedEvents,
                 pts,

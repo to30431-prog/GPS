@@ -2619,12 +2619,15 @@ const VoiceQueue = {
     recentHistory: new Map(),
     _watchdogTimer: null,
 
-    enqueue(text) {
+    enqueue(text, options = {}) {
         if (!isVoiceEnabled || !text) return;
         const cleanText = String(text).trim();
         if (!cleanText) return;
 
-        // 3 秒內相同文字防重複鎖（Debounce），避免 GPS 漂移重複播報同一句
+        const priority = (options && options.priority === 'high') ? 'high' : 'normal';
+        const bypassDebounce = Boolean(options && options.bypassDebounce);
+
+        // 3 秒內相同文字防重複鎖（Debounce），高優先級關鍵提醒（如音樂開關）可略過防抖避免漏報
         const now = Date.now();
         for (const [k, ts] of this.recentHistory.entries()) {
             if (now - ts >= this.debounceMs) {
@@ -2632,15 +2635,20 @@ const VoiceQueue = {
             }
         }
         const lastTime = this.recentHistory.get(cleanText);
-        if (lastTime && (now - lastTime) < this.debounceMs) {
+        if (!bypassDebounce && lastTime && (now - lastTime) < this.debounceMs) {
             return;
         }
         this.recentHistory.set(cleanText, now);
 
-        // 將觸發的語音依序加入 FIFO 佇列；上限 4 句，超過時自動丟棄最舊的一句
-        this.queue.push(cleanText);
+        // 將觸發的語音加入 FIFO 佇列；上限 4 句，滿載時優先淘汰最舊的一般語音，保護高優先級提醒不被擠掉
+        this.queue.push({ text: cleanText, priority, retries: 0 });
         while (this.queue.length > this.maxSize) {
-            this.queue.shift();
+            const normalDropIdx = this.queue.findIndex(item => item && item.priority !== 'high');
+            if (normalDropIdx >= 0) {
+                this.queue.splice(normalDropIdx, 1);
+            } else {
+                this.queue.shift();
+            }
         }
 
         this.processNext();
@@ -2653,7 +2661,11 @@ const VoiceQueue = {
         }
         if (this.isSpeaking || this.queue.length === 0) return;
 
-        const nextText = this.queue.shift();
+        const rawItem = this.queue.shift();
+        const queueItem = (typeof rawItem === 'string')
+            ? { text: rawItem, priority: 'normal', retries: 0 }
+            : rawItem;
+        const nextText = queueItem && queueItem.text ? queueItem.text : '';
         if (!nextText) return;
 
         // 若環境不支援 speechSynthesis 或無可用中文語音包，自動改用 Web Audio 清脆提示音效作為備援
@@ -2728,6 +2740,15 @@ const VoiceQueue = {
                 if (!started && !fallbackChimePlayed) {
                     fallbackChimePlayed = true;
                     playVoiceFallbackChime();
+                }
+                // 高優先級提醒（例如開關音樂）若在尚未發聲前因 WebView 暫時中斷失敗，延遲重試一次補播
+                if (!started && queueItem.priority === 'high' && (queueItem.retries || 0) < 1 && isVoiceEnabled) {
+                    const retryItem = { text: nextText, priority: 'high', retries: (queueItem.retries || 0) + 1 };
+                    setTimeout(() => {
+                        if (!isVoiceEnabled) return;
+                        this.queue.unshift(retryItem);
+                        this.processNext();
+                    }, 450);
                 }
                 onComplete();
             };
@@ -2831,7 +2852,7 @@ window.unlockSpeechSynthesis = unlockSpeechSynthesis;
     window.addEventListener('click', onFirstGesture, { capture: true, passive: true });
 })();
 
-function speakText(text) {
+function speakText(text, options = {}) {
     if (!isVoiceEnabled || !text) return;
     if ('speechSynthesis' in window) {
         try {
@@ -2840,7 +2861,7 @@ function speakText(text) {
             }
         } catch (e) {}
     }
-    VoiceQueue.enqueue(text);
+    VoiceQueue.enqueue(text, options);
 }
 
 // 🚀 綁定語音開關按鈕切換邏輯
@@ -3840,9 +3861,9 @@ function computeNextTrackIndex(pts, prevTrackIndex, lng, lat, vehicleHeading, is
     };
 }
 
-// 🎵 音樂開／音樂關提醒沿線往後配對前方支線上限（支援提前較遠距離插點，同時避免誤跨其他獨立路段）
-const MUSIC_BRANCH_PAIR_MAX_DIST_METERS = 300;
-const MUSIC_BRANCH_PAIR_MAX_NODE_SPAN = 65;
+// 🎵 音樂開／音樂關提醒沿線往後配對前方支線上限（僅限緊鄰支線入口區間，避免誤將主線上的音樂開關連坐移除）
+const MUSIC_BRANCH_PAIR_MAX_DIST_METERS = 80;
+const MUSIC_BRANCH_PAIR_MAX_NODE_SPAN = 18;
 
 function isMusicToggleEventType(evtType) {
     return evtType === 'on' || evtType === 'off' || evtType === 'music_on' || evtType === 'music_off';
@@ -3875,9 +3896,9 @@ function resolvePairedDayBranchForMusicEvent(evPtIdx, sortedDaySegs, pts, cumMet
     const aheadDistM = (cumMeters[nextSeg.startIdx] || 0) - (cumMeters[evPtIdx] || 0);
     if (aheadDistM > MUSIC_BRANCH_PAIR_MAX_DIST_METERS) return null;
 
-    // 2b. 遇到獨立手繪斷段（isSegmentStart）代表已跨入不同獨立路段，不予配對
+    // 2b. 遇到獨立手繪斷段（isSegmentStart）或主線時刻站牌（is_stop）代表屬於主線獨立區段，不予配對該支線
     for (let k = evPtIdx + 1; k <= nextSeg.startIdx; k++) {
-        if (pts[k]?.isSegmentStart) return null;
+        if (pts[k]?.isSegmentStart || pts[k]?.is_stop) return null;
     }
 
     // 2c. 若本標記與前方支線入口之間已有其他音樂開／關事件，代表本標記屬於前段主線而非該支線，避免過度連坐
@@ -3957,6 +3978,8 @@ function prepareVoiceMarkerEvents(route, includeImplicitMusicTransitions = false
                         lng: pts[i].lng,
                         lat: pts[i].lat,
                         ptIdx: i,
+                        pointIndex: i,
+                        hasExplicitPointIndex: true,
                         segmentBearing: getRouteSegmentBearing(pts, i),
                         played: false,
                         prePlayed: false,
@@ -4052,34 +4075,52 @@ function evaluateVoiceMarkersWithProgress({
             ? ev.segmentBearing
             : getRouteSegmentBearing(pts, evIdx);
 
-        const REMINDER_POINT_INDEX_WINDOW = 20;
+        const REMINDER_POINT_INDEX_WINDOW = 22;
+        const LEGACY_POINT_INDEX_WINDOW = 28;
         const idxDeltaToEvent = Math.abs(trackIdx - evIdx);
-        const isInPointIndexWindow = (!ev.hasExplicitPointIndex || idxDeltaToEvent <= REMINDER_POINT_INDEX_WINDOW);
+        const radiusIndexWindow = ev.hasExplicitPointIndex ? REMINDER_POINT_INDEX_WINDOW : LEGACY_POINT_INDEX_WINDOW;
+        const isInRadiusIndexWindow = (idxDeltaToEvent <= radiusIndexWindow);
+        const hasValidVehicleBearing = (typeof vehicleBearing === 'number' && Number.isFinite(vehicleBearing));
+        const bearingDiffConfirm = hasValidVehicleBearing
+            ? Math.abs(getAngleDiff(vehicleBearing, markerSegBearing))
+            : 0;
+        const bearingDiffCurrentSeg = hasValidVehicleBearing
+            ? Math.abs(getAngleDiff(vehicleBearing, currentSegBearing))
+            : 0;
+        const followDirTol = Math.max(bearingTol, 65);
 
         // --- 第二層：近距離確認提醒（含語音開啟、關閉、注意點） ---
         let shouldTriggerConfirm = false;
         if (isFollowMode) {
-            // 雙重防呆觸發條件（具 pointIndex 時須同步落於前後 20 個節點窗口內，防止去回程重疊路線跨趟誤報）：
-            // A. 實際座標進入容錯半徑（35~45m 以上），且位於該路段合理前後區間內
+            // 雙重防呆觸發條件（同時加入行進方向比對與節點進度窗口，防止去程誤觸發對向回程標記）：
+            // A. 實際座標進入容錯半徑（>= 42m），且位於該路段進度區間與順向夾角內
+            const isFollowConfirmDirAligned = (!hasValidVehicleBearing || bearingDiffConfirm <= followDirTol);
             const enteredRadius = (
-                isInPointIndexWindow &&
+                isInRadiusIndexWindow &&
+                isFollowConfirmDirAligned &&
                 directDistMeters <= confirmDist &&
-                ((aheadRouteMeters <= (confirmDist + 35) && aheadRouteMeters >= -75) || (!ev.hasExplicitPointIndex && idxDeltaToEvent <= 35))
+                aheadRouteMeters <= (confirmDist + 35) &&
+                aheadRouteMeters >= -75
             );
-            // B. 路線進度索引已順序推進越過該提醒點所在軌跡位置（且該點尚未觸發過）
-            const passedByProgress = (
-                isInPointIndexWindow &&
+            // B. 路線進度索引已順序推進越過該提醒點所在軌跡位置（放寬單次 GPS 跳點追趕窗口至 80 節點 / 260m，避免訊號恢復或鎖線重接漏報）
+            const crossedInThisStep = (
+                prevIdx <= evIdx &&
                 trackIdx >= evIdx &&
-                (prevIdx <= evIdx || (trackIdx - evIdx) <= 20) &&
-                aheadRouteMeters >= -90
+                (trackIdx - prevIdx) <= 80 &&
+                aheadRouteMeters >= -260
             );
+            const recentlyPassed = (
+                trackIdx >= evIdx &&
+                (trackIdx - evIdx) <= 30 &&
+                aheadRouteMeters >= -130
+            );
+            const passedByProgress = (crossedInThisStep || recentlyPassed);
             shouldTriggerConfirm = (enteredRadius || passedByProgress);
         } else {
-            // 重播模式維持原有嚴格三條件（具 pointIndex 時同步套用前後 20 個節點窗口保護）
+            // 重播模式維持原有嚴格三條件（同步套用前後節點窗口保護）
             const isWithinConfirmRadius = (directDistMeters <= confirmDist && aheadRouteMeters <= (confirmDist + 5) && aheadRouteMeters >= -30);
-            const bearingDiffConfirm = Math.abs(getAngleDiff(vehicleBearing, markerSegBearing));
-            const isConfirmDirectionAligned = (bearingDiffConfirm <= bearingTol);
-            const isConfirmIndexInZone = (isInPointIndexWindow && trackIdx <= evIdx + 12 && aheadRouteMeters <= (confirmDist + 5) && aheadRouteMeters >= -30);
+            const isConfirmDirectionAligned = (!hasValidVehicleBearing || bearingDiffConfirm <= bearingTol);
+            const isConfirmIndexInZone = (isInRadiusIndexWindow && trackIdx <= evIdx + 12 && aheadRouteMeters <= (confirmDist + 5) && aheadRouteMeters >= -30);
             shouldTriggerConfirm = (isWithinConfirmRadius && isConfirmDirectionAligned && isConfirmIndexInZone);
         }
 
@@ -4093,13 +4134,13 @@ function evaluateVoiceMarkersWithProgress({
             if (onTriggerWake) autoWakeScreen();
             if (ev.type === 'on') {
                 showNavAlert('🎵', '開啟音樂！', 'bg-green-600');
-                speakText('請開啟音樂');
+                speakText('請開啟音樂', { priority: 'high', bypassDebounce: true });
             } else if (ev.type === 'off') {
                 showNavAlert('🔇', '關閉音樂！', 'bg-red-600');
-                speakText('請關閉音樂');
+                speakText('請關閉音樂', { priority: 'high', bypassDebounce: true });
             } else if (ev.type === 'alert') {
                 showNavAlert('⚠️', ev.note || '注意路況', 'bg-amber-600', ev.photo || null);
-                speakText(ev.note || '注意路況');
+                speakText(ev.note || '注意路況', { priority: 'high' });
                 if (window.PhotoMotionBox && typeof window.PhotoMotionBox.triggerArrivalAutoPlay === 'function') {
                     window.PhotoMotionBox.triggerArrivalAutoPlay(ev);
                 }
@@ -4114,14 +4155,14 @@ function evaluateVoiceMarkersWithProgress({
         const lookAheadLower = confirmDist + 5;
         // 條件 1：沿路線前方距離到達預警區間（且物理距離 > lookAheadLower 避免與第二層重疊）
         const isWithinLookAheadZone = (aheadRouteMeters <= lookAheadUpper && aheadRouteMeters > lookAheadLower && directDistMeters > lookAheadLower);
-        // 條件 2：當前車輛行進方向與當前行駛路段（或標記點路段）方向一致（誤差 ±bearingTol° 以內）
-        const bearingDiffConfirm = Math.abs(getAngleDiff(vehicleBearing, markerSegBearing));
-        const bearingDiffCurrentSeg = Math.abs(getAngleDiff(vehicleBearing, currentSegBearing));
-        const isLookAheadDirectionAligned = isFollowMode
-            ? (bearingDiffCurrentSeg <= Math.max(bearingTol, 60) || bearingDiffConfirm <= Math.max(bearingTol, 60))
-            : (bearingDiffCurrentSeg <= bearingTol || bearingDiffConfirm <= bearingTol);
-        // 條件 3：currentTrackIndex 位於標記點前瞻索引區間（trackIdx < evIdx）且尚未播報（具 pointIndex 時限制於合理前瞻節點範圍內）
-        const isLookAheadIndexInZone = (trackIdx < evIdx && (!ev.hasExplicitPointIndex || (evIdx - trackIdx) <= 45));
+        // 條件 2：嚴格要求當前車輛行進方向同時與目前路段及標記點所屬路段方向一致（以 && 取代寬鬆 ||，杜絕去程提前預告對向回程標記）
+        const isLookAheadDirectionAligned = !hasValidVehicleBearing
+            ? true
+            : (isFollowMode
+                ? (bearingDiffCurrentSeg <= followDirTol && bearingDiffConfirm <= followDirTol)
+                : (bearingDiffCurrentSeg <= bearingTol && bearingDiffConfirm <= bearingTol));
+        // 條件 3：currentTrackIndex 位於標記點前瞻索引區間（trackIdx < evIdx）且於合理前瞻節點範圍內
+        const isLookAheadIndexInZone = (trackIdx < evIdx && (evIdx - trackIdx) <= 45);
 
         if (isWithinLookAheadZone && isLookAheadDirectionAligned && isLookAheadIndexInZone && ev.prePlayed !== true) {
             ev.prePlayed = true;
@@ -4131,10 +4172,10 @@ function evaluateVoiceMarkersWithProgress({
             if (onTriggerWake) autoWakeScreen();
             if (ev.type === 'on') {
                 showNavAlert('🎵', `前方 ${lookAheadLabel} 公尺：準備開啟音樂`, 'bg-green-600');
-                speakText(`前方 ${lookAheadLabel} 公尺，準備開啟音樂`);
+                speakText(`前方 ${lookAheadLabel} 公尺，準備開啟音樂`, { priority: 'high' });
             } else if (ev.type === 'off') {
                 showNavAlert('🔇', `前方 ${lookAheadLabel} 公尺：準備關閉音樂`, 'bg-red-600');
-                speakText(`前方 ${lookAheadLabel} 公尺，準備關閉音樂`);
+                speakText(`前方 ${lookAheadLabel} 公尺，準備關閉音樂`, { priority: 'high' });
             } else if (ev.type === 'alert') {
                 showNavAlert('⚠️', `前方 ${lookAheadLabel} 公尺：${ev.note || '注意路況'}`, 'bg-amber-600', ev.photo || null);
                 speakText(`前方 ${lookAheadLabel} 公尺，注意${ev.note || '路況'}`);
@@ -4151,35 +4192,45 @@ const ROUTE_REMINDER_TOUCH_RADIUS_METERS = 30;
 const passedReminderKeys = new Set();
 let routeReminderMarkerEntries = [];
 
-function buildRouteReminderKey(type, lng, lat) {
+function buildRouteReminderKey(type, lng, lat, ptIdx = null) {
     if (type !== 'on' && type !== 'off' && type !== 'alert') return '';
     const lngNum = Number(lng);
     const latNum = Number(lat);
     if (!Number.isFinite(lngNum) || !Number.isFinite(latNum)) return '';
-    return `${type}:${lngNum.toFixed(6)},${latNum.toFixed(6)}`;
+    const baseKey = `${type}:${lngNum.toFixed(6)},${latNum.toFixed(6)}`;
+    if (typeof ptIdx === 'number' && Number.isInteger(ptIdx) && ptIdx >= 0) {
+        return `${baseKey}@${ptIdx}`;
+    }
+    return baseKey;
 }
 
-function registerRouteReminderMarker(type, lng, lat, targetEl) {
-    const key = buildRouteReminderKey(type, lng, lat);
+function registerRouteReminderMarker(type, lng, lat, targetEl, ptIdx = null) {
+    const validPtIdx = (typeof ptIdx === 'number' && Number.isInteger(ptIdx) && ptIdx >= 0) ? ptIdx : null;
+    const key = buildRouteReminderKey(type, lng, lat, validPtIdx);
+    const baseKey = buildRouteReminderKey(type, lng, lat, null);
     if (!key || !targetEl) return;
     routeReminderMarkerEntries.push({
         key,
+        baseKey,
+        ptIdx: validPtIdx,
         type,
         lng: Number(lng),
         lat: Number(lat),
         targetEl
     });
-    if (passedReminderKeys.has(key)) {
+    if (passedReminderKeys.has(key) || (validPtIdx === null && passedReminderKeys.has(baseKey))) {
         targetEl.classList.add('is-reminder-passed');
     }
 }
 
-function markRouteReminderKeyPassed(key) {
+function markRouteReminderKeyPassed(key, baseKey = null) {
     if (!key || passedReminderKeys.has(key)) return;
     passedReminderKeys.add(key);
     for (let i = 0; i < routeReminderMarkerEntries.length; i++) {
         const entry = routeReminderMarkerEntries[i];
-        if (entry.key === key && entry.targetEl) {
+        if (!entry.targetEl) continue;
+        // 若圖釘帶有明確 ptIdx，僅精準比對 key（避免同路口去回程標記一起被變灰）；舊資料無 ptIdx 時才以 baseKey 向下相容匹配
+        if (entry.key === key || (entry.ptIdx === null && baseKey && entry.baseKey === baseKey)) {
             entry.targetEl.classList.add('is-reminder-passed');
         }
     }
@@ -4212,28 +4263,33 @@ function updatePassedRouteReminders({
     for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         if (!ev || (ev.type !== 'on' && ev.type !== 'off' && ev.type !== 'alert')) continue;
-        const key = buildRouteReminderKey(ev.type, ev.lng, ev.lat);
+        const evIdx = Math.min(Math.max(typeof ev.ptIdx === 'number' ? ev.ptIdx : 0, 0), maxIdx);
+        const key = buildRouteReminderKey(ev.type, ev.lng, ev.lat, evIdx);
+        const baseKey = buildRouteReminderKey(ev.type, ev.lng, ev.lat, null);
         if (!key || passedReminderKeys.has(key)) continue;
 
-        const evIdx = Math.min(Math.max(typeof ev.ptIdx === 'number' ? ev.ptIdx : 0, 0), maxIdx);
         const evCumM = (Array.isArray(cumMeters) && cumMeters.length > evIdx) ? (cumMeters[evIdx] || 0) : 0;
         const aheadRouteMeters = evCumM - currentTrackCumM;
         const directDistMeters = getDistanceKm(lng, lat, ev.lng, ev.lat) * 1000;
 
-        // 雙重條件（不干擾原語音觸發時機；具 pointIndex 時嚴格限定前後 20 個節點窗口內才允許觸發變灰，避免重疊路段跨趟提前變灰）：
+        // 雙重條件（一律套用節點進度窗口保護，避免同路口去回程標記提前變灰）：
         const idxDelta = Math.abs(evIdx - trackIdx);
-        const withinPointWindow = (!ev.hasExplicitPointIndex || idxDelta <= 20);
+        const withinPointWindow = (idxDelta <= (ev.hasExplicitPointIndex ? 22 : 28));
         // 1. 車輛座標進入合理觸發半徑（約 30 公尺）且位於該提醒對應的軌跡進度區間內
         const enteredTouchRadius = (
             withinPointWindow &&
             directDistMeters <= touchRadiusMeters &&
-            ((aheadRouteMeters <= (touchRadiusMeters + 35) && aheadRouteMeters >= -60) || (!ev.hasExplicitPointIndex && idxDelta <= 25))
+            aheadRouteMeters <= (touchRadiusMeters + 35) &&
+            aheadRouteMeters >= -60
         );
-        // 2. 路線行進／重播進度已通過該提醒綁定的軌跡節點
-        const passedTrackNode = (trackIdx >= evIdx && (!ev.hasExplicitPointIndex || (trackIdx - evIdx) <= 20));
+        // 2. 路線行進／重播進度已通過該提醒綁定的軌跡節點（或該事件已正式播報完成）
+        const passedTrackNode = (
+            ev.played === true ||
+            (trackIdx >= evIdx && (trackIdx - evIdx) <= 30)
+        );
 
         if (enteredTouchRadius || passedTrackNode) {
-            markRouteReminderKeyPassed(key);
+            markRouteReminderKeyPassed(key, baseKey);
         }
     }
 }
@@ -4456,7 +4512,10 @@ function createCompactAlertPinMarker(route, ev, eventIdx, options = {}) {
         pitchAlignment: 'viewport'
     }).setLngLat(renderLngLat).addTo(map);
     domMarkers.push(m);
-    registerRouteReminderMarker('alert', ev.lng, ev.lat, markerEl);
+    const alertPtIdx = (typeof ev.pointIndex === 'number' && Number.isInteger(ev.pointIndex) && ev.pointIndex >= 0)
+        ? ev.pointIndex
+        : ((typeof ev.ptIdx === 'number' && Number.isInteger(ev.ptIdx) && ev.ptIdx >= 0) ? ev.ptIdx : null);
+    registerRouteReminderMarker('alert', ev.lng, ev.lat, markerEl, alertPtIdx);
     return m;
 }
 
@@ -4508,7 +4567,10 @@ function addPinMarker(lngLat, htmlContent, options = {}) {
     const keyLngLat = (Array.isArray(options?.rawLngLat) && options.rawLngLat.length >= 2) ? options.rawLngLat : lngLat;
     if (musicBadgeEl && Array.isArray(keyLngLat) && keyLngLat.length >= 2) {
         const reminderType = musicBadgeEl.classList.contains('music-on-pin') ? 'on' : 'off';
-        registerRouteReminderMarker(reminderType, keyLngLat[0], keyLngLat[1], musicBadgeEl);
+        const markerPtIdx = (typeof options?.ptIdx === 'number' && Number.isInteger(options.ptIdx) && options.ptIdx >= 0)
+            ? options.ptIdx
+            : null;
+        registerRouteReminderMarker(reminderType, keyLngLat[0], keyLngLat[1], musicBadgeEl, markerPtIdx);
     }
 }
 

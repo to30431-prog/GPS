@@ -518,14 +518,34 @@ function isAdminModalSuppressedByNav() {
     return false;
 }
 
-// --- 10.7 點擊版本號（或標題連續點擊 5 次）觸發開發者模式驗證 ---
+// --- 10.7 版本徽章（連點 5 次，1500ms 逾時重置）與標題連點 5 次觸發開發者模式驗證 ---
 (function setupAdminTitleTrigger() {
     const versionBadgeEl = document.getElementById('appVersionBadge');
     if (versionBadgeEl) {
+        let badgeTapCount = 0;
+        let badgeTapTimer = null;
+
         versionBadgeEl.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (isAdminModalSuppressedByNav()) return;
-            openAdminPasswordModal();
+            if (isAdminModalSuppressedByNav()) {
+                badgeTapCount = 0;
+                if (badgeTapTimer) { clearTimeout(badgeTapTimer); badgeTapTimer = null; }
+                return;
+            }
+            badgeTapCount++;
+            if (badgeTapTimer) {
+                clearTimeout(badgeTapTimer);
+                badgeTapTimer = null;
+            }
+            if (badgeTapCount >= 5) {
+                badgeTapCount = 0;
+                openAdminPasswordModal();
+                return;
+            }
+            badgeTapTimer = setTimeout(() => {
+                badgeTapCount = 0;
+                badgeTapTimer = null;
+            }, 1500);
         });
     }
 

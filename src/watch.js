@@ -6,7 +6,7 @@
 (function (global) {
     'use strict';
 
-    const WATCH_VERSION = 'v4.71';
+    const WATCH_VERSION = 'v4.72';
     const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
     const GAS_GET_TIMEOUT_MS = 25000;
     const GAS_GET_TIMEOUT_SEC = Math.round(GAS_GET_TIMEOUT_MS / 1000);

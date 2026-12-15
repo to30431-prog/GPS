@@ -468,6 +468,22 @@ function findMatchingCloudRoute(localRoute, cloudList = cachedCloudRoutes) {
     }, matches[0]);
 }
 
+
+// 略過更新：記住使用者略過的雲端版本，該版本不再提示；雲端再出更新版才重新提示
+const SKIPPED_ROUTE_UPDATES_KEY = 'yinggeSkippedRouteUpdates_v1';
+function getSkippedRouteUpdates() {
+    try { return JSON.parse(localStorage.getItem(SKIPPED_ROUTE_UPDATES_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function skipRouteUpdate(routeKey, cloudVer) {
+    if (!routeKey || !cloudVer) return;
+    const skipped = getSkippedRouteUpdates();
+    skipped[String(routeKey)] = Number(cloudVer);
+    try { localStorage.setItem(SKIPPED_ROUTE_UPDATES_KEY, JSON.stringify(skipped)); } catch (e) {}
+}
+function getRouteSkipKey(localRoute, cloudRoute) {
+    return String(cloudRoute?.routeId || localRoute?.routeId || cloudRoute?.id || localRoute?.id || cloudRoute?.name || localRoute?.name || '').trim();
+}
+
 // 判斷本機路線是否在雲端有新版本（routeVersion 與 baseVersion 比對）
 function getCloudRouteUpdateInfo(localRoute, cloudList = cachedCloudRoutes) {
     const localVer = getRouteVersion(localRoute);
@@ -478,7 +494,8 @@ function getCloudRouteUpdateInfo(localRoute, cloudList = cachedCloudRoutes) {
     }
     const cloudVer = getRouteVersion(matchingCloud);
     // 若雲端版本大於本機版本，或本機雖有未同步修改但雲端版本已超越本機編輯基準版本（baseVersion），皆代表雲端有他人發布的新版
-    const hasUpdate = (cloudVer > localVer) || (Boolean(localRoute?.hasLocalEdit) && cloudVer > localBaseVer);
+    const skippedVer = Number(getSkippedRouteUpdates()[getRouteSkipKey(localRoute, matchingCloud)] || 0);
+    const hasUpdate = (cloudVer > skippedVer) && ((cloudVer > localVer) || (Boolean(localRoute?.hasLocalEdit) && cloudVer > localBaseVer));
     return {
         hasUpdate,
         localVer,
@@ -748,6 +765,15 @@ document.getElementById('btnUpdateAllLocalRoutes')?.addEventListener('click', (e
         return;
     }
     applyAllCloudRouteUpdates();
+});
+
+
+document.getElementById('btnSkipAllRouteUpdates')?.addEventListener('click', () => {
+    const updatableList = syncRouteUpdateBadgesAndAllBar(false);
+    updatableList.forEach(item => skipRouteUpdate(getRouteSkipKey(item.localRoute, item.cloudRoute), item.cloudVer));
+    syncRouteUpdateBadgesAndAllBar(false);
+    if (typeof renderHistoryList === 'function') renderHistoryList();
+    showNavAlert('⏭️', '已略過這次更新，雲端有更新版時會再提醒', 'bg-gray-600');
 });
 
 function isRouteAlreadyInLocal(cloudRoute) {

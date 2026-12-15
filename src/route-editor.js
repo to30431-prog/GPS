@@ -1155,6 +1155,9 @@ function renderHistoryList() {
                         ${updateInfo.hasUpdate ? `
                         <button type="button" class="update-from-cloud-btn bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-600 hover:to-red-700 text-white px-2 py-0.5 rounded-lg text-[10.5px] font-black shadow-sm flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="立即覆蓋更新為雲端最新版">
                             🔄 更新路線
+                        </button>
+                        <button type="button" class="skip-update-btn bg-white hover:bg-gray-100 text-gray-500 border border-gray-300 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="略過這個版本，雲端有更新版時再提醒">
+                            略過
                         </button>` : ''}
                         ${uploadBtnHtml}
                     </div>
@@ -1192,6 +1195,17 @@ function renderHistoryList() {
                     targetRoute.updatedAt = Date.now();
                     localforage.setItem('yinggeCleanRoutes_v2', savedRoutes).then(() => renderHistoryList());
                 }
+            };
+        }
+        const skipUpdateBtn = card.querySelector('.skip-update-btn');
+        if (skipUpdateBtn && updateInfo.hasUpdate && updateInfo.cloudRoute) {
+            skipUpdateBtn.onclick = (e) => {
+                e.stopPropagation();
+                if (typeof skipRouteUpdate === 'function' && typeof getRouteSkipKey === 'function') {
+                    skipRouteUpdate(getRouteSkipKey(r, updateInfo.cloudRoute), updateInfo.cloudVer);
+                }
+                if (typeof syncRouteUpdateBadgesAndAllBar === 'function') syncRouteUpdateBadgesAndAllBar(false);
+                renderHistoryList();
             };
         }
         const updateCloudBtn = card.querySelector('.update-from-cloud-btn');

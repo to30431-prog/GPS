@@ -6,14 +6,16 @@
 (function (global) {
     'use strict';
 
-    const WATCH_VERSION = 'v4.70';
+    const WATCH_VERSION = 'v4.71';
     const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
-    const GAS_GET_TIMEOUT_MS = 10000;
+    const GAS_GET_TIMEOUT_MS = 25000;
+    const GAS_GET_TIMEOUT_SEC = Math.round(GAS_GET_TIMEOUT_MS / 1000);
     const CLOUD_ROUTES_IDB_NAME = 'yingge_cloud_routes_idb_v1';
     const CLOUD_ROUTES_IDB_STORE = 'snapshot';
 
     // 本機快取鍵值（完全獨立於手機主程式，不依賴手機同步）
     const STORAGE_KEY_ROUTE = 'yingge_watch_cached_route_v1';
+    const STORAGE_KEY_CATALOG = 'yingge_watch_route_catalog_v1';
     const STORAGE_KEY_STATE = 'yingge_watch_progress_state_v1';
 
     // 定位與防呆參數
@@ -458,6 +460,7 @@
     function saveCachedRoute(routeObj) {
         const payload = {
             id: routeObj.id,
+            routeId: routeObj.routeId || routeObj.id,
             name: routeObj.name,
             points: routeObj.points,
             version: routeObj.version || 1,
@@ -467,6 +470,58 @@
             localStorage.setItem(STORAGE_KEY_ROUTE, JSON.stringify(payload));
             return true;
         } catch (e) {
+            return false;
+        }
+    }
+
+    // 精簡化路線目錄快取（僅留 id/name/版本/壓縮座標陣列，移除 events/標記/圖片等非必要欄位，逾時重整絕不清空）
+    function loadCachedCatalog() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY_CATALOG);
+            if (!raw) return [];
+            const arr = JSON.parse(raw);
+            if (!Array.isArray(arr)) return [];
+            const result = [];
+            for (let i = 0; i < arr.length; i++) {
+                const item = arr[i];
+                if (!item || typeof item !== 'object' || !item.name) continue;
+                const pts = normalizePointsArray(item.points);
+                if (pts.length < 2 && !item.needsDetailFetch) continue;
+                result.push({
+                    id: String(item.id || item.name),
+                    routeId: String(item.routeId || item.id || item.name),
+                    firebaseKey: String(item.firebaseKey || item.id || item.name),
+                    name: String(item.name),
+                    points: pts,
+                    needsDetailFetch: Boolean(item.needsDetailFetch && pts.length < 2),
+                    version: Number(item.version) || 1,
+                    updatedAt: Number(item.updatedAt) || 0
+                });
+            }
+            return deduplicateRoutes(result);
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function saveCachedCatalog(routes) {
+        if (!Array.isArray(routes) || routes.length === 0) return false;
+        const compact = routes.map(function (r) {
+            return {
+                id: r.id,
+                routeId: r.routeId || r.id,
+                name: r.name,
+                points: r.points,
+                needsDetailFetch: Boolean(r.needsDetailFetch),
+                version: r.version || 1,
+                updatedAt: r.updatedAt || 0
+            };
+        });
+        try {
+            localStorage.setItem(STORAGE_KEY_CATALOG, JSON.stringify(compact));
+            return true;
+        } catch (e) {
+            // 若空間不足僅略過全目錄快取，絕不影響已選單條路線快取
             return false;
         }
     }
@@ -551,6 +606,7 @@
     let lastAutoLocateAt = 0;
     let autoLocateTimer = null;
     let statusTickTimer = null;
+    let fetchElapsedTimer = null;
     let resetConfirmTimer = null;
     let isResetConfirming = false;
     let fetchAbortController = null;
@@ -665,6 +721,7 @@
 
     function showPickerView(shouldFetchIfEmpty) {
         stopVisibleStatusTicker();
+        stopFetchElapsedTimer();
         cancelResetConfirm();
         progressView.classList.add('hidden');
         pickerView.classList.remove('hidden');
@@ -745,22 +802,49 @@
         routeTotalDist = built.totalDist;
     }
 
-    function formatShortFetchError(err, didTimeout) {
-        if (didTimeout) return '連線逾時，請重試';
-        if (!err) return '讀取失敗：未知錯誤';
-        if (err.name === 'AbortError') return '連線已中止，請重試';
-        const rawMsg = String(err.message || '').trim();
-        if (!rawMsg) return '讀取失敗：網路連線異常';
-        if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
-            return '讀取失敗：無法連線伺服器（網路或跨網域受阻）';
+    function stopFetchElapsedTimer() {
+        if (fetchElapsedTimer) {
+            clearInterval(fetchElapsedTimer);
+            fetchElapsedTimer = null;
         }
-        return '讀取失敗：' + rawMsg.slice(0, 48);
+    }
+
+    function startFetchElapsedTimer(stageRef, startMs) {
+        stopFetchElapsedTimer();
+        function renderElapsed() {
+            if (document.hidden) {
+                stopFetchElapsedTimer();
+                return;
+            }
+            const sec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+            pickerStatusText.textContent = stageRef.label + '(' + sec + 's)...';
+            pickerStatusText.className = 'picker-status';
+        }
+        renderElapsed();
+        fetchElapsedTimer = setInterval(renderElapsed, 1000);
+    }
+
+    function formatShortFetchError(err, didTimeout, targetLabel) {
+        const prefix = targetLabel || 'GAS';
+        if (didTimeout) return prefix + '逾時(' + GAS_GET_TIMEOUT_SEC + 's)，請重試';
+        if (!err) return prefix + '讀取失敗：未知錯誤';
+        if (err.name === 'AbortError') return prefix + '連線已中止，請重試';
+        const rawMsg = String(err.message || '').trim();
+        if (!rawMsg) return prefix + '讀取失敗：網路連線異常';
+        if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+            return prefix + '讀取失敗：無法連線（網路或跨網域受阻）';
+        }
+        return prefix + '讀取失敗：' + rawMsg.slice(0, 44);
     }
 
     async function fetchSingleRoutePointsFromGas(routeSummary) {
         const controller = new AbortController();
         fetchAbortController = controller;
         let didTimeout = false;
+        const startMs = Date.now();
+        const stageRef = { label: '下載GAS路線座標中' };
+        startFetchElapsedTimer(stageRef, startMs);
+
         const timeoutId = setTimeout(function () {
             didTimeout = true;
             try { controller.abort(); } catch (e) {}
@@ -778,6 +862,7 @@
                 signal: controller.signal
             });
             if (!res.ok) throw new Error('HTTP ' + res.status);
+            stageRef.label = '解析GAS座標中';
             const text = await res.text();
             if (!text || !text.trim()) throw new Error('路線座標回傳空白');
             const parsed = JSON.parse(text);
@@ -791,9 +876,10 @@
             }
             return normalized;
         } catch (err) {
-            throw new Error(formatShortFetchError(err, didTimeout));
+            throw new Error(formatShortFetchError(err, didTimeout, 'GAS'));
         } finally {
             clearTimeout(timeoutId);
+            stopFetchElapsedTimer();
             if (fetchAbortController === controller) {
                 fetchAbortController = null;
             }
@@ -852,7 +938,7 @@
     }
 
     // ==========================================
-    // 🌐 GAS 路線清單讀取（對齊主程式 firebase-fleet.js，10 秒 AbortController 逾時保護）
+    // 🌐 GAS 路線清單讀取（對齊主程式 firebase-fleet.js，25 秒 AbortController 逾時保護 ＋ 保留舊快取）
     // ==========================================
 
     async function fetchRoutesFromGas() {
@@ -860,20 +946,33 @@
             try { fetchAbortController.abort(); } catch (e) {}
             fetchAbortController = null;
         }
+        stopFetchElapsedTimer();
+
+        // 若記憶體尚未載入目錄，先還原 localStorage 精簡快取，確保重整期間或逾時後仍可點選舊快取
+        if (fetchedRoutesList.length === 0) {
+            const localCatalog = loadCachedCatalog();
+            if (localCatalog.length > 0) {
+                fetchedRoutesList = localCatalog;
+            }
+        }
 
         if (!navigator.onLine) {
-            const idbFallback = await loadSharedRoutesFromMainIDB();
-            if (idbFallback.length > 0) {
-                fetchedRoutesList = idbFallback;
+            if (fetchedRoutesList.length === 0) {
+                const idbFallback = await loadSharedRoutesFromMainIDB();
+                if (idbFallback.length > 0) {
+                    fetchedRoutesList = idbFallback;
+                }
+            }
+            if (fetchedRoutesList.length > 0) {
                 lastPickerError = null;
-                pickerStatusText.textContent = '目前離線（已載入本機快取 ' + idbFallback.length + ' 條）';
+                pickerStatusText.textContent = '目前離線（保留本機快取 ' + fetchedRoutesList.length + ' 條）';
                 pickerStatusText.className = 'picker-status';
                 renderRouteList();
                 return;
             }
             const offlineMsg = cachedRoute
                 ? '目前離線（下方顯示已快取路線）'
-                : '讀取失敗：目前無網路連線，請連網後重試';
+                : 'GAS讀取失敗：目前無網路連線，請連網後重試';
             lastPickerError = offlineMsg;
             pickerStatusText.textContent = offlineMsg;
             pickerStatusText.className = 'picker-status is-error';
@@ -884,20 +983,22 @@
         isFetchingRoutes = true;
         lastPickerError = null;
         refreshRoutesBtn.disabled = true;
-        pickerStatusText.textContent = '連線讀取雲端路線中...';
-        pickerStatusText.className = 'picker-status';
         renderRouteList();
 
         const controller = new AbortController();
         fetchAbortController = controller;
         let didTimeout = false;
+        const startMs = Date.now();
+        const stageRef = { label: '連線GAS雲端中' };
+        startFetchElapsedTimer(stageRef, startMs);
+
         const timeoutId = setTimeout(function () {
             didTimeout = true;
             try { controller.abort(); } catch (e) {}
         }, GAS_GET_TIMEOUT_MS);
 
         try {
-            // 完全對齊 src/firebase-fleet.js fetchGasCloudRoutes('shared') 查詢參數與選項
+            // 單次標準 HTTP GET（零 WebSocket），完全對齊 src/firebase-fleet.js fetchGasCloudRoutes('shared')
             const url = GAS_CLOUD_ROUTES_URL + '?type=routes&action=list&bucket=shared&_t=' + Date.now();
             const res = await fetch(url, {
                 method: 'GET',
@@ -907,39 +1008,38 @@
             });
             if (!res.ok) throw new Error('HTTP ' + res.status);
 
+            stageRef.label = '下載GAS路線中';
             const text = await res.text();
+            stageRef.label = '解析路線清單中';
             const result = parseGasRoutesPayload(text);
 
             fetchedRoutesList = result.routes;
+            saveCachedCatalog(fetchedRoutesList);
             lastPickerError = null;
-            pickerStatusText.textContent = '共 ' + fetchedRoutesList.length + ' 條路線（點擊即可快取）';
+            pickerStatusText.textContent = '共 ' + fetchedRoutesList.length + ' 條路線（已快取離線可用）';
             pickerStatusText.className = 'picker-status';
         } catch (err) {
             if (err && err.name === 'AbortError' && !didTimeout && document.hidden) {
-                // 休眠切背景主動中止，保留狀態不誤報錯誤
+                // 休眠切背景主動中止，保留既有狀態與快取不誤報
             } else {
-                const errMsg = formatShortFetchError(err, didTimeout);
-                // 若遠端失敗但同瀏覽器已有主程式 IndexedDB 快取，提供即時備援並顯示提示
+                const errMsg = formatShortFetchError(err, didTimeout, 'GAS');
+                // 絕不清空既有 localStorage / 記憶體快取；若無記憶體清單則再嘗試讀取主程式 IDB 備援
                 if (fetchedRoutesList.length === 0) {
                     const idbFallback = await loadSharedRoutesFromMainIDB();
                     if (idbFallback.length > 0) {
                         fetchedRoutesList = idbFallback;
-                        lastPickerError = null;
-                        pickerStatusText.textContent = errMsg + '（已載入本機備援 ' + idbFallback.length + ' 條）';
-                        pickerStatusText.className = 'picker-status is-error';
-                    } else {
-                        lastPickerError = errMsg;
-                        pickerStatusText.textContent = errMsg;
-                        pickerStatusText.className = 'picker-status is-error';
+                        saveCachedCatalog(fetchedRoutesList);
                     }
-                } else {
-                    lastPickerError = errMsg;
-                    pickerStatusText.textContent = errMsg;
-                    pickerStatusText.className = 'picker-status is-error';
                 }
+                const hasPreservedCache = fetchedRoutesList.length > 0 || Boolean(cachedRoute);
+                const displayMsg = hasPreservedCache ? (errMsg + '（保留舊快取）') : errMsg;
+                lastPickerError = displayMsg;
+                pickerStatusText.textContent = displayMsg;
+                pickerStatusText.className = 'picker-status is-error';
             }
         } finally {
             clearTimeout(timeoutId);
+            stopFetchElapsedTimer();
             if (fetchAbortController === controller) {
                 fetchAbortController = null;
             }
@@ -1109,6 +1209,7 @@
             autoLocateTimer = null;
         }
         stopVisibleStatusTicker();
+        stopFetchElapsedTimer();
         cancelResetConfirm();
 
         if (fetchAbortController) {
@@ -1189,8 +1290,13 @@
         });
     }
 
-    // 啟動：優先從本機 localStorage 還原上次選線與進度（即使分頁被手錶系統回收仍無縫接續）
+    // 啟動：優先從本機 localStorage 還原上次選線、精簡目錄快取與進度（即使分頁被手錶系統回收仍無縫接續）
     (function bootstrap() {
+        const storedCatalog = loadCachedCatalog();
+        if (storedCatalog.length > 0) {
+            fetchedRoutesList = storedCatalog;
+        }
+
         const storedRoute = loadCachedRoute();
         if (storedRoute) {
             setActiveRouteGeometry(storedRoute);

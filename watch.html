@@ -372,10 +372,20 @@
         }
 
         .empty-hint {
-            padding: 16px 10px;
+            padding: 14px 10px;
             font-size: clamp(12px, 3.8vmin, 14px);
+            font-weight: 700;
             color: var(--text-muted);
             line-height: 1.5;
+            word-break: break-word;
+        }
+
+        .empty-hint.is-error {
+            color: #fca5a5;
+        }
+
+        .empty-hint.is-loading {
+            color: #93c5fd;
         }
     </style>
 </head>
@@ -417,6 +427,6 @@
         </section>
     </main>
 
-    <script src="src/watch.js?v=4.69"></script>
+    <script src="src/watch.js?v=4.70"></script>
 </body>
 </html>

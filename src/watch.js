@@ -6,9 +6,11 @@
 (function (global) {
     'use strict';
 
-    const WATCH_VERSION = 'v4.69';
+    const WATCH_VERSION = 'v4.70';
     const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
-    const GAS_GET_TIMEOUT_MS = 15000;
+    const GAS_GET_TIMEOUT_MS = 10000;
+    const CLOUD_ROUTES_IDB_NAME = 'yingge_cloud_routes_idb_v1';
+    const CLOUD_ROUTES_IDB_STORE = 'snapshot';
 
     // 本機快取鍵值（完全獨立於手機主程式，不依賴手機同步）
     const STORAGE_KEY_ROUTE = 'yingge_watch_cached_route_v1';
@@ -207,7 +209,10 @@
             haversineMeters,
             normalizePointsArray,
             buildCumulativeDistances,
-            evaluateRouteProgress
+            evaluateRouteProgress,
+            normalizeGasRouteItem,
+            deduplicateRoutes,
+            parseGasRoutesPayload
         };
         return;
     }
@@ -281,21 +286,30 @@
         });
 
         let rawPoints = src.points;
+        const hasPointsField = rawPoints !== undefined && rawPoints !== null;
         if (typeof rawPoints === 'string') {
             try { rawPoints = JSON.parse(rawPoints); } catch (e) { rawPoints = []; }
         }
         const points = normalizePointsArray(rawPoints);
         const name = String(outerClean.name || src.name || '').trim();
-        if (!name || points.length < 2) return null;
+        if (!name) return null;
 
         const bucket = String(outerClean.bucket || src.bucket || '').trim().toLowerCase();
         const status = String(outerClean.status || src.status || '').trim().toLowerCase();
         if (bucket === 'pending' || status === 'pending') return null;
 
-        const resolvedId = String(
-            outerClean.routeId || outerClean.id || outerClean.firebaseKey ||
-            src.routeId || src.id || src.firebaseKey || fallbackKey || ''
+        const resolvedRouteId = String(outerClean.routeId || src.routeId || '').trim();
+        const resolvedKey = String(
+            outerClean.firebaseKey || outerClean.routeId || outerClean.id ||
+            src.firebaseKey || src.routeId || src.id || fallbackKey || ''
         ).trim();
+        const resolvedId = String(outerClean.id || src.id || resolvedKey || ('route_' + name)).trim();
+
+        // 若伺服器回傳已含內層 route/payload 或 points 欄位但節點不足 2 點（例如空白未命名紀錄），與主程式一致忽略
+        // 若伺服器僅回傳純清單摘要（無內層物件且不含 points 欄位），保留供兩段式點選時再抓座標
+        const hasFullRecordContainer = bestInnerScore >= 0 || hasPointsField;
+        const needsDetailFetch = !hasFullRecordContainer;
+        if (hasFullRecordContainer && points.length < 2) return null;
 
         const outerVer = Math.max(parseInt(outerClean.version, 10) || 0, parseInt(outerClean.routeVersion, 10) || 0);
         const innerVer = Math.max(parseInt(innerObj.version, 10) || 0, parseInt(innerObj.routeVersion, 10) || 0);
@@ -306,32 +320,115 @@
         const updatedAt = Math.max(outerUpd, innerUpd);
 
         return {
-            id: resolvedId || ('route_' + name),
+            id: resolvedId,
+            routeId: resolvedRouteId || resolvedId,
+            firebaseKey: resolvedKey || resolvedId,
             name: name,
             points: points,
+            needsDetailFetch: needsDetailFetch,
             version: version,
             updatedAt: updatedAt
         };
     }
 
+    function isSameRouteIdentity(a, b) {
+        if (!a || !b) return false;
+        const rIdA = String(a.routeId || '').trim();
+        const rIdB = String(b.routeId || '').trim();
+        if (rIdA && rIdB && rIdA === rIdB) return true;
+        const idA = String(a.id || '').trim();
+        const idB = String(b.id || '').trim();
+        if (idA && idB && idA === idB) return true;
+        const nameA = String(a.name || '').trim().toLowerCase();
+        const nameB = String(b.name || '').trim().toLowerCase();
+        return Boolean(nameA && nameB && nameA === nameB);
+    }
+
     function deduplicateRoutes(list) {
-        const byKey = new Map();
+        if (!Array.isArray(list)) return [];
+        const unique = [];
         for (let i = 0; i < list.length; i++) {
             const item = list[i];
-            const key = (item.id || item.name).toLowerCase();
-            const existing = byKey.get(key);
-            if (!existing ||
-                item.version > existing.version ||
-                (item.version === existing.version && item.updatedAt > existing.updatedAt)) {
-                byKey.set(key, item);
+            if (!item || !item.name) continue;
+            const matchIdx = unique.findIndex(function (existing) {
+                return isSameRouteIdentity(existing, item);
+            });
+            if (matchIdx !== -1) {
+                const existing = unique[matchIdx];
+                if (item.version > existing.version ||
+                    (item.version === existing.version && item.updatedAt > existing.updatedAt)) {
+                    unique[matchIdx] = item;
+                }
+            } else {
+                unique.push(item);
             }
         }
-        const deduped = Array.from(byKey.values());
-        deduped.sort(function (a, b) {
+        unique.sort(function (a, b) {
             if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
             return a.name.localeCompare(b.name, 'zh-Hant');
         });
-        return deduped;
+        return unique;
+    }
+
+    function parseGasRoutesPayload(text) {
+        if (typeof text !== 'string' || !text.trim()) {
+            throw new Error('伺服器回傳空白內容');
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(text);
+        } catch (e) {
+            const looksHtml = /<\s*(!doctype|html|head|body)/i.test(text);
+            throw new Error(looksHtml ? '回傳為網頁而非 JSON（可能權限或網路攔截）' : '回傳非有效 JSON 格式');
+        }
+        if (!parsed || typeof parsed !== 'object') {
+            throw new Error('回傳格式非預期');
+        }
+        if (parsed.ok === false) {
+            throw new Error(String(parsed.error || parsed.message || '雲端路線庫回傳錯誤').slice(0, 60));
+        }
+
+        let rawList = null;
+        if (Array.isArray(parsed.routes)) {
+            rawList = parsed.routes;
+        } else if (Array.isArray(parsed.data)) {
+            rawList = parsed.data;
+        } else if (Array.isArray(parsed)) {
+            rawList = parsed;
+        } else if (parsed.routes && typeof parsed.routes === 'object') {
+            rawList = Object.keys(parsed.routes)
+                .filter(function (k) { return parsed.routes[k] && typeof parsed.routes[k] === 'object'; })
+                .map(function (k) { return Object.assign({ firebaseKey: k }, parsed.routes[k]); });
+        } else {
+            const objEntries = Object.keys(parsed)
+                .filter(function (k) {
+                    const v = parsed[k];
+                    return v && typeof v === 'object' && !Array.isArray(v) && (v.name || v.points || v.route || v.payloadJson);
+                })
+                .map(function (k) { return Object.assign({ firebaseKey: k }, parsed[k]); });
+            if (objEntries.length > 0) {
+                rawList = objEntries;
+            }
+        }
+
+        if (!Array.isArray(rawList)) {
+            throw new Error('回傳格式非預期（缺少 routes 欄位）');
+        }
+        if (rawList.length === 0) {
+            throw new Error('雲端路線清單為 0 筆');
+        }
+
+        const normalized = [];
+        for (let i = 0; i < rawList.length; i++) {
+            const rec = normalizeGasRouteItem(rawList[i], 'gas_' + i);
+            if (rec) normalized.push(rec);
+        }
+
+        const routes = deduplicateRoutes(normalized);
+        if (routes.length === 0) {
+            throw new Error('無可用路線（共 ' + rawList.length + ' 筆皆缺有效座標）');
+        }
+        return { routes: routes, rawCount: rawList.length };
     }
 
     // ==========================================
@@ -448,6 +545,8 @@
     let fetchedRoutesList = [];
 
     let isLocating = false;
+    let isFetchingRoutes = false;
+    let lastPickerError = null;
     let activeLocateToken = 0;
     let lastAutoLocateAt = 0;
     let autoLocateTimer = null;
@@ -456,6 +555,55 @@
     let isResetConfirming = false;
     let fetchAbortController = null;
     let lastStatusOverride = null; // { text, tone }
+
+    // 唯讀相容主程式 IndexedDB 快取（yingge_cloud_routes_idb_v1 / snapshot / latest），不修改主程式任何結構
+    function loadSharedRoutesFromMainIDB() {
+        if (typeof indexedDB === 'undefined') return Promise.resolve([]);
+        return new Promise(function (resolve) {
+            try {
+                const req = indexedDB.open(CLOUD_ROUTES_IDB_NAME, 1);
+                req.onupgradeneeded = function () {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(CLOUD_ROUTES_IDB_STORE)) {
+                        db.createObjectStore(CLOUD_ROUTES_IDB_STORE, { keyPath: 'id' });
+                    }
+                };
+                req.onerror = function () { resolve([]); };
+                req.onsuccess = function () {
+                    const db = req.result;
+                    try {
+                        if (!db.objectStoreNames.contains(CLOUD_ROUTES_IDB_STORE)) {
+                            db.close();
+                            resolve([]);
+                            return;
+                        }
+                        const tx = db.transaction(CLOUD_ROUTES_IDB_STORE, 'readonly');
+                        const getReq = tx.objectStore(CLOUD_ROUTES_IDB_STORE).get('latest');
+                        getReq.onsuccess = function () {
+                            const snap = getReq.result;
+                            db.close();
+                            const rawShared = (snap && Array.isArray(snap.sharedRoutes)) ? snap.sharedRoutes : [];
+                            const normalized = [];
+                            for (let i = 0; i < rawShared.length; i++) {
+                                const rec = normalizeGasRouteItem(rawShared[i], 'idb_' + i);
+                                if (rec) normalized.push(rec);
+                            }
+                            resolve(deduplicateRoutes(normalized));
+                        };
+                        getReq.onerror = function () {
+                            db.close();
+                            resolve([]);
+                        };
+                    } catch (e) {
+                        try { db.close(); } catch (_) {}
+                        resolve([]);
+                    }
+                };
+            } catch (e) {
+                resolve([]);
+            }
+        });
+    }
 
     // ==========================================
     // 🎨 畫面渲染輔助
@@ -527,9 +675,10 @@
             backToProgressBtn.classList.add('hidden');
         }
 
-        renderRouteList();
         if (shouldFetchIfEmpty && fetchedRoutesList.length === 0) {
             fetchRoutesFromGas();
+        } else {
+            renderRouteList();
         }
     }
 
@@ -541,10 +690,19 @@
 
         if (list.length === 0) {
             const empty = document.createElement('div');
-            empty.className = 'empty-hint';
-            empty.textContent = navigator.onLine
-                ? '尚無路線資料，請點擊上方「重整清單」'
-                : '目前離線且無快取路線，連線後請點擊「重整清單」';
+            if (isFetchingRoutes) {
+                empty.className = 'empty-hint is-loading';
+                empty.textContent = '⏳ 正在讀取雲端路線清單...';
+            } else if (lastPickerError) {
+                empty.className = 'empty-hint is-error';
+                empty.textContent = lastPickerError;
+            } else if (!navigator.onLine) {
+                empty.className = 'empty-hint is-error';
+                empty.textContent = '目前無網路連線，請連網後點擊「重整清單」';
+            } else {
+                empty.className = 'empty-hint';
+                empty.textContent = '尚未載入路線，請點擊上方「重整清單」';
+            }
             routeListContainer.appendChild(empty);
             return;
         }
@@ -556,14 +714,14 @@
             const route = list[i];
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'route-item' + (currentId && route.id === currentId ? ' is-selected' : '');
+            btn.className = 'route-item' + (currentId && isSameRouteIdentity(route, cachedRoute) ? ' is-selected' : '');
 
             const nameSpan = document.createElement('span');
             nameSpan.className = 'route-item-name';
             nameSpan.textContent = route.name;
             btn.appendChild(nameSpan);
 
-            if (currentId && route.id === currentId) {
+            if (currentId && isSameRouteIdentity(route, cachedRoute)) {
                 const tagSpan = document.createElement('span');
                 tagSpan.className = 'route-item-tag';
                 tagSpan.textContent = '目前';
@@ -587,23 +745,98 @@
         routeTotalDist = built.totalDist;
     }
 
-    function selectRoute(routeObj) {
-        const isDifferentRoute = !cachedRoute || cachedRoute.id !== routeObj.id;
-        const savedOk = saveCachedRoute(routeObj);
+    function formatShortFetchError(err, didTimeout) {
+        if (didTimeout) return '連線逾時，請重試';
+        if (!err) return '讀取失敗：未知錯誤';
+        if (err.name === 'AbortError') return '連線已中止，請重試';
+        const rawMsg = String(err.message || '').trim();
+        if (!rawMsg) return '讀取失敗：網路連線異常';
+        if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+            return '讀取失敗：無法連線伺服器（網路或跨網域受阻）';
+        }
+        return '讀取失敗：' + rawMsg.slice(0, 48);
+    }
 
-        setActiveRouteGeometry(routeObj);
+    async function fetchSingleRoutePointsFromGas(routeSummary) {
+        const controller = new AbortController();
+        fetchAbortController = controller;
+        let didTimeout = false;
+        const timeoutId = setTimeout(function () {
+            didTimeout = true;
+            try { controller.abort(); } catch (e) {}
+        }, GAS_GET_TIMEOUT_MS);
+
+        try {
+            const qId = encodeURIComponent(routeSummary.routeId || routeSummary.id || '');
+            const url = GAS_CLOUD_ROUTES_URL +
+                '?type=routes&action=get&bucket=shared&id=' + qId +
+                '&routeId=' + qId + '&_t=' + Date.now();
+            const res = await fetch(url, {
+                method: 'GET',
+                cache: 'no-store',
+                redirect: 'follow',
+                signal: controller.signal
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const text = await res.text();
+            if (!text || !text.trim()) throw new Error('路線座標回傳空白');
+            const parsed = JSON.parse(text);
+            if (parsed && parsed.ok === false) {
+                throw new Error(parsed.error || parsed.message || '無法取得路線座標');
+            }
+            const rawRec = parsed.route || parsed.data || parsed;
+            const normalized = normalizeGasRouteItem(rawRec, routeSummary.id);
+            if (!normalized || !Array.isArray(normalized.points) || normalized.points.length < 2) {
+                throw new Error('該路線缺少有效座標');
+            }
+            return normalized;
+        } catch (err) {
+            throw new Error(formatShortFetchError(err, didTimeout));
+        } finally {
+            clearTimeout(timeoutId);
+            if (fetchAbortController === controller) {
+                fetchAbortController = null;
+            }
+        }
+    }
+
+    async function selectRoute(routeObj) {
+        let resolvedRoute = routeObj;
+
+        // 支援兩段式載入：若清單項目未內含座標陣列，點選時自動再抓完整座標並寫入 localStorage
+        if (routeObj && (routeObj.needsDetailFetch || !Array.isArray(routeObj.points) || routeObj.points.length < 2)) {
+            pickerStatusText.textContent = '正在下載【' + routeObj.name + '】座標...';
+            pickerStatusText.className = 'picker-status';
+            refreshRoutesBtn.disabled = true;
+            try {
+                resolvedRoute = await fetchSingleRoutePointsFromGas(routeObj);
+            } catch (err) {
+                const msg = String(err && err.message ? err.message : '讀取失敗：無法下載路線座標');
+                lastPickerError = msg;
+                pickerStatusText.textContent = msg;
+                pickerStatusText.className = 'picker-status is-error';
+                return;
+            } finally {
+                refreshRoutesBtn.disabled = false;
+            }
+        }
+
+        const isDifferentRoute = !cachedRoute || !isSameRouteIdentity(cachedRoute, resolvedRoute);
+        const savedOk = saveCachedRoute(resolvedRoute);
+
+        setActiveRouteGeometry(resolvedRoute);
 
         if (isDifferentRoute) {
             progressState = {
-                selectedRouteId: routeObj.id,
+                selectedRouteId: resolvedRoute.id,
                 lastMatchedIndex: null,
                 lastDonePercent: 0,
                 lastUpdatedAt: null
             };
         } else {
-            progressState.selectedRouteId = routeObj.id;
+            progressState.selectedRouteId = resolvedRoute.id;
             if (progressState.lastMatchedIndex !== null &&
-                progressState.lastMatchedIndex >= routeObj.points.length) {
+                progressState.lastMatchedIndex >= resolvedRoute.points.length) {
                 progressState.lastMatchedIndex = null;
                 progressState.lastDonePercent = 0;
             }
@@ -619,7 +852,7 @@
     }
 
     // ==========================================
-    // 🌐 GAS 路線清單讀取（具逾時與背景中止保護）
+    // 🌐 GAS 路線清單讀取（對齊主程式 firebase-fleet.js，10 秒 AbortController 逾時保護）
     // ==========================================
 
     async function fetchRoutesFromGas() {
@@ -629,25 +862,42 @@
         }
 
         if (!navigator.onLine) {
-            pickerStatusText.textContent = cachedRoute
+            const idbFallback = await loadSharedRoutesFromMainIDB();
+            if (idbFallback.length > 0) {
+                fetchedRoutesList = idbFallback;
+                lastPickerError = null;
+                pickerStatusText.textContent = '目前離線（已載入本機快取 ' + idbFallback.length + ' 條）';
+                pickerStatusText.className = 'picker-status';
+                renderRouteList();
+                return;
+            }
+            const offlineMsg = cachedRoute
                 ? '目前離線（下方顯示已快取路線）'
-                : '目前離線，請連線後再重整';
+                : '讀取失敗：目前無網路連線，請連網後重試';
+            lastPickerError = offlineMsg;
+            pickerStatusText.textContent = offlineMsg;
             pickerStatusText.className = 'picker-status is-error';
             renderRouteList();
             return;
         }
 
+        isFetchingRoutes = true;
+        lastPickerError = null;
         refreshRoutesBtn.disabled = true;
-        pickerStatusText.textContent = '連線讀取路線清單中...';
+        pickerStatusText.textContent = '連線讀取雲端路線中...';
         pickerStatusText.className = 'picker-status';
+        renderRouteList();
 
         const controller = new AbortController();
         fetchAbortController = controller;
+        let didTimeout = false;
         const timeoutId = setTimeout(function () {
+            didTimeout = true;
             try { controller.abort(); } catch (e) {}
         }, GAS_GET_TIMEOUT_MS);
 
         try {
+            // 完全對齊 src/firebase-fleet.js fetchGasCloudRoutes('shared') 查詢參數與選項
             const url = GAS_CLOUD_ROUTES_URL + '?type=routes&action=list&bucket=shared&_t=' + Date.now();
             const res = await fetch(url, {
                 method: 'GET',
@@ -658,54 +908,44 @@
             if (!res.ok) throw new Error('HTTP ' + res.status);
 
             const text = await res.text();
-            const parsed = text ? JSON.parse(text) : {};
-            if (parsed && parsed.ok === false) {
-                throw new Error(parsed.error || parsed.message || '雲端路線回傳錯誤');
-            }
+            const result = parseGasRoutesPayload(text);
 
-            let rawList = [];
-            if (Array.isArray(parsed && parsed.routes)) {
-                rawList = parsed.routes;
-            } else if (Array.isArray(parsed && parsed.data)) {
-                rawList = parsed.data;
-            } else if (Array.isArray(parsed)) {
-                rawList = parsed;
-            } else if (parsed && typeof parsed === 'object') {
-                const candObj = (parsed.routes && typeof parsed.routes === 'object') ? parsed.routes : parsed;
-                rawList = Object.keys(candObj)
-                    .filter(function (k) { return candObj[k] && typeof candObj[k] === 'object'; })
-                    .map(function (k) { return Object.assign({ firebaseKey: k }, candObj[k]); });
-            }
-
-            const normalized = [];
-            for (let i = 0; i < rawList.length; i++) {
-                const rec = normalizeGasRouteItem(rawList[i], 'gas_' + i);
-                if (rec) normalized.push(rec);
-            }
-
-            fetchedRoutesList = deduplicateRoutes(normalized);
-            pickerStatusText.textContent = fetchedRoutesList.length > 0
-                ? '共 ' + fetchedRoutesList.length + ' 條路線（點擊即可快取）'
-                : '雲端目前無可用路線';
+            fetchedRoutesList = result.routes;
+            lastPickerError = null;
+            pickerStatusText.textContent = '共 ' + fetchedRoutesList.length + ' 條路線（點擊即可快取）';
             pickerStatusText.className = 'picker-status';
-            renderRouteList();
         } catch (err) {
-            if (err && err.name === 'AbortError') {
-                if (!document.hidden) {
-                    pickerStatusText.textContent = '連線逾時，請稍後重整';
+            if (err && err.name === 'AbortError' && !didTimeout && document.hidden) {
+                // 休眠切背景主動中止，保留狀態不誤報錯誤
+            } else {
+                const errMsg = formatShortFetchError(err, didTimeout);
+                // 若遠端失敗但同瀏覽器已有主程式 IndexedDB 快取，提供即時備援並顯示提示
+                if (fetchedRoutesList.length === 0) {
+                    const idbFallback = await loadSharedRoutesFromMainIDB();
+                    if (idbFallback.length > 0) {
+                        fetchedRoutesList = idbFallback;
+                        lastPickerError = null;
+                        pickerStatusText.textContent = errMsg + '（已載入本機備援 ' + idbFallback.length + ' 條）';
+                        pickerStatusText.className = 'picker-status is-error';
+                    } else {
+                        lastPickerError = errMsg;
+                        pickerStatusText.textContent = errMsg;
+                        pickerStatusText.className = 'picker-status is-error';
+                    }
+                } else {
+                    lastPickerError = errMsg;
+                    pickerStatusText.textContent = errMsg;
                     pickerStatusText.className = 'picker-status is-error';
                 }
-            } else {
-                pickerStatusText.textContent = '讀取失敗，請檢查網路後重整';
-                pickerStatusText.className = 'picker-status is-error';
             }
-            renderRouteList();
         } finally {
             clearTimeout(timeoutId);
             if (fetchAbortController === controller) {
                 fetchAbortController = null;
             }
+            isFetchingRoutes = false;
             refreshRoutesBtn.disabled = false;
+            renderRouteList();
         }
     }
 

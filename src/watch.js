@@ -6,7 +6,7 @@
 (function (global) {
     'use strict';
 
-    const WATCH_VERSION = 'v4.72';
+    const WATCH_VERSION = 'v4.73';
     const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
     const GAS_GET_TIMEOUT_MS = 25000;
     const GAS_GET_TIMEOUT_SEC = Math.round(GAS_GET_TIMEOUT_MS / 1000);
@@ -18,14 +18,20 @@
     const STORAGE_KEY_CATALOG = 'yingge_watch_route_catalog_v1';
     const STORAGE_KEY_STATE = 'yingge_watch_progress_state_v1';
 
-    // 定位與防呆參數
-    const GEO_OPTIONS = {
-        enableHighAccuracy: true,
-        timeout: 8000,
-        maximumAge: 5000
+    // 定位與防呆參數（步驟 1 快速借用系統快取 ＋ 步驟 2 限時 45 秒 GPS 暖機抓到即停）
+    const GEO_FAST_OPTIONS = {
+        enableHighAccuracy: false,
+        timeout: 10000,
+        maximumAge: 120000
     };
+    const GEO_WARMUP_OPTIONS = {
+        enableHighAccuracy: true,
+        timeout: 45000,
+        maximumAge: 0
+    };
+    const GEO_WARMUP_FUSE_MS = 45000;
     const AUTO_LOCATE_DEBOUNCE_MS = 2000;
-    const MAX_GPS_ACCURACY_M = 80;
+    const MAX_GPS_ACCURACY_M = 200;
     const MAX_ROUTE_MATCH_DIST_M = 150;
     const FINISH_SNAP_DIST_M = 35;
     const LOCAL_FORWARD_LOOKAHEAD_M = 800;
@@ -603,6 +609,10 @@
     let isFetchingRoutes = false;
     let lastPickerError = null;
     let activeLocateToken = 0;
+    let activeWatchId = null;
+    let warmupFuseTimer = null;
+    let locateElapsedTimer = null;
+    let locateStartedAt = 0;
     let lastAutoLocateAt = 0;
     let autoLocateTimer = null;
     let statusTickTimer = null;
@@ -699,7 +709,10 @@
         if (isLocating) {
             locateBtn.disabled = true;
             locateBtn.textContent = '📡 定位中...';
-            setStatusDisplay('單次定位中...', '');
+            const sec = locateStartedAt > 0
+                ? Math.max(0, Math.floor((Date.now() - locateStartedAt) / 1000))
+                : 0;
+            setStatusDisplay('定位中 (' + sec + 's)...', '');
         } else {
             locateBtn.disabled = false;
             locateBtn.textContent = '🔄 更新位置';
@@ -720,6 +733,8 @@
     }
 
     function showPickerView(shouldFetchIfEmpty) {
+        activeLocateToken++;
+        stopActiveGeolocation();
         stopVisibleStatusTicker();
         stopFetchElapsedTimer();
         cancelResetConfirm();
@@ -1050,9 +1065,81 @@
     }
 
     // ==========================================
-    // 📍 休眠零耗電：單次定位 + 喚醒 2 秒防抖
-    // （嚴禁使用 navigator.geolocation.watchPosition）
+    // 📍 快速定位優先 ＋ 最長 45 秒限時暖機（抓到即停、休眠強制斷電）
     // ==========================================
+
+    function stopActiveGeolocation() {
+        if (activeWatchId !== null && navigator.geolocation && typeof navigator.geolocation.clearWatch === 'function') {
+            try { navigator.geolocation.clearWatch(activeWatchId); } catch (e) {}
+        }
+        activeWatchId = null;
+
+        if (warmupFuseTimer) {
+            clearTimeout(warmupFuseTimer);
+            warmupFuseTimer = null;
+        }
+        if (locateElapsedTimer) {
+            clearInterval(locateElapsedTimer);
+            locateElapsedTimer = null;
+        }
+        isLocating = false;
+    }
+
+    function startLocateElapsedTicker(token) {
+        if (locateElapsedTimer) {
+            clearInterval(locateElapsedTimer);
+            locateElapsedTimer = null;
+        }
+        function tick() {
+            if (document.hidden || !isLocating || token !== activeLocateToken) {
+                if (locateElapsedTimer) {
+                    clearInterval(locateElapsedTimer);
+                    locateElapsedTimer = null;
+                }
+                return;
+            }
+            const sec = Math.max(0, Math.floor((Date.now() - locateStartedAt) / 1000));
+            setStatusDisplay('定位中 (' + sec + 's)...', '');
+        }
+        tick();
+        locateElapsedTimer = setInterval(tick, 1000);
+    }
+
+    function applyLocatedPosition(coords) {
+        const result = evaluateRouteProgress(
+            coords.latitude,
+            coords.longitude,
+            coords.accuracy,
+            cachedRoute.points,
+            routeCumDist,
+            routeTotalDist,
+            progressState.lastMatchedIndex
+        );
+
+        if (result.accepted) {
+            progressState.lastMatchedIndex = result.matchedIndex;
+            progressState.lastDonePercent = result.done;
+            progressState.lastUpdatedAt = Date.now();
+            saveProgressState(progressState);
+            lastStatusOverride = null;
+        } else if (result.reason === 'zero_length') {
+            progressState.lastDonePercent = 0;
+            lastStatusOverride = { text: '路線長度異常 (0%)', tone: 'warn' };
+        } else if (result.reason === 'weak_signal') {
+            lastStatusOverride = {
+                text: '訊號較弱(±' + result.accuracy + 'm)',
+                tone: 'warn'
+            };
+        } else {
+            const distHint = result.nearestDist ? ' (距' + result.nearestDist + 'm)' : '';
+            lastStatusOverride = {
+                text: '未在路線上' + distHint,
+                tone: 'warn'
+            };
+        }
+
+        renderProgressUI();
+    }
 
     function requestSingleLocation(isManual) {
         if (document.hidden) return;
@@ -1065,76 +1152,115 @@
             return;
         }
 
+        stopActiveGeolocation();
         const myToken = ++activeLocateToken;
         isLocating = true;
-        lastAutoLocateAt = Date.now();
+        locateStartedAt = Date.now();
+        lastAutoLocateAt = locateStartedAt;
         lastStatusOverride = null;
+        let bestCoarseAccuracy = Infinity;
+
         renderProgressUI();
+        startLocateElapsedTicker(myToken);
 
+        function finishWarmupTimeout() {
+            if (myToken !== activeLocateToken) return;
+            stopActiveGeolocation();
+            if (Number.isFinite(bestCoarseAccuracy)) {
+                lastStatusOverride = {
+                    text: '訊號較弱(±' + Math.round(bestCoarseAccuracy) + 'm)',
+                    tone: 'warn'
+                };
+            } else {
+                lastStatusOverride = {
+                    text: '定位逾時(45s)，請保持亮屏再試',
+                    tone: 'warn'
+                };
+            }
+            renderProgressUI();
+        }
+
+        function startWarmupWatch() {
+            if (myToken !== activeLocateToken || document.hidden) return;
+            if (typeof navigator.geolocation.watchPosition !== 'function') {
+                finishWarmupTimeout();
+                return;
+            }
+
+            // 步驟 2：最長 45 秒強制保險絲，絕不背景常駐
+            warmupFuseTimer = setTimeout(finishWarmupTimeout, GEO_WARMUP_FUSE_MS);
+
+            try {
+                activeWatchId = navigator.geolocation.watchPosition(
+                    function onWatchSuccess(pos) {
+                        if (myToken !== activeLocateToken || document.hidden) {
+                            stopActiveGeolocation();
+                            return;
+                        }
+                        const coords = pos && pos.coords;
+                        if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)) {
+                            return;
+                        }
+                        const acc = Number(coords.accuracy);
+                        if (!Number.isFinite(acc) || acc <= MAX_GPS_ACCURACY_M) {
+                            // 一旦抓到合格座標 (<= 200m)，立刻 clearWatch() 關閉 GPS 並更新百分比
+                            stopActiveGeolocation();
+                            applyLocatedPosition(coords);
+                        } else if (acc < bestCoarseAccuracy) {
+                            bestCoarseAccuracy = acc;
+                        }
+                    },
+                    function onWatchError(err) {
+                        if (myToken !== activeLocateToken || document.hidden) {
+                            stopActiveGeolocation();
+                            return;
+                        }
+                        if (err && err.code === 1) {
+                            stopActiveGeolocation();
+                            lastStatusOverride = { text: '請允許手錶定位權限', tone: 'warn' };
+                            renderProgressUI();
+                        } else if (err && err.code === 3) {
+                            finishWarmupTimeout();
+                        }
+                    },
+                    GEO_WARMUP_OPTIONS
+                );
+            } catch (e) {
+                finishWarmupTimeout();
+            }
+        }
+
+        // 步驟 1：快速借用系統快取／融合定位（10s 逾時、允許 120s 快取）
         navigator.geolocation.getCurrentPosition(
-            function onSuccess(pos) {
+            function onFastSuccess(pos) {
                 if (myToken !== activeLocateToken || document.hidden) return;
-                isLocating = false;
-
                 const coords = pos && pos.coords;
-                if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)) {
-                    lastStatusOverride = { text: '無法取得有效座標', tone: 'warn' };
+                if (coords && Number.isFinite(coords.latitude) && Number.isFinite(coords.longitude)) {
+                    const acc = Number(coords.accuracy);
+                    if (!Number.isFinite(acc) || acc <= MAX_GPS_ACCURACY_M) {
+                        stopActiveGeolocation();
+                        applyLocatedPosition(coords);
+                        return;
+                    }
+                    if (acc < bestCoarseAccuracy) {
+                        bestCoarseAccuracy = acc;
+                    }
+                }
+                // 步驟 1 精準度 > 200m，銜接步驟 2 限時 45 秒 GPS 暖機
+                startWarmupWatch();
+            },
+            function onFastError(err) {
+                if (myToken !== activeLocateToken || document.hidden) return;
+                if (err && err.code === 1) {
+                    stopActiveGeolocation();
+                    lastStatusOverride = { text: '請允許手錶定位權限', tone: 'warn' };
                     renderProgressUI();
                     return;
                 }
-
-                const result = evaluateRouteProgress(
-                    coords.latitude,
-                    coords.longitude,
-                    coords.accuracy,
-                    cachedRoute.points,
-                    routeCumDist,
-                    routeTotalDist,
-                    progressState.lastMatchedIndex
-                );
-
-                if (result.accepted) {
-                    progressState.lastMatchedIndex = result.matchedIndex;
-                    progressState.lastDonePercent = result.done;
-                    progressState.lastUpdatedAt = Date.now();
-                    saveProgressState(progressState);
-                    lastStatusOverride = null;
-                } else if (result.reason === 'zero_length') {
-                    progressState.lastDonePercent = 0;
-                    lastStatusOverride = { text: '路線長度異常 (0%)', tone: 'warn' };
-                } else if (result.reason === 'weak_signal') {
-                    // 保留上次有效百分比與節點索引
-                    lastStatusOverride = {
-                        text: '訊號較弱 (±' + result.accuracy + 'm)',
-                        tone: 'warn'
-                    };
-                } else {
-                    // 距離路線過遠：保留上次有效百分比與節點索引
-                    const distHint = result.nearestDist ? ' (距' + result.nearestDist + 'm)' : '';
-                    lastStatusOverride = {
-                        text: '未在路線上' + distHint,
-                        tone: 'warn'
-                    };
-                }
-
-                renderProgressUI();
+                // 步驟 1 逾時或失敗，銜接步驟 2 限時 45 秒 GPS 暖機
+                startWarmupWatch();
             },
-            function onError(err) {
-                if (myToken !== activeLocateToken || document.hidden) return;
-                isLocating = false;
-
-                let msg = '定位失敗，請稍後再試';
-                if (err && err.code === 1) {
-                    msg = '請允許手錶定位權限';
-                } else if (err && err.code === 2) {
-                    msg = 'GPS 訊號無法取得';
-                } else if (err && err.code === 3) {
-                    msg = '定位逾時，請按更新';
-                }
-                lastStatusOverride = { text: msg, tone: 'warn' };
-                renderProgressUI();
-            },
-            GEO_OPTIONS
+            GEO_FAST_OPTIONS
         );
     }
 
@@ -1199,10 +1325,10 @@
         resetBtn.classList.remove('is-confirm');
     }
 
-    // 進入背景／休眠時：立即中止所有未完成定位、網路請求與計時器，確保休眠零耗電
+    // 進入背景／休眠時：立即 clearWatch() 並中止所有未完成定位、網路請求與計時器，確保休眠零耗電
     function stopAllBackgroundActivity() {
         activeLocateToken++;
-        isLocating = false;
+        stopActiveGeolocation();
 
         if (autoLocateTimer) {
             clearTimeout(autoLocateTimer);

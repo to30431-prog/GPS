@@ -1,8 +1,9 @@
-const CACHE_VERSION = 'v4.68';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v4.68';
+const CACHE_VERSION = 'v4.69';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v4.69';
 const CACHE_ASSETS = [
   './',
   './index.html',
+  './watch.html',
   './style.css',
   './src/config-state.js',
   './src/carModels.js',
@@ -22,6 +23,7 @@ const CACHE_ASSETS = [
   './src/speed-cameras.js',
   './src/fleet-radio-ptt.js',
   './src/main.js',
+  './src/watch.js',
   './manifest.json',
   './icon-512.webp',
   './garbage-truck.webp',

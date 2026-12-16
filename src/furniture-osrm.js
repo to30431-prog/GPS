@@ -2288,388 +2288,54 @@ async function fetchAllSharedCommunityBuildings() {
     return Array.from(buildingMap.values());
 }
 
-// 取得按啟用順序排列的 API Key 候選清單（動態讀取畫面最新 .trim() 金鑰，當遇到 HTTP 429 時自動輪替下一組）
-function getOrderedGeminiApiKeysForDispatch() {
-    const mergedRaw = [];
-    // 優先納入開發者面板正在編輯或已載入的金鑰清單（即便尚未按儲存並同步也立即生效）
-    if (Array.isArray(editingAdminAiKeys) && editingAdminAiKeys.length > 0) {
-        editingAdminAiKeys.forEach(k => {
-            const cleanKey = String(k?.key || '').trim();
-            if (cleanKey) {
-                mergedRaw.push({
-                    id: k.id,
-                    key: cleanKey,
-                    note: String(k.note || '').trim() || '自訂金鑰'
-                });
-            }
-        });
+// Gemini 金鑰只放在 GAS 代理後台；App 只送派工文字與社區名稱，不接觸金鑰
+async function callGeminiProxy(payload, timeoutMs) {
+    const resp = await fetchWithTimeout(GEMINI_PROXY_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+    }, timeoutMs || 35000);
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data || data.ok !== true) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}：AI 後台回應錯誤`);
     }
-    // 合併 systemNavConfig 已存金鑰
-    const savedKeys = normalizeAiApiKeysArray(systemNavConfig.aiApiKeys);
-    savedKeys.forEach(k => {
-        const cleanKey = String(k?.key || '').trim();
-        if (cleanKey && !mergedRaw.some(existing => existing.key === cleanKey)) {
-            mergedRaw.push({
-                id: k.id,
-                key: cleanKey,
-                note: String(k.note || '').trim() || '自訂金鑰'
-            });
-        }
-    });
-    // 若新增金鑰輸入框中有未按「確認新增」的金鑰，也納入候選
-    const pendingInputKey = (document.getElementById('adminNewAiKeyInput')?.value || '').trim();
-    const pendingInputNote = (document.getElementById('adminNewAiKeyNoteInput')?.value || '').trim();
-    if (pendingInputKey && !mergedRaw.some(existing => existing.key === pendingInputKey)) {
-        mergedRaw.push({
-            id: '__pending_input__',
-            key: pendingInputKey,
-            note: pendingInputNote || '新填入金鑰'
-        });
-    }
-
-    const activeId = editingActiveAiKeyId || systemNavConfig.activeAiKeyId;
-    const ordered = [];
-    const activeObj = mergedRaw.find(k => k.id === activeId);
-    if (activeObj) ordered.push(activeObj);
-    mergedRaw.forEach(k => {
-        if (!activeObj || k.key !== activeObj.key) {
-            ordered.push(k);
-        }
-    });
-    return ordered;
+    return data;
 }
 
-// 從 Gemini 回傳文字中提取合法 JSON 陣列
-function extractJsonArrayFromGeminiText(rawText) {
-    const cleaned = String(rawText || '')
-        .replace(/^```json\s*/i, '')
-        .replace(/^```\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .trim();
-    try {
-        const direct = JSON.parse(cleaned);
-        if (Array.isArray(direct)) return direct;
-    } catch (e) {}
-
-    const firstBracket = cleaned.indexOf('[');
-    const lastBracket = cleaned.lastIndexOf(']');
-    if (firstBracket !== -1 && lastBracket > firstBracket) {
-        const sub = cleaned.slice(firstBracket, lastBracket + 1);
-        const parsed = JSON.parse(sub);
-        if (Array.isArray(parsed)) return parsed;
-    }
-    throw new Error('AI 回傳格式非有效 JSON 陣列');
-}
-
-// 建立 Gemini 模型候選陣列（優先呼叫當前選中的 gemini-3.6-flash 或 gemini-4-hydrogen）
-function getGeminiModelCandidates(selectedModel) {
-    const primary = getCurrentSelectedAiModel(selectedModel);
-    if (primary === 'gemini-4-hydrogen') {
-        return ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.0-flash'];
-    }
-    return ['gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
-}
-
-// ⚡ 單組 API Key 純文字輕量連線測試（獨立 AbortController 20秒逾時＋明確 abort 原因＋保留完整 HTTP 狀態碼與 API 原始錯誤訊息）
-async function testSingleGeminiApiKey(rawApiKey, rawModelName) {
-    const apiKey = String(rawApiKey || '').trim();
+async function testGeminiProxyConnection(rawModelName) {
     const selectedModel = getCurrentSelectedAiModel(rawModelName);
     const startMs = performance.now();
-    const TIMEOUT_MS = 20000;
-    const TIMEOUT_REASON = '連線逾時（超過 20 秒），請檢查網路狀態';
-
-    // 封裝獨立綁定於本次測試點擊的 20 秒 AbortController 請求，確保 finally 必執行 clearTimeout
-    const runSingleTestFetch = async (url, fetchOptions) => {
-        const controller = new AbortController();
-        const timerId = setTimeout(() => {
-            controller.abort(TIMEOUT_REASON);
-        }, TIMEOUT_MS);
-
-        try {
-            const response = await fetch(url, {
-                ...fetchOptions,
-                signal: controller.signal
-            });
-            return response;
-        } catch (fetchErr) {
-            if (controller.signal.aborted) {
-                const reason = controller.signal.reason;
-                const msg = typeof reason === 'string' && reason.trim()
-                    ? reason.trim()
-                    : TIMEOUT_REASON;
-                const abortError = new Error(msg);
-                abortError.name = 'AbortError';
-                abortError.isTimeout = true;
-                throw abortError;
-            }
-            throw new Error(formatGeminiTestErrorMessage(fetchErr));
-        } finally {
-            clearTimeout(timerId);
-        }
+    const data = await callGeminiProxy({ action: 'test', model: selectedModel }, 20000);
+    return {
+        ok: true,
+        elapsedSec: ((performance.now() - startMs) / 1000).toFixed(1),
+        testedModel: selectedModel,
+        actualEndpointModel: data.usedModel || selectedModel
     };
-
-    if (!apiKey) {
-        // 若未提供自訂 Key，測試後端預設環境金鑰（同樣為純文字 ping、不含 google_search，逾時 20 秒）
-        const res = await runSingleTestFetch('/api/gemini/test', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                apiKey: '',
-                model: selectedModel
-            })
-        });
-        if (res.ok) {
-            const data = await res.json().catch(() => ({}));
-            const elapsedSec = data?.elapsedSec || ((performance.now() - startMs) / 1000).toFixed(1);
-            return {
-                ok: true,
-                elapsedSec,
-                testedModel: selectedModel,
-                actualEndpointModel: data?.testedModel || selectedModel
-            };
-        }
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData?.error || `HTTP ${res.status} 連線失敗`);
-    }
-
-    // 直接對標準 v1beta REST 端點發送最輕量純文字 "ping"（maxOutputTokens: 10，嚴禁附加 tools: [{ google_search: {} }]）
-    const candidateModels = getGeminiModelCandidates(selectedModel);
-    let lastStatus = 500;
-    let lastDetailedReason = '未知錯誤';
-
-    for (const modelId of candidateModels) {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const resp = await runSingleTestFetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ parts: [{ text: 'ping' }] }],
-                generationConfig: {
-                    maxOutputTokens: 10
-                }
-            })
-        });
-
-        lastStatus = resp.status;
-        if (resp.ok) {
-            const elapsedSec = ((performance.now() - startMs) / 1000).toFixed(1);
-            return {
-                ok: true,
-                elapsedSec,
-                testedModel: selectedModel,
-                actualEndpointModel: modelId
-            };
-        }
-
-        const rawBodyText = await resp.text().catch(() => '');
-        let errJson = null;
-        try {
-            errJson = rawBodyText ? JSON.parse(rawBodyText) : null;
-        } catch (e) {}
-
-        const apiErrStatus = errJson?.error?.status ? ` (${errJson.error.status})` : '';
-        const apiErrMsg = errJson?.error?.message || rawBodyText.slice(0, 200) || `HTTP ${resp.status}`;
-        lastDetailedReason = `HTTP ${resp.status}${apiErrStatus}：${apiErrMsg}`;
-
-        // 若為無效金鑰或權限錯誤 (400 API_KEY_INVALID / 403 PERMISSION_DENIED) 則立即停止並顯示原始錯誤訊息
-        if (resp.status === 400 || resp.status === 403) {
-            if (/API_KEY_INVALID|key not valid|PERMISSION_DENIED|unregistered callers|API_KEY_SERVICE_BLOCKED/i.test(apiErrMsg + apiErrStatus)) {
-                throw new Error(lastDetailedReason);
-            }
-        }
-        // 若為 404 (自訂別名模型在官方端點需對應底層模型) 或 429，繼續嘗試下一個相容模型 ID
-    }
-
-    throw new Error(lastDetailedReason);
 }
 
-// 一、Gemini API 只負責「整理地址與社區名稱」（不掛載 google_search 工具以避免 429 錯誤，嚴禁由 AI 推測經緯度）
-async function callGeminiRestDirectly(rawApiKey, rawModelName, dispatchText, communities) {
-    const apiKey = String(rawApiKey || '').trim();
-    const selectedModel = getCurrentSelectedAiModel(rawModelName);
-
-    const validCommunityNames = Array.isArray(communities)
-        ? communities.map(c => String(c.title || c.name || '').trim()).filter(Boolean)
-        : [];
-
-    const communityListJson = JSON.stringify(validCommunityNames);
-
-    const promptText = `你是一個專業的新北市鶯歌區清潔隊大型家具清運派工單文字整理助手。
-你只需要負責「整理地址與社區名稱」並去除電話號碼、聯絡人等雜訊，嚴禁自行推測或編造經緯度座標。
-
-以下是全車隊目前已建檔的「已標註社區大樓名稱清單（共 ${validCommunityNames.length} 處）」：
-${communityListJson}
-
-以下是使用者貼上的今日大型家具派工單文字：
-"""
-${dispatchText.trim()}
-"""
-
-請嚴格遵照以下規則萃取每一筆清運地點：
-1. 若該筆地點為社區大樓（或與上方「已標註社區大樓名稱清單」相符／高度相似）：
-   - 將 matchedCommunity 填入匹配到的清單內標準社區名稱（若清單內無完全對應但明確為社區名稱，填入該社區名稱）。
-   - 將 name 設為該社區名稱（例如 "龍鳳呈祥"）。
-   - 將 fullAddress 設為 "新北市鶯歌區" 加上該社區或門牌地址（去除電話與雜訊）。
-2. 若該筆為一般門牌地址、巷弄或路段：
-   - 去除電話號碼、手機、聯絡人稱呼、時間等雜訊，若有明顯鶯歌路名同音錯別字請修正為正確路名。
-   - 將 name 設為簡潔門牌地址（例如 "建國路120號"）。
-   - 將 fullAddress 自動補齊前綴為完整標準門牌地址（必須以 "新北市鶯歌區" 開頭，例如 "新北市鶯歌區建國路120號"，並去除幾樓之幾等樓層尾綴以便門牌定位）。
-   - 將 matchedCommunity 設為 ""。
-3. 純木頭判斷 (isPureWood)：只要該站文字中有提及「純木頭」、「木頭」、「全木」、「純木」、「木櫃/木桌/木床（標明木頭）」、「垃圾車支援」或「需垃圾車」等關鍵字，請將 isPureWood 設為 true，否則設為 false。
-4. 嚴格只回傳 JSON 陣列（不要加任何額外解說文字，也不要回傳 lat/lng），每筆物件包含以下欄位：
-   - order：順序（數字 1, 2, 3...）
-   - name：顯示名稱（字串，例如 "龍鳳呈祥" 或 "建國路120號"）
-   - fullAddress：完整標準地址（字串，自動補齊前綴為 "新北市鶯歌區..."，已去除電話與樓層雜訊）
-   - matchedCommunity：匹配到的社區大樓名稱（字串，若為一般門牌則為 ""）
-   - isPureWood：是否純木頭需垃圾車支援（布林值 true 或 false）
-   - note：家具品項與數量備註（字串，例如 "沙發1組、床墊1張"，若無則為 ""）
-
-輸出範例格式：
-[{"order":1,"name":"龍鳳呈祥","fullAddress":"新北市鶯歌區龍鳳呈祥","matchedCommunity":"龍鳳呈祥","isPureWood":false,"note":"沙發1組"},{"order":2,"name":"建國路120號","fullAddress":"新北市鶯歌區建國路120號","matchedCommunity":"","isPureWood":true,"note":"純木頭衣櫃x2"}]`;
-
-    const candidateRestModels = getGeminiModelCandidates(selectedModel);
-    let lastStatus = 500;
-    let lastErrText = '';
-
-    // 純文字呼叫標準 v1beta REST 端點（不帶 tools: [{ google_search: {} }]，徹底避免免費版工具配額 429）
-    for (const restModel of candidateRestModels) {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${restModel}:generateContent?key=${apiKey}`;
-        const resp = await fetchWithTimeout(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ parts: [{ text: promptText }] }],
-                generationConfig: {
-                    temperature: 0.1
-                }
-            })
-        }, 28000);
-
-        lastStatus = resp.status;
-        if (resp.ok) {
-            const data = await resp.json();
-            const parts = data?.candidates?.[0]?.content?.parts || [];
-            const rawText = parts.map(p => p.text || '').join('\n').trim() || '[]';
-            const items = extractJsonArrayFromGeminiText(rawText);
-            return Array.isArray(items) ? items : [];
-        }
-
-        const errObj = await resp.json().catch(() => null);
-        lastErrText = errObj?.error?.message || `HTTP ${resp.status}`;
-
-        if ((resp.status === 400 || resp.status === 403) && /API_KEY_INVALID|key not valid|PERMISSION_DENIED/i.test(lastErrText)) {
-            const authErr = new Error(`HTTP ${resp.status}：${lastErrText}`);
-            authErr.status = resp.status;
-            throw authErr;
-        }
-    }
-
-    if (lastStatus === 429 || /RESOURCE_EXHAUSTED|quota/i.test(lastErrText)) {
-        const err429 = new Error(`HTTP 429 RESOURCE_EXHAUSTED：${lastErrText || 'API Key 額度已達上限'}`);
-        err429.status = 429;
-        throw err429;
-    }
-
-    const err = new Error(`HTTP ${lastStatus}：${lastErrText || 'Gemini 派工單整理失敗'}`);
-    err.status = lastStatus;
-    throw err;
+// 相容舊呼叫名稱：不再接受或使用任何前端金鑰，一律測試後台代理
+async function testSingleGeminiApiKey(_rawApiKey, rawModelName) {
+    return testGeminiProxyConnection(rawModelName);
 }
 
-// 呼叫 AI 整理派工單地址與社區名稱（動態讀取當前選定模型，支援多組 API Key 遇 429 自動輪替下一組）
 async function requestAiDispatchParseWithRotation(dispatchText, communities, onStatusUpdate) {
     const selectedModel = getCurrentSelectedAiModel();
-    const orderedKeys = getOrderedGeminiApiKeysForDispatch();
-
-    // 候選嘗試清單：若有設定自訂 API Key 則依序嘗試每一組，最後或無設定時也嘗試伺服器環境金鑰 ('')
-    const attempts = orderedKeys.length > 0
-        ? [...orderedKeys, { id: '__server_env__', key: '', note: '系統預設金鑰' }]
-        : [{ id: '__server_env__', key: '', note: '系統預設金鑰' }];
-
-    let lastError = null;
-
-    for (let i = 0; i < attempts.length; i++) {
-        const candidate = attempts[i];
-        const cleanKey = String(candidate.key || '').trim();
-        const keyNote = candidate.note || `金鑰 #${i + 1}`;
-        const attemptStartMs = performance.now();
-
-        if (i > 0 && typeof onStatusUpdate === 'function') {
-            onStatusUpdate(`🔄 前一組金鑰額度達上限，自動切換至「${keyNote}」（模型：${selectedModel}）重試中...`);
-        }
-
-        // 若有自訂 API Key，優先直接呼叫標準 v1beta REST API（純文字輕量萃取地址與社區）
-        if (cleanKey) {
-            try {
-                const items = await callGeminiRestDirectly(cleanKey, selectedModel, dispatchText, communities);
-                const elapsedSec = ((performance.now() - attemptStartMs) / 1000).toFixed(1);
-                if (candidate.id !== '__server_env__' && candidate.id !== '__pending_input__' && candidate.id !== systemNavConfig.activeAiKeyId) {
-                    systemNavConfig.activeAiKeyId = candidate.id;
-                    editingActiveAiKeyId = candidate.id;
-                    persistAdminAiSettingsImmediately();
-                }
-                return {
-                    items,
-                    usedKeyNote: keyNote,
-                    elapsedSec
-                };
-            } catch (restErr) {
-                lastError = restErr;
-                if (restErr && (restErr.status === 429 || /429|RESOURCE_EXHAUSTED/i.test(String(restErr.message || '')))) {
-                    continue;
-                }
-            }
-        }
-
-        // 備援或使用系統預設金鑰時呼叫後端 /api/gemini/dispatch
-        try {
-            const res = await fetchWithTimeout('/api/gemini/dispatch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    dispatchText,
-                    model: selectedModel,
-                    apiKey: cleanKey,
-                    communities
-                })
-            }, 35000);
-
-            if (res.status === 429) {
-                const errData429 = await res.json().catch(() => ({}));
-                lastError = new Error(errData429?.error || `HTTP 429：金鑰「${keyNote}」額度已達上限`);
-                continue;
-            }
-
-            if (res.ok) {
-                const payload = await res.json();
-                const elapsedSec = ((performance.now() - attemptStartMs) / 1000).toFixed(1);
-                if (candidate.id !== '__server_env__' && candidate.id !== '__pending_input__' && candidate.id !== systemNavConfig.activeAiKeyId) {
-                    systemNavConfig.activeAiKeyId = candidate.id;
-                    editingActiveAiKeyId = candidate.id;
-                    persistAdminAiSettingsImmediately();
-                }
-                return {
-                    items: Array.isArray(payload.items) ? payload.items : [],
-                    usedKeyNote: keyNote,
-                    elapsedSec
-                };
-            }
-
-            const errData = await res.json().catch(() => ({}));
-            if (errData?.code === 'RESOURCE_EXHAUSTED' || errData?.isQuotaError) {
-                lastError = new Error(errData.error || `HTTP 429：金鑰「${keyNote}」額度限制`);
-                continue;
-            }
-            if (!lastError) {
-                lastError = new Error(errData?.error || `HTTP ${res.status}：AI 服務回應錯誤`);
-            }
-        } catch (err) {
-            if (!lastError) {
-                lastError = err;
-            }
-        }
+    const startMs = performance.now();
+    if (typeof onStatusUpdate === 'function') {
+        onStatusUpdate(`🤖 正在請 AI 後台整理派工單（模型：${selectedModel}）...`);
     }
-
-    throw lastError || new Error('HTTP 400 MISSING_API_KEY：無法完成 AI 派工查詢，請至開發者模式檢查或新增 Gemini API Key');
+    const data = await callGeminiProxy({
+        action: 'dispatch',
+        model: selectedModel,
+        dispatchText,
+        communities
+    }, 45000);
+    return {
+        items: Array.isArray(data.items) ? data.items : [],
+        usedKeyNote: '後台代理',
+        elapsedSec: ((performance.now() - startMs) / 1000).toFixed(1)
+    };
 }
 
 // ==========================================

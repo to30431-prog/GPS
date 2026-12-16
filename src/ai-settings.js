@@ -5,8 +5,8 @@
 
 // --- 10.9 開發者模式設定面板表單渲染與雙向同步（含 v3.27 🤖 AI 智慧派工模型切換＋多組 API Key 管理） ---
 let selectedAdminAiModel = systemNavConfig.aiDispatchModel || 'gemini-3.6-flash';
-let editingAdminAiKeys = normalizeAiApiKeysArray(systemNavConfig.aiApiKeys);
-let editingActiveAiKeyId = systemNavConfig.activeAiKeyId || '';
+let editingAdminAiKeys = [];
+let editingActiveAiKeyId = '';
 
 function maskGeminiApiKey(rawKey) {
     const k = String(rawKey || '').trim();
@@ -279,8 +279,8 @@ function renderAdminAiKeyListUI() {
 
 async function persistAdminAiSettingsImmediately() {
     systemNavConfig.aiDispatchModel = getCurrentSelectedAiModel(selectedAdminAiModel);
-    systemNavConfig.aiApiKeys = normalizeAiApiKeysArray(editingAdminAiKeys);
-    systemNavConfig.activeAiKeyId = editingActiveAiKeyId;
+    systemNavConfig.aiApiKeys = [];
+    systemNavConfig.activeAiKeyId = '';
     try {
         localStorage.setItem('yingge_system_nav_config_v31', JSON.stringify(systemNavConfig));
     } catch (e) {}
@@ -321,131 +321,37 @@ async function persistAdminAiSettingsImmediately() {
         });
     });
 
-    // 2. 「+ 新增填入新一組 API Key」展開/收合按鈕
-    const toggleBtn = document.getElementById('btnToggleAddAiKeyForm');
-    const formWrap = document.getElementById('adminAddAiKeyFormWrap');
-    const noteInput = document.getElementById('adminNewAiKeyNoteInput');
-    const keyInput = document.getElementById('adminNewAiKeyInput');
-    const saveKeyBtn = document.getElementById('btnSaveNewAiKey');
-    const testNewKeyBtn = document.getElementById('btnTestNewAiKeyInput');
-    const cancelKeyBtn = document.getElementById('btnCancelNewAiKey');
-
-    // 確保輸入框點擊或觸控時明確 stopPropagation 並 focus，絕不被外層攔截
-    [noteInput, keyInput, document.getElementById('adminAnnouncementInput')].forEach(inp => {
-        if (!inp) return;
-        ['pointerdown', 'touchstart', 'mousedown', 'click'].forEach(evt => {
-            inp.addEventListener(evt, (e) => {
-                e.stopPropagation();
-            }, { passive: true });
-        });
-        inp.addEventListener('click', () => {
-            inp.focus();
-        });
-    });
-
-    toggleBtn?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!formWrap) return;
-        const willShow = formWrap.classList.contains('hidden');
-        if (willShow) {
-            formWrap.classList.remove('hidden');
-            setTimeout(() => {
-                noteInput?.focus();
-            }, 60);
-        } else {
-            formWrap.classList.add('hidden');
-        }
-    });
-
-    cancelKeyBtn?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (keyInput) keyInput.value = '';
-        if (noteInput) noteInput.value = '';
-        formWrap?.classList.add('hidden');
-    });
-
-    // 新增金鑰表單內的「⚡ 測試連線」按鈕：即使還沒按「確認新增」或「儲存並同步」，也立即用當下點選的模型與輸入框 .trim() 金鑰測試
-    testNewKeyBtn?.addEventListener('click', async (e) => {
+    // 2. 測試 GAS 後台代理連線（金鑰只在後台，App 不接觸金鑰）
+    const testProxyBtn = document.getElementById('btnTestGeminiProxy');
+    testProxyBtn?.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (isTestingGeminiKeyInProgress) return;
-
-        const rawKey = (keyInput?.value || '').trim();
-        const rawNote = (noteInput?.value || '').trim() || '新輸入金鑰';
         const liveModel = getCurrentSelectedAiModel();
         const testStatusBox = document.getElementById('adminAiKeyTestStatusBox');
-
-        if (!rawKey) {
-            if (testStatusBox) {
-                testStatusBox.className = 'rounded-xl p-2.5 text-[11px] font-extrabold leading-relaxed border bg-amber-50 border-amber-300 text-amber-800';
-                testStatusBox.innerHTML = '⚠️ 請先在 API Key 輸入框貼上金鑰再點擊測試連線！';
-                testStatusBox.classList.remove('hidden');
-            }
-            keyInput?.focus();
-            return;
-        }
-
-        const origHtml = '⚡ 測試連線';
         isTestingGeminiKeyInProgress = true;
-        setAllAiKeyTestButtonsDisabled(true, testNewKeyBtn);
-
+        testProxyBtn.disabled = true;
         if (testStatusBox) {
             testStatusBox.className = 'rounded-xl p-2.5 text-[11px] font-extrabold leading-relaxed border bg-violet-50 border-violet-200 text-violet-800';
-            testStatusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> 正在使用模型 <b>${liveModel}</b> 測試「${rawNote}」純文字輕量連線（逾時上限 20 秒）...`;
+            testStatusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> 正在測試 AI 後台連線（模型：<b>${liveModel}</b>）...`;
             testStatusBox.classList.remove('hidden');
         }
-
         try {
-            const resInfo = await testSingleGeminiApiKey(rawKey, liveModel);
+            const resInfo = await testGeminiProxyConnection(liveModel);
             if (testStatusBox) {
                 testStatusBox.className = 'rounded-xl p-2.5 text-[11px] font-extrabold leading-relaxed border bg-emerald-50 border-emerald-300 text-emerald-800';
-                testStatusBox.innerHTML = `🟢 Gemini 連線成功（模型：${resInfo.testedModel || liveModel}｜實際回應端點：${resInfo.actualEndpointModel || resInfo.testedModel || liveModel}｜Key：${rawNote}｜耗時 ${resInfo.elapsedSec}s）`;
+                testStatusBox.innerHTML = `🟢 AI 後台連線成功（模型：${resInfo.actualEndpointModel || liveModel}｜耗時 ${resInfo.elapsedSec}s）`;
                 testStatusBox.classList.remove('hidden');
             }
         } catch (err) {
-            const detailedMsg = formatGeminiTestErrorMessage(err);
             if (testStatusBox) {
                 testStatusBox.className = 'rounded-xl p-2.5 text-[11px] font-extrabold leading-relaxed border bg-red-50 border-red-300 text-red-700';
-                testStatusBox.innerHTML = `🔴 Gemini 連線失敗（模型：${liveModel}｜Key：${rawNote}）：${detailedMsg}`;
+                testStatusBox.innerHTML = `🔴 AI 後台連線失敗：${formatGeminiTestErrorMessage(err)}`;
                 testStatusBox.classList.remove('hidden');
             }
         } finally {
             isTestingGeminiKeyInProgress = false;
-            setAllAiKeyTestButtonsDisabled(false);
-            testNewKeyBtn.innerHTML = origHtml;
+            testProxyBtn.disabled = false;
         }
-    });
-
-    saveKeyBtn?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const rawKey = (keyInput?.value || '').trim();
-        const rawNote = (noteInput?.value || '').trim();
-        if (!rawKey) {
-            keyInput?.focus();
-            return;
-        }
-
-        // 若已存在相同 Key 則更新備註並設為啟用，否則新增一組
-        const existing = editingAdminAiKeys.find(item => item.key === rawKey);
-        if (existing) {
-            if (rawNote) existing.note = rawNote;
-            editingActiveAiKeyId = existing.id;
-        } else {
-            const newId = `aikey_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            editingAdminAiKeys.push({
-                id: newId,
-                key: rawKey,
-                note: rawNote || `金鑰 #${editingAdminAiKeys.length + 1}`,
-                createdAt: Date.now()
-            });
-            editingActiveAiKeyId = newId;
-        }
-
-        if (keyInput) keyInput.value = '';
-        if (noteInput) noteInput.value = '';
-        formWrap?.classList.add('hidden');
-        vibrate(25);
-        renderAdminAiKeyListUI();
-        persistAdminAiSettingsImmediately();
     });
 })();
 
@@ -470,8 +376,8 @@ function populateAdminSettingsForm(cfg) {
     const c = normalizeSystemConfig(cfg);
     // 同步 AI 模型與多組 API Key 清單
     selectedAdminAiModel = c.aiDispatchModel || 'gemini-3.6-flash';
-    editingAdminAiKeys = normalizeAiApiKeysArray(c.aiApiKeys);
-    editingActiveAiKeyId = c.activeAiKeyId || (editingAdminAiKeys[0]?.id || '');
+    editingAdminAiKeys = [];
+    editingActiveAiKeyId = '';
     highlightAdminAiModelBtn(selectedAdminAiModel);
     renderAdminAiKeyListUI();
 
@@ -633,8 +539,8 @@ function readAdminSettingsForm() {
         maxSpeedKmh: getVal('adminMaxSpeedInput'),
         minLockSpeedKmh: getVal('adminMinLockSpeedInput'),
         aiDispatchModel: selectedAdminAiModel,
-        aiApiKeys: editingAdminAiKeys,
-        activeAiKeyId: editingActiveAiKeyId,
+        aiApiKeys: [],
+        activeAiKeyId: '',
         requireApproval: reqApprovalVal,
         requireUserApproval: reqApprovalVal,
         festivalThemeEnabled: getChecked('adminFestivalThemeEnabledInput'),
@@ -661,11 +567,6 @@ async function openAdminSettingsPanel() {
     // 若使用者此時已經按了「⚡ 測試連線」正在測試中，不要重繪表單避免打斷測試狀態顯示
     if (isTestingGeminiKeyInProgress) {
         return;
-    }
-    // 若本機已有剛新增的 API Keys 而雲端還是空的，保留合併本機 Keys
-    if (editingAdminAiKeys.length > 0 && (!Array.isArray(cloudCfg.aiApiKeys) || cloudCfg.aiApiKeys.length === 0)) {
-        cloudCfg.aiApiKeys = editingAdminAiKeys;
-        cloudCfg.activeAiKeyId = editingActiveAiKeyId;
     }
     applySystemConfigToRuntime(cloudCfg);
     populateAdminSettingsForm(cloudCfg);
@@ -768,8 +669,8 @@ document.getElementById('btnClearAdminAnnouncement')?.addEventListener('click', 
 document.getElementById('btnResetAdminDefaults')?.addEventListener('click', () => {
     populateAdminSettingsForm({
         ...DEFAULT_SYSTEM_CONFIG,
-        aiApiKeys: editingAdminAiKeys,
-        activeAiKeyId: editingActiveAiKeyId
+        aiApiKeys: [],
+        activeAiKeyId: ''
     });
 });
 

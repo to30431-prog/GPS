@@ -17,7 +17,7 @@ const SYSTEM_CONFIG_PURE_KEYS = [
     'showOnlineFleetList', 'onlineFleetListDevOnly', 'hiddenRadarDeviceIds', 'showFleetSleepStatus', 'fleetSleepMaxMinutes',
     'maxAccuracyMeters', 'maxSpeedKmh', 'minLockSpeedKmh', 'announcementText',
     'requireApproval', 'requireUserApproval', 'festivalTheme', 'festivalThemeEnabled',
-    'buildingManagerPassword', 'aiDispatchModel', 'aiApiKeys', 'activeAiKeyId', 'updatedAt'
+    'buildingManagerPassword', 'aiDispatchModel', 'updatedAt'
 ];
 let lastSystemConfigFetchAt = 0;
 let lastSystemConfigRemoteTs = '';

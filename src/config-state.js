@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.75';
+const APP_VERSION = 'v4.76';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.75
+// 確保畫面上所有版本號膠囊同步顯示為 v4.76
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -336,6 +336,8 @@ let lastRouteLayerRenderTime = 0;
 // ⚙️ v3.1 動態導航與車隊系統參數（與 Firebase system_config 雙向即時同步，讀取不到時自動套用預設值）
 // ==========================================
 const ALLOWED_AI_DISPATCH_MODELS = ['gemini-3.6-flash', 'gemini-4-hydrogen'];
+// Gemini 金鑰只放在 GAS 代理後台，App 不再保存或下發金鑰
+const GEMINI_PROXY_URL = 'https://script.google.com/macros/s/AKfycbz8L00OEE9uMJhwFRGJ0OI2Wf_NA-vcMz-FRq9ljP8MkJ2O0854CGuvglc2sEcMwr8/exec';
 
 const FESTIVAL_THEMES = {
     christmas: {
@@ -420,13 +422,8 @@ function normalizeSystemConfig(raw) {
     const aiDispatchModel = ALLOWED_AI_DISPATCH_MODELS.includes(aiModelRaw)
         ? aiModelRaw
         : DEFAULT_SYSTEM_CONFIG.aiDispatchModel;
-    const aiApiKeys = normalizeAiApiKeysArray(src.aiApiKeys);
-    let activeAiKeyId = typeof src.activeAiKeyId === 'string' ? src.activeAiKeyId.trim() : '';
-    if (aiApiKeys.length > 0 && !aiApiKeys.some(k => k.id === activeAiKeyId)) {
-        activeAiKeyId = aiApiKeys[0].id;
-    } else if (aiApiKeys.length === 0) {
-        activeAiKeyId = '';
-    }
+    const aiApiKeys = [];
+    const activeAiKeyId = '';
 
     const rawMgrPwd = typeof src.buildingManagerPassword === 'string' ? src.buildingManagerPassword.trim() : '';
     const buildingManagerPassword = rawMgrPwd || DEFAULT_SYSTEM_CONFIG.buildingManagerPassword;

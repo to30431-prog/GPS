@@ -69,7 +69,7 @@ function formatGeminiTestErrorMessage(err) {
     if (!err) return '未知連線錯誤，請檢查網路狀態';
     if (typeof err === 'string') {
         if (/aborted without reason|AbortError|timeout|逾時/i.test(err)) {
-            return '連線逾時（超過 20 秒），請檢查網路狀態';
+            return '連線逾時（超過 120 秒），請檢查網路狀態';
         }
         return err;
     }
@@ -82,7 +82,7 @@ function formatGeminiTestErrorMessage(err) {
     ) {
         return rawMsg && rawMsg.includes('連線逾時')
             ? rawMsg
-            : '連線逾時（超過 20 秒），請檢查網路狀態';
+            : '連線逾時（超過 120 秒），請檢查網路狀態';
     }
     if (/Failed to fetch|NetworkError|Load failed|網路/i.test(rawMsg)) {
         return `網路連線異常（${rawMsg}），請檢查行動網路或 Wi-Fi 狀態`;
@@ -211,7 +211,7 @@ function renderAdminAiKeyListUI() {
 
             if (testStatusBox) {
                 testStatusBox.className = 'rounded-xl p-2.5 text-[11px] font-extrabold leading-relaxed border bg-violet-50 border-violet-200 text-violet-800';
-                testStatusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> 正在使用模型 <b>${liveModel}</b> 測試「${keyLabel}」純文字輕量連線（逾時上限 20 秒）...`;
+                testStatusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> 正在使用模型 <b>${liveModel}</b> 測試「${keyLabel}」純文字輕量連線（逾時上限 120 秒）...`;
                 testStatusBox.classList.remove('hidden');
             }
 

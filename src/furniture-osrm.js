@@ -2305,7 +2305,7 @@ async function callGeminiProxy(payload, timeoutMs) {
 async function testGeminiProxyConnection(rawModelName) {
     const selectedModel = getCurrentSelectedAiModel(rawModelName);
     const startMs = performance.now();
-    const data = await callGeminiProxy({ action: 'test', model: selectedModel }, 20000);
+    const data = await callGeminiProxy({ action: 'test', model: selectedModel }, 120000);
     return {
         ok: true,
         elapsedSec: ((performance.now() - startMs) / 1000).toFixed(1),
@@ -2323,14 +2323,14 @@ async function requestAiDispatchParseWithRotation(dispatchText, communities, onS
     const selectedModel = getCurrentSelectedAiModel();
     const startMs = performance.now();
     if (typeof onStatusUpdate === 'function') {
-        onStatusUpdate(`🤖 正在請 AI 後台整理派工單（模型：${selectedModel}）...`);
+        onStatusUpdate(`🤖 正在請 AI 後台整理派工單（模型：${selectedModel}），約需 1 分鐘，請稍候不要關閉...`);
     }
     const data = await callGeminiProxy({
         action: 'dispatch',
         model: selectedModel,
         dispatchText,
         communities
-    }, 45000);
+    }, 150000);
     return {
         items: Array.isArray(data.items) ? data.items : [],
         usedKeyNote: '後台代理',

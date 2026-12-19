@@ -3183,7 +3183,14 @@ document.getElementById('startFollowBtn').onclick = async () => {
                 else if (diffSecs < -60) timeVoice = `延遲 ${Math.floor(Math.abs(diffSecs)/60)} 分鐘`;
                 else timeVoice = "準點";
 
-                speakText(`抵達 ${targetStop.stop_name}，${timeVoice}`);
+                if (!targetStop.scheduled_time) {
+                    const nextStop = window.stopsQueue[window.currentStopIndex + 1];
+                    speakText(nextStop
+                        ? `已到達${targetStop.stop_name}，下一站${nextStop.stop_name || '定點收運'}`
+                        : `已到達${targetStop.stop_name}，本趟收運完成`);
+                } else {
+                    speakText(`抵達 ${targetStop.stop_name}，${timeVoice}`);
+                }
                 window.currentStopIndex++; updateTacticalDisplay(); 
             }
         }

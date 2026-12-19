@@ -2253,7 +2253,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
     window.activeFollowMappedEvents = mappedEvents;
     if (typeof resetPassedRouteReminders === 'function') resetPassedRouteReminders();
 
-    window.stopsQueue = (route.points || []).map((p, index) => ({ ...p, ptIdx: index })).filter(p => p.is_stop === true);
+    window.stopsQueue = (route.points || []).map((p, index) => ({ ...p, ptIdx: index })).filter(p => p.is_stop === true && (!Array.isArray(p.stop_days) || p.stop_days.length === 0 || p.stop_days.includes(new Date().getDay())));
     window.currentStopIndex = 0;
     if (window.stopsQueue.length > 0) {
         document.getElementById('tacticalTimePanel').classList.remove('hidden');

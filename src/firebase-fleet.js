@@ -908,7 +908,7 @@ async function publishRouteToSharedDB(payload, overwriteMode = true, options = {
         const nextVer = maxExistingCloudVer + 1;
 
         cleanPayload.routeId = primaryMatch.routeId || payload.targetRouteId || cleanPayload.routeId || generateRouteId();
-        cleanPayload.id = primaryMatch.id || cleanPayload.routeId;
+        cleanPayload.id = options.forceNewRecordId ? (payload.id || generateRouteId()) : (primaryMatch.id || cleanPayload.routeId);
         cleanPayload.version = nextVer;
         cleanPayload.routeVersion = nextVer;
         cleanPayload.baseVersion = nextVer;
@@ -1421,6 +1421,12 @@ async function verifyPublishedRouteOrRepair(published) {
     return (await existsInShared()) ? 'repaired' : 'failed';
 }
 
+async function verifyPendingRouteRemoved(pendingId) {
+    if (!pendingId) return true;
+    const list = await fetchGasCloudRoutes('pending');
+    return !list.some(item => String(item.id) === String(pendingId));
+}
+
 async function approvePendingRoute(pendingIdx, btnEl) {
     const pr = cachedPendingRoutes[pendingIdx];
     if (!pr || !isAdminUnlocked) return;
@@ -1450,16 +1456,17 @@ async function approvePendingRoute(pendingIdx, btnEl) {
             routeId: resolvedTargetId,
             targetRouteId: resolvedTargetId
         };
-        const published = await publishRouteToSharedDB(payloadToPublish, true);
+        const published = await publishRouteToSharedDB(payloadToPublish, true, { forceNewRecordId: true });
         await postGasCloudRouteAction({
             action: 'delete',
             bucket: 'pending',
-            routeId: pr.routeId || '',
             id: pr.id || '',
             firebaseKey: pr.firebaseKey || ''
         }).catch(() => {});
 
         const verify1 = await verifyPublishedRouteOrRepair(published);
+        const pendingGone1 = await verifyPendingRouteRemoved(pr.id).catch(() => true);
+        if (!pendingGone1) alert(`⚠️「${cleanName}」已發布正式庫，但待審紀錄仍在，請手動駁回該筆待審紀錄！`);
         if (verify1 === 'failed') {
             alert(`⚠️ 核准後讀回正式庫找不到「${cleanName}」，自動補寫也未成功，路線尚未上雲端，請重新上傳！`);
         } else {
@@ -1670,13 +1677,12 @@ async function approveAndPublishReviewedPendingRoute() {
             targetRouteId: finalTargetRouteId
         };
 
-        const published = await publishRouteToSharedDB(payloadToPublish, true);
+        const published = await publishRouteToSharedDB(payloadToPublish, true, { forceNewRecordId: true });
 
         // 3. 發布成功後自動刪待審紀錄（id 已脫鉤，不會誤刪正式版）
         await postGasCloudRouteAction({
             action: 'delete',
             bucket: 'pending',
-            routeId: reviewingPendingRoute?.routeId || '',
             id: reviewingPendingRoute?.id || '',
             firebaseKey: pendingKeyToDelete || ''
         }).catch(() => {});
@@ -1685,6 +1691,8 @@ async function approveAndPublishReviewedPendingRoute() {
         renderHistoryList();
 
         const verify2 = await verifyPublishedRouteOrRepair(published);
+        const pendingGone2 = await verifyPendingRouteRemoved(reviewingPendingRoute?.id).catch(() => true);
+        if (!pendingGone2) alert(`⚠️「${published.name}」已發布正式庫，但待審紀錄仍在，請手動駁回該筆待審紀錄！`);
         exitPendingReviewMode(true);
         if (verify2 === 'failed') {
             alert(`⚠️ 核准後讀回正式庫找不到「${published.name}」，自動補寫也未成功，路線尚未上雲端，請重新上傳！`);

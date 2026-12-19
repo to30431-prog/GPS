@@ -1432,7 +1432,7 @@ async function approvePendingRoute(pendingIdx, btnEl) {
         ((item.name || '').trim().toLowerCase() === cleanName.toLowerCase())
     );
     const isOverwrite = Boolean(matchingShared || pr.uploadAction === 'overwrite');
-    const resolvedTargetId = matchingShared?.routeId || pr.targetRouteId || pr.routeId || generateRouteId();
+    const resolvedTargetId = matchingShared?.routeId || (isOverwrite ? (pr.targetRouteId || pr.routeId) : generateRouteId()) || generateRouteId();
     const modeText = isOverwrite ? '【原地覆蓋升版】正式庫路線' : '【新增發布】至正式路線庫';
     if (!confirm(`確定要核准【${pr.author || '隊員'}】投稿的路線「${cleanName}」並${modeText}嗎？`)) return;
 
@@ -1444,6 +1444,8 @@ async function approvePendingRoute(pendingIdx, btnEl) {
     try {
         const payloadToPublish = {
             ...pr,
+            // 正式版換新 id，與待審紀錄脫鉤，發布後刪待審才不會誤刪正式版
+            id: generateRouteId(),
             name: cleanName,
             routeId: resolvedTargetId,
             targetRouteId: resolvedTargetId
@@ -1465,7 +1467,7 @@ async function approvePendingRoute(pendingIdx, btnEl) {
                 ? `已核准發布「${cleanName}」(v${published.routeVersion})，偵測到正式庫遺失已自動補上！`
                 : `已核准並發布「${cleanName}」(v${published.routeVersion})，並自動清除待審紀錄！`, 'bg-emerald-600');
         }
-        await fetchCloudRoutes();
+        await fetchCloudRoutes(true, true);
     } catch (err) {
         if (err && err.message === 'USER_CANCELLED_VERSION_CONFLICT') {
             showNavAlert('ℹ️', '已取消核准覆蓋，保留雲端較新版本', 'bg-slate-700');
@@ -1643,7 +1645,11 @@ async function approveAndPublishReviewedPendingRoute() {
 
     const cleanName = (reviewingPendingRoute.name || '未命名路線').replace(/^\[待審預覽\]\s*/, '').trim();
     const pendingKeyToDelete = reviewingPendingId;
-    const finalTargetRouteId = targetRouteId || reviewingPendingRoute.routeId || generateRouteId();
+    const rawTargetRouteId = targetRouteId || reviewingPendingRoute.routeId || generateRouteId();
+    // 新路線換新 routeId 與待審脫鉤；覆蓋既有正式路線才沿用原 routeId
+    const finalTargetRouteId = cachedCloudRoutes.some(item => item.routeId === rawTargetRouteId)
+        ? rawTargetRouteId
+        : generateRouteId();
 
     const originalBtnHtml = btnApproveAndPublishReview ? btnApproveAndPublishReview.innerHTML : '✅ 核准並發布正式版';
     if (btnApproveAndPublishReview) {
@@ -1657,6 +1663,8 @@ async function approveAndPublishReviewedPendingRoute() {
         // 若已存在同 routeId 或同名路線則原地覆蓋並自動將 routeVersion + 1 與更新 updatedAt；若為全新路線則建立新 ID
         const payloadToPublish = {
             ...reviewingPendingRoute,
+            // 正式版換新 id，與待審紀錄脫鉤，發布後刪待審才不會誤刪正式版
+            id: generateRouteId(),
             name: cleanName,
             routeId: finalTargetRouteId,
             targetRouteId: finalTargetRouteId
@@ -1664,7 +1672,7 @@ async function approveAndPublishReviewedPendingRoute() {
 
         const published = await publishRouteToSharedDB(payloadToPublish, true);
 
-        // 3. 寫入成功後，呼叫 GAS 刪除待審紀錄
+        // 3. 發布成功後自動刪待審紀錄（id 已脫鉤，不會誤刪正式版）
         await postGasCloudRouteAction({
             action: 'delete',
             bucket: 'pending',

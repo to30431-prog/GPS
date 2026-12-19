@@ -1408,6 +1408,19 @@ async function fetchCloudRoutes(forceRefresh = false, bypassVersionCheck = false
     }
 }
 
+// 🩹 核准發布自癒驗證：刪待審後讀回正式庫確認路線還在，不見就自動補寫一次
+async function verifyPublishedRouteOrRepair(published) {
+    const existsInShared = async () => {
+        const list = await fetchGasCloudRoutes('shared');
+        return list.some(item =>
+            (published.routeId && item.routeId === published.routeId) ||
+            (published.id && String(item.id) === String(published.id)));
+    };
+    if (await existsInShared()) return 'ok';
+    await postGasSaveRoute(published, 'shared', true);
+    return (await existsInShared()) ? 'repaired' : 'failed';
+}
+
 async function approvePendingRoute(pendingIdx, btnEl) {
     const pr = cachedPendingRoutes[pendingIdx];
     if (!pr || !isAdminUnlocked) return;
@@ -1444,7 +1457,14 @@ async function approvePendingRoute(pendingIdx, btnEl) {
             firebaseKey: pr.firebaseKey || ''
         }).catch(() => {});
 
-        showNavAlert('✅', `已核准並發布「${cleanName}」(v${published.routeVersion})，並自動清除待審紀錄！`, 'bg-emerald-600');
+        const verify1 = await verifyPublishedRouteOrRepair(published);
+        if (verify1 === 'failed') {
+            alert(`⚠️ 核准後讀回正式庫找不到「${cleanName}」，自動補寫也未成功，路線尚未上雲端，請重新上傳！`);
+        } else {
+            showNavAlert('✅', verify1 === 'repaired'
+                ? `已核准發布「${cleanName}」(v${published.routeVersion})，偵測到正式庫遺失已自動補上！`
+                : `已核准並發布「${cleanName}」(v${published.routeVersion})，並自動清除待審紀錄！`, 'bg-emerald-600');
+        }
         await fetchCloudRoutes();
     } catch (err) {
         if (err && err.message === 'USER_CANCELLED_VERSION_CONFLICT') {
@@ -1656,8 +1676,15 @@ async function approveAndPublishReviewedPendingRoute() {
         // 4. publishRouteToSharedDB 已同步透過 upsertLocalRouteFromCloud + persistSavedRoutesToStorage 將管理員本機 localStorage 對應路線原地更新為剛發布的最新版本
         renderHistoryList();
 
+        const verify2 = await verifyPublishedRouteOrRepair(published);
         exitPendingReviewMode(true);
-        showNavAlert('✅', `已核准發布「${published.name}」正式版 (v${published.routeVersion})，並自動清除待審紀錄與同步更新本機！`, 'bg-emerald-600');
+        if (verify2 === 'failed') {
+            alert(`⚠️ 核准後讀回正式庫找不到「${published.name}」，自動補寫也未成功，路線尚未上雲端，請重新上傳！`);
+        } else {
+            showNavAlert('✅', verify2 === 'repaired'
+                ? `已核准發布「${published.name}」正式版 (v${published.routeVersion})，偵測到正式庫遺失已自動補上！`
+                : `已核准發布「${published.name}」正式版 (v${published.routeVersion})，並自動清除待審紀錄與同步更新本機！`, 'bg-emerald-600');
+        }
     } catch (err) {
         if (err && err.message === 'USER_CANCELLED_VERSION_CONFLICT') {
             showNavAlert('ℹ️', '已取消核准覆蓋，保留雲端較新版本', 'bg-slate-700');

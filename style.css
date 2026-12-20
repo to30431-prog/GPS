@@ -1653,6 +1653,42 @@ body.power-saving #cloudRoutesModal .route-lib-count-badge {
 #historyList .route-lib-card .edit-name-btn {
     color: var(--lib-edit-color) !important;
 }
+#historyModal .route-lib-cat-scroll {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+#historyModal .route-lib-cat-scroll::-webkit-scrollbar {
+    display: none;
+}
+#historyModal .route-lib-cat-tab:not(.is-active),
+#historyModal .route-lib-cat-manage-btn {
+    background: var(--lib-search-bg) !important;
+    color: var(--lib-search-text) !important;
+    border-color: var(--lib-search-border) !important;
+}
+#historyModal .route-lib-cat-tab.is-active {
+    background: var(--lib-primary-btn-bg) !important;
+    color: var(--lib-primary-btn-text) !important;
+    border-color: var(--lib-primary-btn-border) !important;
+}
+#historyModal .route-lib-cat-tab:not(.is-active) .route-lib-cat-count {
+    background: var(--lib-ver-bg) !important;
+    color: var(--lib-ver-text) !important;
+}
+#historyList .route-lib-card .route-cat-chip:not(.is-assigned) {
+    background: var(--lib-ver-bg) !important;
+    color: var(--lib-ver-text) !important;
+    border-color: var(--lib-ver-border) !important;
+}
+#historyList .route-lib-card .route-cat-chip.is-assigned {
+    background: var(--lib-author-bg) !important;
+    color: var(--lib-author-text) !important;
+    border-color: var(--lib-upload-border) !important;
+}
+#historyList .route-lib-card .route-cat-select {
+    color: inherit;
+    background: transparent;
+}
 
 /* 🎅 耶誕節主題專屬：路線庫每張卡片左上角（拖曳點點 ⋮⋮ 正上方圓角轉折處）戴上微向左傾的可愛聖誕帽 */
 body.theme-christmas:not(.power-saving) #historyList .route-lib-card,

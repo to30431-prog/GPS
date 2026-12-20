@@ -8,16 +8,16 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>鶯歌清運路線助手 Pro Max</title>
-    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.84)">
+    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.83)">
     <meta property="og:title" content="鶯歌清運路線助手 Pro Max">
-    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.84)">
+    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.83)">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
     <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="style.css?v=4.84">
+    <link rel="stylesheet" href="style.css?v=4.67">
     <link rel="manifest" href="manifest.json">
 </head>
 <body class="bg-black relative" style="background-color: #000000;">
@@ -143,7 +143,7 @@
                 <div id="topStatusPill" class="bg-white/95 backdrop-blur px-2.5 py-1.5 rounded-xl shadow-lg text-gray-800 font-extrabold text-[11px] sm:text-xs flex items-center gap-1.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap">
                     <span id="statusDot" class="w-2 h-2 rounded-full bg-green-500 flex-shrink-0"></span>
                     <span id="appStatusTitle" class="cursor-pointer select-none whitespace-nowrap truncate min-w-0">鶯歌清運路線助手 Pro Max</span>
-                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="連點 5 次開啟開發者模式">v4.84</span>
+                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="連點 5 次開啟開發者模式">v4.83</span>
                 </div>
                 <!-- 🚛 家具模式專屬：左上角「家具模式」徽章旁一鍵「返回一般清運」按鈕 -->
                 <button id="btnExitFurnitureMode" type="button" class="hidden bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] px-2.5 py-1.5 rounded-xl shadow-lg border-2 border-white/90 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 relative z-[70]" title="結束家具模式並返回一般清運模式">
@@ -946,7 +946,7 @@
                 </button>
             </div>
             <div class="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-center">
-                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.84</span>
+                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.83</span>
             </div>
         </div>
     </div>
@@ -1010,13 +1010,6 @@
                 <span id="cloudModalUnreadBadge" class="hidden absolute -top-2 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-black flex items-center justify-center shadow-md border-2 border-white leading-none">0</span>
             </button>
         </div>
-        <!-- 🏷️ 本機路線自訂分類分頁列（純本機儲存，不影響雲端上傳與下載） -->
-        <div id="localRouteCategoryBar" class="route-lib-cat-bar px-4 pt-1.5 pb-1 flex items-center gap-1.5">
-            <div id="localRouteCategoryTabs" class="route-lib-cat-scroll flex-1 flex items-center gap-1.5 overflow-x-auto min-w-0 py-0.5"></div>
-            <button id="btnOpenLocalCategoryManager" type="button" class="route-lib-cat-manage-btn px-2.5 py-1.5 rounded-full text-[11px] font-black whitespace-nowrap flex-shrink-0 bg-white text-gray-700 border border-gray-200 hover:bg-gray-100 shadow-sm active:scale-95 transition-all flex items-center gap-1" title="新增或刪除本機路線分類">
-                <span>⚙️</span><span>管理分類</span>
-            </button>
-        </div>
         <!-- 🔄 偵測到雲端新路線或新版路線時顯示的頂端主動提示列 -->
         <div id="historyUpdateAllBar" class="hidden px-4 pt-2 pb-0.5">
             <div class="bg-gradient-to-r from-orange-50 to-amber-50 border-2 border-orange-300 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm">
@@ -1036,34 +1029,6 @@
             </div>
         </div>
         <div id="historyList" class="flex-1 overflow-y-auto px-3 py-2.5 space-y-2 pb-24"></div>
-    </div>
-
-    <!-- ⚙️ 管理本機路線分類精簡彈窗（純本機 localStorage） -->
-    <div id="localCategoryManagerModal" class="hidden fixed inset-0 bg-black/60 z-[100004] flex items-center justify-center p-4 pointer-events-auto">
-        <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[82dvh]">
-            <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-2 bg-gray-50">
-                <div class="flex items-center gap-2 min-w-0">
-                    <span class="text-base">⚙️</span>
-                    <h3 class="text-sm font-black text-gray-900 truncate">管理本機路線分類</h3>
-                </div>
-                <button id="btnCloseLocalCategoryManager" type="button" class="w-8 h-8 rounded-full bg-white hover:bg-gray-100 text-gray-500 border border-gray-200 flex items-center justify-center active:scale-90 transition-all">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
-            </div>
-            <div class="p-4 flex flex-col gap-3 overflow-y-auto">
-                <div class="flex items-center gap-2">
-                    <input type="text" id="localCategoryNewInput" maxlength="16" placeholder="輸入新分類名稱（例：大型家具）" class="flex-1 bg-gray-50 border border-gray-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 rounded-xl px-3 py-2 text-xs font-bold text-gray-800 outline-none min-w-0">
-                    <button id="btnAddLocalCategory" type="button" class="bg-blue-600 hover:bg-blue-700 text-white font-black text-xs px-3.5 py-2 rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
-                        新增
-                    </button>
-                </div>
-                <p id="localCategoryErrorText" class="hidden text-[11px] font-extrabold text-red-600 -mt-1.5"></p>
-                <div id="localCategoryManagerList" class="space-y-2"></div>
-                <p class="text-[11px] font-bold text-gray-400 leading-relaxed pt-1 border-t border-gray-100">
-                    ※ 分類僅儲存於本機裝置，不影響雲端上傳與下載；刪除分類只會將該分類路線退回「未分類」，不會刪除路線。
-                </p>
-            </div>
-        </div>
     </div>
 
     <!-- 💬 車隊交流區（路況留言板）彈窗（全程走 GAS Web App API，零 Firebase 流量消耗） -->
@@ -1807,7 +1772,7 @@
                     <h3 class="text-base sm:text-lg font-black text-amber-700 flex items-center gap-2">
                         <span>🛠️</span> 開發者模式控制中心
                     </h3>
-                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.84)</p>
+                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.83)</p>
                 </div>
                 <button type="button" id="btnCloseAdminSettings" class="w-8 h-8 rounded-full bg-white text-gray-500 hover:bg-gray-100 flex items-center justify-center active:scale-90 shadow-sm border border-amber-200 flex-shrink-0">
                     <i class="fa-solid fa-xmark"></i>
@@ -2311,21 +2276,21 @@
     </div>
 
     <!-- 模組化核心腳本（依相依順序載入，避免循環依賴） -->
-    <script src="src/config-state.js?v=4.84"></script>
+    <script src="src/config-state.js?v=4.83"></script>
     <script src="src/carModels.js?v=4.61"></script>
-    <script src="src/map-core.js?v=4.84"></script>
+    <script src="src/map-core.js?v=4.68"></script>
     <script src="src/photo-motion-box.js?v=4.67"></script>
     <script src="src/caution-editor.js?v=4.03"></script>
-    <script src="src/route-editor.js?v=4.84"></script>
+    <script src="src/route-editor.js?v=4.83"></script>
     <script src="src/navigation.js?v=4.66"></script>
     <script src="src/approach-nav.js?v=4.51"></script>
-    <script src="src/firebase-fleet.js?v=4.84"></script>
+    <script src="src/firebase-fleet.js?v=4.83"></script>
     <script src="src/fleet-board.js?v=4.58"></script>
     <script src="src/shared-pins.js?v=4.47"></script>
-    <script src="src/firebase-auth.js?v=4.84"></script>
-    <script src="src/ai-settings.js?v=4.84"></script>
-    <script src="src/furniture-osrm.js?v=4.84"></script>
-    <script src="src/bgm-player.js?v=4.84"></script>
+    <script src="src/firebase-auth.js?v=4.83"></script>
+    <script src="src/ai-settings.js?v=4.83"></script>
+    <script src="src/furniture-osrm.js?v=4.83"></script>
+    <script src="src/bgm-player.js?v=3.68"></script>
     <script src="src/speed-cameras.js?v=4.30"></script>
     <script src="src/fleet-radio-ptt.js?v=4.30"></script>
     <script src="src/main.js?v=4.60"></script>

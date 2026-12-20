@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v4.84';
+const APP_VERSION = 'v4.83';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v4.84
+// 確保畫面上所有版本號膠囊同步顯示為 v4.83
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -18,22 +18,6 @@ const settingsVersionTextEl = document.getElementById('settingsVersionText');
 if (settingsVersionTextEl) {
     settingsVersionTextEl.textContent = `版本 ${APP_VERSION}`;
 }
-
-// ==========================================
-// 🔊 iOS Web Audio Session 混音模式（Ambient）安全初始化
-// 允許 iOS Safari 網頁語音／提示音與背景音樂（Apple Music / Spotify / YouTube Music）共存
-// ==========================================
-function ensureAmbientAudioSession() {
-    try {
-        if (typeof navigator !== 'undefined' && 'audioSession' in navigator && navigator.audioSession) {
-            navigator.audioSession.type = 'ambient';
-        }
-    } catch (e) {
-        // 忽略不支援的瀏覽器環境
-    }
-}
-window.ensureAmbientAudioSession = ensureAmbientAudioSession;
-ensureAmbientAudioSession();
 
 // ==========================================
 // 📅 單一路線支線星期排程（daySegments）共用工具函數（向下相容未設定之舊路線）

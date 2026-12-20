@@ -153,6 +153,13 @@
     }
 
     function ensureAudioContext() {
+        try {
+            if (typeof window.ensureAmbientAudioSession === 'function') {
+                window.ensureAmbientAudioSession();
+            } else if (typeof navigator !== 'undefined' && 'audioSession' in navigator && navigator.audioSession) {
+                navigator.audioSession.type = 'ambient';
+            }
+        } catch (e) {}
         if (!audioCtx) {
             const Ctx = window.AudioContext || window.webkitAudioContext;
             if (!Ctx) return null;

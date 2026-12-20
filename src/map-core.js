@@ -2545,8 +2545,24 @@ window._activeSpeechUtterance = null;
 // ==========================================
 const IS_LINE_IN_APP_BROWSER = /Line/i.test(navigator.userAgent || '');
 let voiceFallbackAudioCtx = null;
+let voiceFallbackSuspendTimer = null;
 let hasUnlockedVoiceAndAudio = false;
 let cachedSpeechVoices = [];
+
+function applyAmbientAudioSession() {
+    if (typeof window.ensureAmbientAudioSession === 'function') {
+        window.ensureAmbientAudioSession();
+        return;
+    }
+    try {
+        if (typeof navigator !== 'undefined' && 'audioSession' in navigator && navigator.audioSession) {
+            navigator.audioSession.type = 'ambient';
+        }
+    } catch (e) {
+        // 忽略不支援的瀏覽器環境
+    }
+}
+applyAmbientAudioSession();
 
 function refreshCachedSpeechVoices() {
     if (!('speechSynthesis' in window) || typeof window.speechSynthesis.getVoices !== 'function') {
@@ -2588,15 +2604,28 @@ function hasUsableChineseSpeechSupport() {
     return true;
 }
 
+function scheduleVoiceFallbackSuspend(delayMs = 280) {
+    if (voiceFallbackSuspendTimer) {
+        clearTimeout(voiceFallbackSuspendTimer);
+        voiceFallbackSuspendTimer = null;
+    }
+    voiceFallbackSuspendTimer = setTimeout(() => {
+        voiceFallbackSuspendTimer = null;
+        try {
+            if (voiceFallbackAudioCtx && voiceFallbackAudioCtx.state === 'running') {
+                voiceFallbackAudioCtx.suspend().catch(() => {});
+            }
+        } catch (e) {}
+    }, delayMs);
+}
+
 function ensureVoiceFallbackAudioContext() {
     try {
+        applyAmbientAudioSession();
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return null;
         if (!voiceFallbackAudioCtx) {
             voiceFallbackAudioCtx = new AudioCtx();
-        }
-        if (voiceFallbackAudioCtx.state === 'suspended') {
-            voiceFallbackAudioCtx.resume().catch(() => {});
         }
         return voiceFallbackAudioCtx;
     } catch (e) {
@@ -2606,24 +2635,44 @@ function ensureVoiceFallbackAudioContext() {
 
 function playVoiceFallbackChime() {
     try {
+        applyAmbientAudioSession();
         const ctx = ensureVoiceFallbackAudioContext();
         if (!ctx) return;
-        const now = ctx.currentTime;
-        const playTone = (freq, startOffset, duration) => {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'triangle';
-            osc.frequency.setValueAtTime(freq, now + startOffset);
-            gain.gain.setValueAtTime(0.0001, now + startOffset);
-            gain.gain.exponentialRampToValueAtTime(0.22, now + startOffset + 0.015);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(now + startOffset);
-            osc.stop(now + startOffset + duration + 0.02);
+
+        const triggerChime = () => {
+            try {
+                if (!voiceFallbackAudioCtx || voiceFallbackAudioCtx.state !== 'running') return;
+                const now = ctx.currentTime;
+                const playTone = (freq, startOffset, duration) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now + startOffset);
+                    gain.gain.setValueAtTime(0.0001, now + startOffset);
+                    gain.gain.exponentialRampToValueAtTime(0.22, now + startOffset + 0.015);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.onended = () => {
+                        try { osc.disconnect(); gain.disconnect(); } catch (_) {}
+                    };
+                    osc.start(now + startOffset);
+                    osc.stop(now + startOffset + duration + 0.02);
+                };
+                playTone(880, 0, 0.09);
+                playTone(1318.5, 0.085, 0.13);
+                // 提示音播畢後立即 suspend，避免 AudioContext 常駐搶佔 iOS 音訊通道
+                scheduleVoiceFallbackSuspend(280);
+            } catch (e) {
+                scheduleVoiceFallbackSuspend(150);
+            }
         };
-        playTone(880, 0, 0.09);
-        playTone(1318.5, 0.085, 0.13);
+
+        if (ctx.state === 'suspended') {
+            ctx.resume().then(triggerChime).catch(() => {});
+        } else {
+            triggerChime();
+        }
     } catch (e) {}
 }
 
@@ -2718,6 +2767,7 @@ const VoiceQueue = {
         let startCheckTimer = null;
 
         try {
+            applyAmbientAudioSession();
             if (window.speechSynthesis.paused) {
                 window.speechSynthesis.resume();
             }
@@ -2840,24 +2890,16 @@ const VoiceQueue = {
         if ('speechSynthesis' in window) {
             try { window.speechSynthesis.cancel(); } catch (e) {}
         }
+        scheduleVoiceFallbackSuspend(0);
     }
 };
 window.VoiceQueue = VoiceQueue;
 
 function unlockSpeechSynthesis() {
     hasUnlockedVoiceAndAudio = true;
-    // 1. 同步解鎖 Web Audio AudioContext（供備援提示音於 WebView / 行動裝置正常發聲）
-    const ctx = ensureVoiceFallbackAudioContext();
-    if (ctx && ctx.state === 'running') {
-        try {
-            const silentBuf = ctx.createBuffer(1, 1, 22050);
-            const src = ctx.createBufferSource();
-            src.buffer = silentBuf;
-            src.connect(ctx.destination);
-            src.start(0);
-        } catch (e) {}
-    }
-    // 2. 同步喚醒 speechSynthesis 語音清單與暫停狀態
+    // 1. 啟用 iOS Web Audio Session Ambient 混音模式（嚴禁建立無聲 AudioContext / Audio 元素，避免搶佔背景音樂焦點）
+    applyAmbientAudioSession();
+    // 2. 僅以純 speechSynthesis 喚醒語音清單與暫停狀態
     if ('speechSynthesis' in window) {
         try {
             refreshCachedSpeechVoices();
@@ -2869,7 +2911,7 @@ function unlockSpeechSynthesis() {
 }
 window.unlockSpeechSynthesis = unlockSpeechSynthesis;
 
-// 首次使用者點擊畫面時同步解鎖 AudioContext 與 speechSynthesis
+// 首次使用者點擊畫面時同步喚醒 speechSynthesis 與設定 Ambient 混音模式
 (function bindFirstGestureAudioAndSpeechUnlock() {
     const onFirstGesture = () => {
         if (!hasUnlockedVoiceAndAudio) {
@@ -2886,6 +2928,7 @@ window.unlockSpeechSynthesis = unlockSpeechSynthesis;
 
 function speakText(text, options = {}) {
     if (!isVoiceEnabled || !text) return;
+    applyAmbientAudioSession();
     if ('speechSynthesis' in window) {
         try {
             if (window.speechSynthesis.paused) {
@@ -2908,7 +2951,17 @@ document.getElementById('voiceToggleBtn').onclick = () => {
         btn.className = "bg-indigo-500 text-white w-11 h-11 rounded-2xl shadow-lg flex flex-col items-center justify-center active:scale-95 border border-indigo-400";
         icon.className = "fa-solid fa-volume-high text-base";
         label.innerText = "語音開";
-        speakText("語音播報已開啟"); // 唸出提示音
+        applyAmbientAudioSession();
+        // 先清除可能卡住的 speechSynthesis 佇列再透過 speechSynthesis 測試發聲
+        VoiceQueue.clear();
+        if ('speechSynthesis' in window) {
+            try {
+                if (window.speechSynthesis.paused) {
+                    window.speechSynthesis.resume();
+                }
+            } catch (e) {}
+        }
+        speakText("語音播報已開啟", { priority: 'high', bypassDebounce: true }); // 唸出提示音
     } else {
         // 關閉狀態的樣式 (灰色)
         btn.className = "bg-gray-400 text-white w-11 h-11 rounded-2xl shadow-lg flex flex-col items-center justify-center active:scale-95 border border-gray-300";

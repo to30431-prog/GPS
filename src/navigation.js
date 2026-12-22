@@ -2665,7 +2665,6 @@ document.getElementById('startFollowBtn').onclick = async () => {
         currentHeading = heading;
         vehicleVisualHeading = heading;
 
-        window.Calibration?.feed({ lat, lng, accuracy: filtered.accuracy, heading, isStationary: filtered.isStationary, progressIdx: window.activeFollowCurrentTrackIndex });
         if (typeof window.onFleetPositionUpdate === 'function') {
             window.onFleetPositionUpdate(lat, lng);
         }
@@ -2677,6 +2676,14 @@ document.getElementById('startFollowBtn').onclick = async () => {
             filtered.isStationary ||
             ((typeof filtered.speedKmh === 'number' && filtered.speedKmh < 1.0) && (rawPosSpeedMps === null || rawPosSpeedMps < 0.3))
         );
+        window.Calibration?.feed({
+            lat,
+            lng,
+            accuracy: typeof filtered.accuracy === 'number' ? filtered.accuracy : pos?.coords?.accuracy,
+            heading,
+            isStationary: isEffectivelyStationary,
+            progressIdx: window.activeFollowCurrentTrackIndex
+        });
 
         const updateFollowVehicleAndCamera = (targetLngLat, targetHeading, forceUpdate = false) => {
             if (isPowerSaveMapPaused()) return;

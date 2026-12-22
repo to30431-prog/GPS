@@ -158,6 +158,22 @@
         }).catch(() => writeJson(QUEUE_KEY, enqueue(readJson(QUEUE_KEY, []), payload)));
     }
 
+    function resolveEffectiveLastIdx(route) {
+        const lastIdx = Math.max(0, (route && Array.isArray(route.points) ? route.points.length : 1) - 1);
+        try {
+            if (typeof getInactiveDaySegmentsForRoute === 'function') {
+                const inactiveSegs = getInactiveDaySegmentsForRoute(route);
+                if (Array.isArray(inactiveSegs) && inactiveSegs.length > 0) {
+                    for (let i = lastIdx; i >= 0; i--) {
+                        const isInactive = inactiveSegs.some(seg => i >= seg.startIdx && i <= seg.endIdx);
+                        if (!isInactive) return i;
+                    }
+                }
+            }
+        } catch (e) {}
+        return lastIdx;
+    }
+
     function start(route) {
         try {
             if (!route || !Array.isArray(route.points) || route.points.length < 10) { session = null; return; }
@@ -165,6 +181,7 @@
                 routeId: String(route.routeId || route.id),
                 routeVersion: (typeof getRouteVersion === 'function') ? getRouteVersion(route) : (route.version || 1),
                 totalPoints: route.points.length,
+                effectiveLastIdx: resolveEffectiveLastIdx(route),
                 collector: createCollector(),
                 maxProgressIdx: 0
             };
@@ -184,7 +201,8 @@
         if (!session) return;
         const s = session; session = null;
         try {
-            const ratio = s.totalPoints > 1 ? s.maxProgressIdx / (s.totalPoints - 1) : 0;
+            const denom = s.effectiveLastIdx > 0 ? s.effectiveLastIdx : (s.totalPoints - 1);
+            const ratio = denom > 0 ? Math.min(1, s.maxProgressIdx / denom) : 0;
             if (!shouldUpload(ratio, s.collector.points.length)) return; // 不足捨棄，靜默
             uploadSample({ action: 'uploadCalibrationSample', routeId: s.routeId,
                 routeVersion: s.routeVersion, deviceId: deviceId(), points: s.collector.points });
@@ -295,6 +313,7 @@
     // 路線詳情開啟時呼叫：權限>=1 才查樣本，>=3趟且有一致偏移才顯示按鈕
     function checkRouteDetail(route, routeIdx) {
         try {
+            closePreview();
             document.getElementById('calibrationCheckBtn')?.remove();
             if (!route || permLevel() < 1) return;
             fetchSamples(route).then(samples => {
@@ -314,7 +333,7 @@
     }
 
     if (typeof window !== 'undefined') {
-        window.Calibration = { start, feed, finish, cancel, checkRouteDetail, flushQueue };
+        window.Calibration = { start, feed, finish, cancel, checkRouteDetail, closePreview, flushQueue };
         window.addEventListener('online', flushQueue);
     }
     if (typeof module !== 'undefined' && module.exports) {

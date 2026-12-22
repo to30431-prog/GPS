@@ -439,6 +439,346 @@ if (clearSearchBtn) {
 }
 
 // ==========================================
+// 🏷️ 本機路線庫：純本機自訂分類分頁（獨立 localStorage，嚴禁混入雲端上傳資料）
+// ==========================================
+const STORAGE_KEY_LOCAL_ROUTE_CATEGORIES = 'yingge_local_route_categories_v1';
+const STORAGE_KEY_LOCAL_ROUTE_CATEGORY_MAP = 'yingge_local_route_category_map_v1';
+const LOCAL_ROUTE_CATEGORY_ALL = '全部';
+const LOCAL_ROUTE_CATEGORY_UNCATEGORIZED = '未分類';
+const DEFAULT_LOCAL_ROUTE_CATEGORIES = ['廚餘', '資收', '垃圾'];
+
+let activeLocalRouteCategory = LOCAL_ROUTE_CATEGORY_ALL;
+
+function escapeLocalCatHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function getLocalRouteCategoryKey(route) {
+    if (!route || typeof route !== 'object') return '';
+    if (route.routeId !== undefined && route.routeId !== null && String(route.routeId).trim() !== '') {
+        return String(route.routeId).trim();
+    }
+    if (route.id !== undefined && route.id !== null && String(route.id).trim() !== '') {
+        return String(route.id).trim();
+    }
+    if (route.name !== undefined && route.name !== null && String(route.name).trim() !== '') {
+        return `name:${String(route.name).trim()}`;
+    }
+    return '';
+}
+
+function loadLocalRouteCategories() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY_LOCAL_ROUTE_CATEGORIES);
+        if (raw === null) {
+            const defaults = [...DEFAULT_LOCAL_ROUTE_CATEGORIES];
+            localStorage.setItem(STORAGE_KEY_LOCAL_ROUTE_CATEGORIES, JSON.stringify(defaults));
+            return defaults;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [...DEFAULT_LOCAL_ROUTE_CATEGORIES];
+        const seen = new Set();
+        const cleaned = [];
+        parsed.forEach(item => {
+            const name = String(item || '').trim();
+            if (!name || name === LOCAL_ROUTE_CATEGORY_ALL || name === LOCAL_ROUTE_CATEGORY_UNCATEGORIZED || seen.has(name)) return;
+            seen.add(name);
+            cleaned.push(name);
+        });
+        return cleaned;
+    } catch (e) {
+        return [...DEFAULT_LOCAL_ROUTE_CATEGORIES];
+    }
+}
+
+function saveLocalRouteCategories(categories) {
+    try {
+        const seen = new Set();
+        const cleaned = [];
+        (Array.isArray(categories) ? categories : []).forEach(item => {
+            const name = String(item || '').trim();
+            if (!name || name === LOCAL_ROUTE_CATEGORY_ALL || name === LOCAL_ROUTE_CATEGORY_UNCATEGORIZED || seen.has(name)) return;
+            seen.add(name);
+            cleaned.push(name);
+        });
+        localStorage.setItem(STORAGE_KEY_LOCAL_ROUTE_CATEGORIES, JSON.stringify(cleaned));
+        return cleaned;
+    } catch (e) {
+        return [];
+    }
+}
+
+function loadLocalRouteCategoryMap() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY_LOCAL_ROUTE_CATEGORY_MAP);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function saveLocalRouteCategoryMap(catMap) {
+    try {
+        const safeMap = (catMap && typeof catMap === 'object' && !Array.isArray(catMap)) ? catMap : {};
+        localStorage.setItem(STORAGE_KEY_LOCAL_ROUTE_CATEGORY_MAP, JSON.stringify(safeMap));
+    } catch (e) {}
+}
+
+function getRouteLocalCategory(route, categoriesCache = null, mapCache = null) {
+    const key = getLocalRouteCategoryKey(route);
+    if (!key) return LOCAL_ROUTE_CATEGORY_UNCATEGORIZED;
+    const catMap = mapCache || loadLocalRouteCategoryMap();
+    const assigned = String(catMap[key] || '').trim();
+    if (!assigned || assigned === LOCAL_ROUTE_CATEGORY_ALL || assigned === LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
+        return LOCAL_ROUTE_CATEGORY_UNCATEGORIZED;
+    }
+    const categories = categoriesCache || loadLocalRouteCategories();
+    return categories.includes(assigned) ? assigned : LOCAL_ROUTE_CATEGORY_UNCATEGORIZED;
+}
+
+function setRouteLocalCategory(route, categoryName) {
+    const key = getLocalRouteCategoryKey(route);
+    if (!key) return;
+    const categories = loadLocalRouteCategories();
+    const catMap = loadLocalRouteCategoryMap();
+    const nextCat = String(categoryName || '').trim();
+    if (!nextCat || nextCat === LOCAL_ROUTE_CATEGORY_UNCATEGORIZED || !categories.includes(nextCat)) {
+        delete catMap[key];
+    } else {
+        catMap[key] = nextCat;
+    }
+    saveLocalRouteCategoryMap(catMap);
+}
+
+function addLocalRouteCategory(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name) return { ok: false, error: '請輸入分類名稱' };
+    if (name.length > 16) return { ok: false, error: '分類名稱請控制在 16 字以內' };
+    if (name === LOCAL_ROUTE_CATEGORY_ALL || name === LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
+        return { ok: false, error: '「全部」與「未分類」為系統保留名稱' };
+    }
+    const categories = loadLocalRouteCategories();
+    if (categories.includes(name)) {
+        return { ok: false, error: `分類「${name}」已存在` };
+    }
+    categories.push(name);
+    saveLocalRouteCategories(categories);
+    return { ok: true, name };
+}
+
+function deleteLocalRouteCategory(catName) {
+    const target = String(catName || '').trim();
+    if (!target || target === LOCAL_ROUTE_CATEGORY_ALL || target === LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
+        return false;
+    }
+    const categories = loadLocalRouteCategories().filter(c => c !== target);
+    saveLocalRouteCategories(categories);
+
+    // 僅移除該分類的對照紀錄（路線自動退回「未分類」），絕對不刪除路線本身
+    const catMap = loadLocalRouteCategoryMap();
+    let mapChanged = false;
+    Object.keys(catMap).forEach(routeKey => {
+        if (catMap[routeKey] === target) {
+            delete catMap[routeKey];
+            mapChanged = true;
+        }
+    });
+    if (mapChanged) {
+        saveLocalRouteCategoryMap(catMap);
+    }
+    if (activeLocalRouteCategory === target) {
+        activeLocalRouteCategory = LOCAL_ROUTE_CATEGORY_ALL;
+    }
+    return true;
+}
+
+function renderLocalRouteCategoryTabs() {
+    const tabsContainer = document.getElementById('localRouteCategoryTabs');
+    if (!tabsContainer) return;
+
+    const categories = loadLocalRouteCategories();
+    const catMap = loadLocalRouteCategoryMap();
+    if (
+        activeLocalRouteCategory !== LOCAL_ROUTE_CATEGORY_ALL &&
+        activeLocalRouteCategory !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED &&
+        !categories.includes(activeLocalRouteCategory)
+    ) {
+        activeLocalRouteCategory = LOCAL_ROUTE_CATEGORY_ALL;
+    }
+
+    const counts = {
+        [LOCAL_ROUTE_CATEGORY_ALL]: Array.isArray(savedRoutes) ? savedRoutes.length : 0,
+        [LOCAL_ROUTE_CATEGORY_UNCATEGORIZED]: 0
+    };
+    categories.forEach(c => { counts[c] = 0; });
+    (Array.isArray(savedRoutes) ? savedRoutes : []).forEach(r => {
+        const cat = getRouteLocalCategory(r, categories, catMap);
+        counts[cat] = (counts[cat] || 0) + 1;
+    });
+
+    const tabOrder = [LOCAL_ROUTE_CATEGORY_ALL, ...categories, LOCAL_ROUTE_CATEGORY_UNCATEGORIZED];
+    tabsContainer.innerHTML = '';
+
+    tabOrder.forEach(catName => {
+        const isActive = activeLocalRouteCategory === catName;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = isActive
+            ? 'route-lib-cat-tab is-active px-3 py-1.5 rounded-full text-xs font-black whitespace-nowrap flex-shrink-0 flex items-center gap-1 bg-blue-600 text-white border border-blue-600 shadow-sm active:scale-95 transition-all'
+            : 'route-lib-cat-tab px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap flex-shrink-0 flex items-center gap-1 bg-white text-gray-600 border border-gray-200 hover:bg-gray-100 active:scale-95 transition-all';
+        btn.innerHTML = `<span>${escapeLocalCatHtml(catName)}</span><span class="route-lib-cat-count text-[10px] font-black px-1.5 py-0.2 rounded-full ${isActive ? 'bg-white/25 text-white' : 'bg-gray-100 text-gray-500'}">${counts[catName] || 0}</span>`;
+        btn.onclick = () => {
+            if (activeLocalRouteCategory === catName) return;
+            activeLocalRouteCategory = catName;
+            renderHistoryList();
+        };
+        tabsContainer.appendChild(btn);
+    });
+}
+
+function renderLocalCategoryManagerList() {
+    const listEl = document.getElementById('localCategoryManagerList');
+    if (!listEl) return;
+
+    const categories = loadLocalRouteCategories();
+    const catMap = loadLocalRouteCategoryMap();
+    const counts = {};
+    categories.forEach(c => { counts[c] = 0; });
+    (Array.isArray(savedRoutes) ? savedRoutes : []).forEach(r => {
+        const cat = getRouteLocalCategory(r, categories, catMap);
+        if (cat !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
+            counts[cat] = (counts[cat] || 0) + 1;
+        }
+    });
+
+    listEl.innerHTML = '';
+
+    // 系統保留項目（不可刪除）
+    const reservedRow = document.createElement('div');
+    reservedRow.className = 'flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gray-100/90 border border-gray-200 text-xs';
+    reservedRow.innerHTML = `
+        <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="font-black text-gray-700">全部</span>
+            <span class="text-gray-400">／</span>
+            <span class="font-black text-gray-700">未分類</span>
+        </div>
+        <span class="text-[10px] font-bold text-gray-500 bg-white px-2 py-0.5 rounded-full border border-gray-200 whitespace-nowrap flex-shrink-0">系統保留</span>
+    `;
+    listEl.appendChild(reservedRow);
+
+    if (categories.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'text-center text-xs font-bold text-gray-400 py-5';
+        emptyEl.textContent = '尚未建立自訂分類，可於上方新增';
+        listEl.appendChild(emptyEl);
+        return;
+    }
+
+    categories.forEach(catName => {
+        const routeCount = counts[catName] || 0;
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-gray-200 shadow-sm';
+        row.innerHTML = `
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="text-xs font-black text-gray-800 truncate">${escapeLocalCatHtml(catName)}</span>
+                <span class="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">${routeCount} 條路線</span>
+            </div>
+            <button type="button" class="del-local-cat-btn text-red-500 hover:text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg text-[11px] font-black active:scale-95 transition-all whitespace-nowrap flex-shrink-0">刪除</button>
+        `;
+        const delBtn = row.querySelector('.del-local-cat-btn');
+        if (delBtn) {
+            delBtn.onclick = () => {
+                const confirmMsg = routeCount > 0
+                    ? `確定刪除分類「${catName}」嗎？\n原有 ${routeCount} 條路線將自動退回「未分類」（不會刪除路線本身）。`
+                    : `確定刪除分類「${catName}」嗎？`;
+                if (!confirm(confirmMsg)) return;
+                deleteLocalRouteCategory(catName);
+                renderLocalCategoryManagerList();
+                renderHistoryList();
+            };
+        }
+        listEl.appendChild(row);
+    });
+}
+
+function openLocalCategoryManagerModal() {
+    const modal = document.getElementById('localCategoryManagerModal');
+    const inputEl = document.getElementById('localCategoryNewInput');
+    const errEl = document.getElementById('localCategoryErrorText');
+    if (!modal) return;
+    if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+    if (inputEl) inputEl.value = '';
+    renderLocalCategoryManagerList();
+    modal.classList.remove('hidden');
+}
+
+function closeLocalCategoryManagerModal() {
+    const modal = document.getElementById('localCategoryManagerModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+(function bindLocalCategoryManagerControls() {
+    const openBtn = document.getElementById('btnOpenLocalCategoryManager');
+    const closeBtn = document.getElementById('btnCloseLocalCategoryManager');
+    const modal = document.getElementById('localCategoryManagerModal');
+    const addBtn = document.getElementById('btnAddLocalCategory');
+    const inputEl = document.getElementById('localCategoryNewInput');
+    const errEl = document.getElementById('localCategoryErrorText');
+
+    const handleAdd = () => {
+        if (!inputEl) return;
+        const result = addLocalRouteCategory(inputEl.value);
+        if (!result.ok) {
+            if (errEl) {
+                errEl.textContent = result.error || '無法新增分類';
+                errEl.classList.remove('hidden');
+            }
+            return;
+        }
+        if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+        }
+        inputEl.value = '';
+        renderLocalCategoryManagerList();
+        renderHistoryList();
+    };
+
+    if (openBtn) openBtn.onclick = openLocalCategoryManagerModal;
+    if (closeBtn) closeBtn.onclick = closeLocalCategoryManagerModal;
+    if (modal) {
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeLocalCategoryManagerModal();
+        });
+    }
+    if (addBtn) addBtn.onclick = handleAdd;
+    if (inputEl) {
+        inputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAdd();
+            }
+        });
+        inputEl.addEventListener('input', () => {
+            if (errEl && !errEl.classList.contains('hidden')) {
+                errEl.textContent = '';
+                errEl.classList.add('hidden');
+            }
+        });
+    }
+})();
+
+// ==========================================
 // ↕️ 鶯歌清運路線庫：跨平台原生輕量拖曳排序引擎（iOS Safari / WebKit ＋ Android Chrome）
 // - 嚴格鎖定觸發手勢之 touchId / pointerId，阻絕多點觸控與背景重繪中斷拖拽
 // - 僅鎖定把柄與拖曳中卡片，完整保留 #historyList 清單原生捲動
@@ -950,7 +1290,7 @@ function attachHistoryCardLongPressDelete(cardEl, cardInfoEl, listEl) {
     };
 
     const isIgnoredTarget = (target) => {
-        return Boolean(target && typeof target.closest === 'function' && target.closest('button, .drag-handle, .edit-name-btn, .upload-cloud-btn, .update-from-cloud-btn'));
+        return Boolean(target && typeof target.closest === 'function' && target.closest('button, select, .route-cat-chip, .route-cat-select, .drag-handle, .edit-name-btn, .upload-cloud-btn, .update-from-cloud-btn'));
     };
 
     const triggerLongPress = () => {
@@ -1070,7 +1410,12 @@ function renderHistoryList() {
         else clearSearchBtn.classList.add('hidden');
     }
     const keyword = rawSearch.trim().toLowerCase();
-    
+
+    // 同步渲染本機分類分頁列（與搜尋框即時疊加）
+    const localCategories = loadLocalRouteCategories();
+    const localCategoryMap = loadLocalRouteCategoryMap();
+    renderLocalRouteCategoryTabs();
+
     if (savedRoutes.length === 0) {
         list.innerHTML = '<div class="text-center text-gray-400 mt-16"><p>尚無儲存的清運路線</p></div>';
         if (window.sortableInstance) { window.sortableInstance.destroy(); window.sortableInstance = null; }
@@ -1080,6 +1425,10 @@ function renderHistoryList() {
     const filteredRoutes = savedRoutes
         .map((r, originalIdx) => ({ route: r, originalIdx }))
         .filter(({ route }) => {
+            if (activeLocalRouteCategory !== LOCAL_ROUTE_CATEGORY_ALL) {
+                const routeCat = getRouteLocalCategory(route, localCategories, localCategoryMap);
+                if (routeCat !== activeLocalRouteCategory) return false;
+            }
             if (!keyword) return true;
             const nameMatch = (route.name || '').toLowerCase().includes(keyword);
             const authorMatch = (route.author || '').toLowerCase().includes(keyword);
@@ -1087,7 +1436,10 @@ function renderHistoryList() {
         });
 
     if (filteredRoutes.length === 0) {
-        list.innerHTML = '<div class="text-center text-gray-400 mt-16"><i class="fa-solid fa-magnifying-glass text-2xl mb-2 opacity-40"></i><p class="text-sm font-bold">找不到符合的路線或創作者</p></div>';
+        const emptyMsg = keyword
+            ? '找不到符合的路線或創作者'
+            : `「${escapeLocalCatHtml(activeLocalRouteCategory)}」目前尚無路線`;
+        list.innerHTML = `<div class="text-center text-gray-400 mt-16"><i class="fa-solid fa-magnifying-glass text-2xl mb-2 opacity-40"></i><p class="text-sm font-bold">${emptyMsg}</p></div>`;
         if (window.sortableInstance) { window.sortableInstance.destroy(); window.sortableInstance = null; }
         return;
     }
@@ -1130,6 +1482,20 @@ function renderHistoryList() {
                 ? `<button type="button" class="upload-cloud-btn bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-300 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold flex items-center gap-0.5 active:scale-95 transition-all whitespace-nowrap" title="上傳至雲端待審核區（待管理者審核）">⬆️ 上傳待審區</button>`
                 : '');
 
+        const currentRouteCategory = getRouteLocalCategory(r, localCategories, localCategoryMap);
+        const isAssignedCategory = currentRouteCategory !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED;
+        const categoryOptionsHtml = [LOCAL_ROUTE_CATEGORY_UNCATEGORIZED, ...localCategories]
+            .map(cat => `<option value="${escapeLocalCatHtml(cat)}" ${cat === currentRouteCategory ? 'selected' : ''}>${escapeLocalCatHtml(cat)}</option>`)
+            .join('');
+        const categoryChipHtml = `
+            <label class="route-cat-chip inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold cursor-pointer flex-shrink-0 ${isAssignedCategory ? 'is-assigned bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-gray-50 text-gray-500 border-gray-200'}" title="點擊切換本機分類">
+                <i class="fa-solid fa-tag text-[9px] pointer-events-none opacity-80"></i>
+                <select class="route-cat-select bg-transparent outline-none cursor-pointer font-extrabold text-[10px] leading-tight max-w-[78px]" aria-label="切換本機路線分類">
+                    ${categoryOptionsHtml}
+                </select>
+            </label>
+        `;
+
         card.innerHTML = `
             <div class="drag-handle text-red-400 w-7 min-h-[36px] -ml-1 -my-1 px-1 flex items-center justify-center cursor-grab active:cursor-grabbing hover:text-red-500 flex-shrink-0 rounded-l-xl" title="長按拖曳排序">
                 <i class="fa-solid fa-grip-vertical text-base pointer-events-none"></i>
@@ -1147,9 +1513,10 @@ function renderHistoryList() {
                     </div>
                 </div>
                 <div class="flex items-center justify-between gap-1.5 min-w-0">
-                    <div class="route-lib-stats flex items-center gap-2.5 flex-wrap text-[11px] font-bold min-w-0">
+                    <div class="route-lib-stats flex items-center gap-2 flex-wrap text-[11px] font-bold min-w-0">
                         <span class="route-lib-stat-dist text-blue-600 whitespace-nowrap"><i class="fa-solid fa-route mr-0.5"></i>${r.distance} km</span>
                         <span class="route-lib-stat-events text-green-600 whitespace-nowrap"><i class="fa-solid fa-music mr-0.5"></i>${(r.events||[]).length} 處標記</span>
+                        ${categoryChipHtml}
                     </div>
                     <div class="flex items-center gap-1 flex-shrink-0">
                         ${updateInfo.hasUpdate ? `
@@ -1164,6 +1531,27 @@ function renderHistoryList() {
                 </div>
             </div>
         `;
+
+        const catChipEl = card.querySelector('.route-cat-chip');
+        const catSelectEl = card.querySelector('.route-cat-select');
+        if (catChipEl) {
+            ['click', 'mousedown', 'touchstart', 'pointerdown'].forEach(evtName => {
+                catChipEl.addEventListener(evtName, (e) => e.stopPropagation(), evtName === 'touchstart' ? { passive: true } : false);
+            });
+        }
+        if (catSelectEl) {
+            ['click', 'mousedown', 'touchstart', 'pointerdown'].forEach(evtName => {
+                catSelectEl.addEventListener(evtName, (e) => e.stopPropagation(), evtName === 'touchstart' ? { passive: true } : false);
+            });
+            catSelectEl.onchange = (e) => {
+                e.stopPropagation();
+                const idx = Number(card.dataset.routeIdx);
+                const targetRoute = savedRoutes[idx];
+                if (!targetRoute) return;
+                setRouteLocalCategory(targetRoute, e.target.value);
+                renderHistoryList();
+            };
+        }
 
         const cardInfoEl = card.querySelector('.route-card-info');
         cardInfoEl.onclick = (e) => {

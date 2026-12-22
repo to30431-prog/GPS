@@ -2202,6 +2202,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
 
     const pts = route.points;
     const isGeneralFollowNav = !window.isFurnitureNavOrReplayActive;
+    if (isGeneralFollowNav) { window.Calibration?.start(route); } else { window.Calibration?.cancel(); }
     const followCumMeters = buildCumulativeRouteMeters(pts);
 
     // 📅 單一路線支線星期排程自動過濾：非當日支線不納入吸附搜尋視窗、不播報轉入預報、不計入進度條里程、不觸發漏段防呆
@@ -2664,6 +2665,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
         currentHeading = heading;
         vehicleVisualHeading = heading;
 
+        window.Calibration?.feed({ lat, lng, accuracy: filtered.accuracy, heading, isStationary: filtered.isStationary, progressIdx: window.activeFollowCurrentTrackIndex });
         if (typeof window.onFleetPositionUpdate === 'function') {
             window.onFleetPositionUpdate(lat, lng);
         }
@@ -3428,6 +3430,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
 };
 
 const endFollowAction = () => {
+    window.Calibration?.finish();
     window.ApproachNav?.stop(true);
     VoiceQueue.clear();
     hideRouteProgressHud();

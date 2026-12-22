@@ -1505,6 +1505,7 @@ function openRouteDetail(idx, skipFitBounds = false) {
     updateRouteLayers(route.points);
     renderRouteMarkers(route);
 
+    window.Calibration?.checkRouteDetail(route, idx);
     if (!skipFitBounds) {
         const bounds = new maplibregl.LngLatBounds();
         route.points.forEach(p => bounds.extend([p.lng, p.lat]));

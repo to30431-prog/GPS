@@ -550,7 +550,7 @@ function openCarModelPickerMenu() {
                 ensureVehicleMarkerOnMap();
                 try { navigator.vibrate?.(25); } catch (_) {}
                 if (typeof window.broadcastRadarNow === 'function') {
-                    window.broadcastRadarNow();
+                    window.broadcastRadarNow({ reason: 'carTypeChange' });
                 }
                 closeCarModelPickerMenu();
                 if (typeof showMapRefreshToast === 'function') {

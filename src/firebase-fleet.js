@@ -2165,6 +2165,8 @@ let lastOnlineRosterFetchAt = 0;
 let activeRadarPollIntervalMs = 0;
 let activeRosterPollIntervalMs = 0;
 let gasRadarLoopTimer = null;
+let gasCarTypeSyncDebounceTimer = null;
+const GAS_CAR_TYPE_SYNC_DEBOUNCE_MS = 3000;
 let isGasRadarLoopActive = false;
 let isFetchingGasRadar = false;
 let isUploadingGasRadar = false;
@@ -2728,7 +2730,7 @@ window.onFleetPositionUpdate = function(lat, lng) {
     }
 };
 
-window.broadcastRadarNow = function() {
+window.broadcastRadarNow = function(options = {}) {
     if (!fleetUserName || isDeviceRestrictedByGatekeeper()) return;
     const lat = (typeof currentFleetLat === 'number' && !isNaN(currentFleetLat))
         ? currentFleetLat
@@ -2736,6 +2738,10 @@ window.broadcastRadarNow = function() {
     const lng = (typeof currentFleetLng === 'number' && !isNaN(currentFleetLng))
         ? currentFleetLng
         : (Array.isArray(lastKnownLngLat) ? Number(lastKnownLngLat[0]) : null);
+    if (isGasRadarSourceEnabled() && options && options.reason === 'carTypeChange') {
+        scheduleDebouncedGasRadarUpload(lat, lng);
+        return;
+    }
     if (typeof lat === 'number' && !isNaN(lat) && typeof lng === 'number' && !isNaN(lng)) {
         uploadMyFleetLocation(lat, lng, true);
     }
@@ -3417,12 +3423,51 @@ function getCurrentActiveRouteNameForRadar() {
     return '';
 }
 
+function resolveValidCarType(rawValue) {
+    const fallback = 'garbage_yellow';
+    if (rawValue === undefined || rawValue === null) return fallback;
+    const trimmed = String(rawValue).trim();
+    if (!trimmed) return fallback;
+    if (window.CAR_MODELS && window.CAR_MODELS[trimmed]) return trimmed;
+    const lower = trimmed.toLowerCase();
+    if (window.CAR_MODELS) {
+        const matchedKey = Object.keys(window.CAR_MODELS).find(k => k.toLowerCase() === lower);
+        if (matchedKey) return matchedKey;
+    }
+    return fallback;
+}
+
+function extractCarTypeFromRadarItem(item) {
+    if (!item || typeof item !== 'object') return 'garbage_yellow';
+    const raw = item.carType ?? item.cartype ?? item.car_type ?? item.carModel ?? item.car_model ?? item.vehicleType ?? item.vehicle_type ?? '';
+    return resolveValidCarType(raw);
+}
+
+function scheduleDebouncedGasRadarUpload(lat, lng) {
+    if (gasCarTypeSyncDebounceTimer !== null) {
+        clearTimeout(gasCarTypeSyncDebounceTimer);
+        gasCarTypeSyncDebounceTimer = null;
+    }
+    gasCarTypeSyncDebounceTimer = setTimeout(() => {
+        gasCarTypeSyncDebounceTimer = null;
+        if (!isGasRadarSourceEnabled()) return;
+        if (document.hidden || document.visibilityState === 'hidden') return;
+        const resolvedLat = (typeof currentFleetLat === 'number' && !isNaN(currentFleetLat)) ? currentFleetLat : lat;
+        const resolvedLng = (typeof currentFleetLng === 'number' && !isNaN(currentFleetLng)) ? currentFleetLng : lng;
+        uploadMyGasRadar(resolvedLat, resolvedLng);
+    }, GAS_CAR_TYPE_SYNC_DEBOUNCE_MS);
+}
+
 function stopGasRadarLoop() {
     isGasRadarLoopActive = false;
     activeGasRadarMode = '';
     if (gasRadarLoopTimer !== null) {
         clearTimeout(gasRadarLoopTimer);
         gasRadarLoopTimer = null;
+    }
+    if (gasCarTypeSyncDebounceTimer !== null) {
+        clearTimeout(gasCarTypeSyncDebounceTimer);
+        gasCarTypeSyncDebounceTimer = null;
     }
 }
 
@@ -3440,11 +3485,13 @@ async function uploadMyGasRadar(lat, lng) {
         ? Number(lng.toFixed(6))
         : ((typeof currentFleetLng === 'number' && !isNaN(currentFleetLng)) ? Number(currentFleetLng.toFixed(6)) : 0);
     const currentSpeedRounded = Math.round(Math.max(0, lastRecordedSpeedKmh || 0));
+    const myCarType = resolveValidCarType((typeof getMyCarType === 'function') ? getMyCarType() : 'garbage_yellow');
     const isDev = Boolean(typeof localUserPermissionRole !== 'undefined' && localUserPermissionRole === 'developer');
 
     window.latestOnlineRosterCache[fleetDeviceId] = {
         name: fleetUserName,
         speed: currentSpeedRounded,
+        carType: myCarType,
         updatedAt: now,
         isDev
     };
@@ -3463,6 +3510,7 @@ async function uploadMyGasRadar(lat, lng) {
                     lat: resolvedLat,
                     lng: resolvedLng,
                     speed: currentSpeedRounded,
+                    carType: myCarType,
                     updatedAt: now
                 }
             })
@@ -3502,6 +3550,7 @@ function parseGasRadarResponseToMap(rawJson) {
                     lng: Number(item.lng),
                     speed: Number(item.speed ?? item.speedKmh ?? 0) || 0,
                     speedKmh: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+                    carType: extractCarTypeFromRadarItem(item),
                     hiddenFromRadar: Boolean(item.hiddenFromRadar === true || item.hidden === true),
                     hidden: Boolean(item.hiddenFromRadar === true || item.hidden === true),
                     updatedAt: isNaN(ts) ? 0 : ts
@@ -3529,6 +3578,7 @@ function parseGasRadarResponseToMap(rawJson) {
             lng: Number(item.lng),
             speed: Number(item.speed ?? item.speedKmh ?? 0) || 0,
             speedKmh: Number(item.speed ?? item.speedKmh ?? 0) || 0,
+            carType: extractCarTypeFromRadarItem(item),
             updatedAt: isNaN(ts) ? 0 : ts
         };
     });
@@ -3589,7 +3639,7 @@ async function fetchAndRenderGasFleetRadar(renderMarkers = true) {
             if (renderMarkers && hasValidCoords) {
                 activeIds.add(devId);
                 const existingEntry = fleetLayerGroup[devId];
-                const peerCarType = 'garbage_yellow';
+                const peerCarType = extractCarTypeFromRadarItem(info);
                 const peerIsMoving = !isStaleMember && effectiveSpeed > 1.8;
                 let peerHeading = (existingEntry && typeof existingEntry.heading === 'number' && isFinite(existingEntry.heading))
                     ? existingEntry.heading

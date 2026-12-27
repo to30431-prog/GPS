@@ -94,6 +94,16 @@
       mapScale: 1.15,
       baseAngle: 0
     },
+    cat_run: {
+      id: 'cat_run',
+      name: '臭小咪跑步',
+      src: (window.CAT_RUN_FRAMES || [])[0] || './assets/cars/garbage_yellow.webp',
+      frames: window.CAT_RUN_FRAMES || [],
+      width: 124,
+      height: 124,
+      mapScale: 1.05,
+      baseAngle: 0
+    },
     pumpkin_carriage: {
       id: 'pumpkin_carriage',
       name: '🎃 萬聖節南瓜馬車',
@@ -242,6 +252,21 @@
       }
       .vehicle-img-wrap.is-moving[data-car="lion_dance"] .vehicle-sprite-stack .sprite-frame-3 {
         animation: lionFrame3Run 0.96s steps(1, end) infinite;
+      }
+
+
+      /* 🐱 4 格臭小咪跑步逐格輪播 (1 → 2 → 3 → 4) */
+      .vehicle-img-wrap.is-moving[data-car="cat_run"] .vehicle-sprite-stack .sprite-frame-0 {
+        animation: lionFrame0Run 0.64s steps(1, end) infinite;
+      }
+      .vehicle-img-wrap.is-moving[data-car="cat_run"] .vehicle-sprite-stack .sprite-frame-1 {
+        animation: lionFrame1Run 0.64s steps(1, end) infinite;
+      }
+      .vehicle-img-wrap.is-moving[data-car="cat_run"] .vehicle-sprite-stack .sprite-frame-2 {
+        animation: lionFrame2Run 0.64s steps(1, end) infinite;
+      }
+      .vehicle-img-wrap.is-moving[data-car="cat_run"] .vehicle-sprite-stack .sprite-frame-3 {
+        animation: lionFrame3Run 0.64s steps(1, end) infinite;
       }
 
       button .vehicle-sprite-stack .sprite-frame,
@@ -644,7 +669,7 @@
       effectHtml = getSunnyWakeSvg();
     } else if (model.id === 'turtle') {
       effectHtml = getTurtleWakeSvg();
-    } else if (model.id !== 'santa_sleigh' && model.id !== 'lion_dance' && model.id !== 'pumpkin_carriage') {
+    } else if (model.id !== 'santa_sleigh' && model.id !== 'lion_dance' && model.id !== 'pumpkin_carriage' && model.id !== 'cat_run') {
       effectHtml = getCarExhaustSvg();
     }
 

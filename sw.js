@@ -1,11 +1,12 @@
-const CACHE_VERSION = 'v4.86';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v4.86';
+const CACHE_VERSION = 'v4.87';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v4.87';
 const CACHE_ASSETS = [
   './',
   './index.html',
   './watch.html',
   './style.css',
   './src/config-state.js',
+  './src/cat-run-frames.js',
   './src/carModels.js',
   './src/map-core.js',
   './src/photo-motion-box.js',

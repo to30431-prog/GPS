@@ -96,7 +96,7 @@
     },
     cat_run: {
       id: 'cat_run',
-      name: '臭小咪跑步',
+      name: '貓咪跑步',
       src: (window.CAT_RUN_FRAMES || [])[0] || './assets/cars/garbage_yellow.webp',
       frames: window.CAT_RUN_FRAMES || [],
       width: 124,

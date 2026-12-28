@@ -1,0 +1,2335 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>鶯歌清運路線助手 Pro Max</title>
+    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.92)">
+    <meta property="og:title" content="鶯歌清運路線助手 Pro Max">
+    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v4.92)">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
+    <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="style.css?v=4.92">
+    <link rel="manifest" href="manifest.json">
+</head>
+<body class="bg-black relative" style="background-color: #000000;">
+
+    <div id="map"></div>
+
+    <!-- ❄️ 節慶主題滿版飄雪層（pointer-events-none 不擋點擊與地圖拖曳，省電模式自動暫停） -->
+    <canvas id="festivalSnowCanvas" class="hidden fixed inset-0 w-full h-full pointer-events-none z-[44]"></canvas>
+
+    <!-- 📢 全隊頂部即時公告橫幅 (當管理員輸入公告文字時顯示於地圖上方，空白時自動隱藏) -->
+    <div id="fleetAnnouncementBanner" class="hidden fixed top-[5.4rem] left-1/2 -translate-x-1/2 z-[49] w-fit max-w-[calc(100vw-116px)] bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 text-white px-3.5 py-2 rounded-2xl shadow-2xl border-2 border-white pointer-events-auto flex items-center gap-2 text-xs sm:text-sm font-black">
+        <span class="flex-shrink-0 text-base animate-bounce">📢</span>
+        <span id="fleetAnnouncementText" class="leading-snug break-words text-left"></span>
+    </div>
+
+    <!-- 語音與視覺警報橫幅 (移至畫面上方，水平置中自適應寬度，不遮擋兩側按鈕) -->
+    <div id="musicAlertBanner" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-50 w-fit max-w-[calc(100vw-140px)] rounded-2xl px-4 py-2 shadow-2xl text-white font-black text-center border-2 border-white pointer-events-auto flex items-center justify-center gap-1.5"></div>
+
+    <!-- 🎯 地標即時距離指引浮動膠囊 -->
+    <div id="pinDistanceGuideBanner" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-[48] bg-blue-600/95 backdrop-blur text-white px-4 py-2 rounded-full shadow-xl border-2 border-white pointer-events-auto flex items-center gap-2.5 text-xs sm:text-sm font-black whitespace-nowrap">
+        <span>🎯</span>
+        <span id="pinDistanceGuideText">距離目標 --m</span>
+        <button type="button" id="btnCancelPinDistanceGuideBanner" class="ml-1 w-5 h-5 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center text-xs active:scale-90" title="取消距離指引">
+            <i class="fa-solid fa-xmark"></i>
+        </button>
+    </div>
+
+    <!-- 🚀 戰術倒數儀表板 (底部面板風格，純顯示資訊) -->
+    <div id="tacticalTimePanel" class="hidden absolute bottom-0 left-0 right-0 z-[45] bg-gray-900/90 backdrop-blur-md px-4 py-3 shadow-[0_-4px_15px_rgba(0,0,0,0.3)] text-white pointer-events-auto transition-all duration-300 flex flex-col items-center border-t border-gray-700 pb-5">
+        <div id="nextStopName" class="text-sm font-extrabold text-gray-300 truncate w-full text-center px-16">正在載入下一站...</div>
+        <div id="timeRemainingDisplay" class="text-3xl font-black tracking-wider font-mono mt-1">--:--</div>
+    </div>
+
+    <!-- 🏎️🔋↩️ 導航左下輔助控制垂直列（即時車速徽章置於最上方，其下為省電開關與進度回退，gap: 10px ＋ 底部安全距離） -->
+    <div id="tacticalNavLeftDock" class="tactical-nav-left-dock">
+        <!-- 🏎️ 遵循導航即時車速顯示徽章（僅進入導航時顯示，離開導航自動隱藏） -->
+        <div id="navSpeedBadge" class="nav-speed-badge hidden" aria-live="polite" aria-label="即時車速">
+            <span id="navSpeedValue" class="nav-speed-value">--</span>
+            <span class="nav-speed-unit">km/h</span>
+        </div>
+        <!-- 🔋 遵循導航「省電導航」快速切換鈕（2D 平面視角 pitch:0 ＋ 靜態車標，語音／轉彎／偏離提醒 100% 維持） -->
+        <button id="tacticalEcoNavBtn" type="button" class="hidden bg-slate-800/90 hover:bg-slate-700 text-white px-2.5 py-1.5 rounded-full shadow-xl flex items-center gap-1 active:scale-95 pointer-events-auto border border-white/70 text-[11px] font-black whitespace-nowrap" title="切換省電導航模式（2D 平面視角＋靜態車標）">
+            <span>🔋</span><span id="tacticalEcoNavLabel">省電</span>
+        </button>
+    </div>
+
+    <!-- ⚠️ 獨立的一鍵即時標記黃色注意點按鈕 (固定在左下角，與右側結束導航按鈕對稱) -->
+    <button id="tacticalQuickAlertBtn" type="button" class="hidden absolute bottom-6 left-4 z-[60] bg-amber-500 hover:bg-amber-600 text-white w-14 h-14 rounded-full shadow-2xl flex items-center justify-center active:scale-95 pointer-events-auto border-2 border-white" title="一鍵即時標記黃色注意點">
+        <span class="font-black text-base leading-none flex items-center justify-center">+<i class="fa-solid fa-triangle-exclamation text-lg ml-0.5"></i></span>
+    </button>
+
+    <!-- 🛑 獨立的結束導航按鈕 (固定在右下角，不管有沒有站牌都看得到) -->
+    <button id="tacticalStopBtn" class="hidden absolute bottom-6 right-4 z-[60] bg-red-600 text-white w-14 h-14 rounded-full shadow-2xl flex items-center justify-center active:scale-95 pointer-events-auto border-2 border-white">
+        <i class="fa-solid fa-xmark text-2xl"></i>
+    </button>
+
+    <!-- ⚠️ 導航中一鍵快速新增「黃色注意路段提醒」彈窗（支援 Web Speech 語音輸入） -->
+    <div id="quickNavAlertModal" class="hidden fixed inset-0 bg-black/70 z-[100001] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-amber-400">
+            <div class="flex items-center justify-between">
+                <h3 class="text-lg font-black text-amber-600 flex items-center gap-2">
+                    <i class="fa-solid fa-triangle-exclamation"></i> ⚠️ 新增注意路段提醒
+                </h3>
+                <span id="quickNavAlertCoordBadge" class="bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📍 已鎖定當下座標</span>
+            </div>
+            <!-- 🔴 明顯的收音狀態提示（紅色呼吸燈動畫） -->
+            <div id="quickNavVoiceStatus" class="voice-breathing-banner bg-red-50 border-2 border-red-300 text-red-600 rounded-2xl px-3.5 py-2.5 flex items-center justify-center gap-2 text-sm font-black text-center shadow-sm">
+                <span id="quickNavVoiceDot" class="voice-breathing-dot"></span>
+                <span id="quickNavVoiceStatusText">🔴 正在聆聽中... 請直接說話</span>
+            </div>
+            <div class="flex flex-col gap-2.5">
+                <input type="text" id="quickNavAlertInput" maxlength="50" class="bg-gray-50 border-2 border-amber-300 focus:border-amber-500 text-gray-900 text-base font-black rounded-2xl p-3.5 w-full outline-none transition-colors" placeholder="直接說話自動填入，或點擊手動修改（空白預設：注意路段）">
+                <button type="button" id="btnQuickNavVoiceInput" class="w-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-2 border-indigo-200 font-extrabold py-3 px-4 rounded-2xl active:scale-95 transition-all flex items-center justify-center gap-2 text-sm shadow-sm">
+                    <i id="quickNavVoiceIcon" class="fa-solid fa-microphone-lines text-base text-indigo-600"></i>
+                    <span id="quickNavVoiceBtnText">🎤 重新語音輸入</span>
+                </button>
+            </div>
+            <div class="grid grid-cols-3 gap-2.5 mt-1">
+                <button type="button" id="btnCancelQuickNavAlert" class="col-span-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-4 rounded-2xl active:scale-95 text-base border-2 border-gray-200">
+                    取消
+                </button>
+                <button type="button" id="btnConfirmQuickNavAlert" class="col-span-2 bg-amber-500 hover:bg-amber-600 text-white font-black py-4 rounded-2xl shadow-lg active:scale-95 flex items-center justify-center gap-2 text-lg border-2 border-amber-400">
+                    <i class="fa-solid fa-check text-xl"></i> 確定標記
+                </button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- OLED 純黑省電模式 (#000000 滿版覆蓋) -->
+    <div id="blackOverlay" style="background-color: #000000;" class="hidden fixed inset-0 bg-[#000000] z-[999999] flex flex-col items-center justify-center text-gray-500 cursor-pointer pointer-events-auto transition-opacity duration-300">
+        <i class="fa-solid fa-moon text-5xl mb-5 text-gray-800"></i>
+        <p class="text-xl font-black text-gray-500 tracking-wider">🌙 極致省電模式</p>
+        <p class="text-xs font-bold mt-3 text-emerald-800/80 flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-700 animate-pulse"></span>GPS 與車隊定位雷達背景持續運作中</p>
+        <p class="text-xs mt-2 text-gray-700">導航時接近路口或音樂點將自動喚醒</p>
+        <p class="text-xs mt-6 text-gray-600 border border-gray-900 px-5 py-2 rounded-full">點擊螢幕任意處退出省電模式</p>
+    </div>
+
+    <!-- 偏離路線警告層 -->
+    <div id="offRouteWarning" class="hidden fixed inset-0 bg-red-600/20 z-[9998] pointer-events-none flex items-center justify-center">
+        <div class="bg-red-600 text-white px-6 py-3 rounded-full font-black text-lg shadow-2xl animate-pulse flex items-center gap-2 border-2 border-white">
+            <i class="fa-solid fa-triangle-exclamation"></i> 已偏離原定路線
+        </div>
+    </div>
+
+    <!-- ⚠️ LINE 內建瀏覽器（WebView）語音無聲警示橫幅（僅在偵測到 UA 含 Line 時顯示，可手動關閉） -->
+    <div id="lineBrowserVoiceWarningBanner" class="hidden fixed top-2 left-2.5 right-2.5 z-[100005] bg-amber-500 text-white rounded-2xl shadow-2xl border-2 border-white px-3 py-2.5 flex items-start gap-2.5 pointer-events-auto">
+        <span class="text-lg leading-none flex-shrink-0 mt-0.5">⚠️</span>
+        <p class="text-xs font-black leading-snug flex-1 min-w-0">
+            偵測到使用 LINE 內建瀏覽器，語音播報可能無法發聲，建議點選選單「以預設瀏覽器（Chrome）開啟」
+        </p>
+        <button id="btnCloseLineBrowserBanner" type="button" class="w-7 h-7 rounded-full bg-amber-600/80 hover:bg-amber-700 text-white flex items-center justify-center text-xs font-black flex-shrink-0 active:scale-90" aria-label="關閉提示">
+            ✕
+        </button>
+    </div>
+
+    <!-- 頂部導航狀態與工具列 -->
+    <div id="topNavHeaderBar" class="absolute top-4 left-3 right-3 sm:left-4 sm:right-4 flex justify-between items-start gap-2 ui-layer transition-all duration-200">
+        <div class="flex flex-col gap-1 items-start pointer-events-auto min-w-0 flex-1 max-w-[calc(100vw-76px)]">
+            <div class="flex items-center gap-1.5 flex-nowrap w-full min-w-0">
+                <button id="topBackBtn" class="hidden bg-white w-9 h-9 sm:w-10 sm:h-10 rounded-xl shadow-lg text-blue-600 flex items-center justify-center active:scale-95 relative z-[99999] flex-shrink-0">
+                    <i class="fa-solid fa-chevron-left text-base"></i>
+                </button>
+                <div id="topStatusPill" class="bg-white/95 backdrop-blur px-2.5 py-1.5 rounded-xl shadow-lg text-gray-800 font-extrabold text-[11px] sm:text-xs flex items-center gap-1.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap">
+                    <span id="statusDot" class="w-2 h-2 rounded-full bg-green-500 flex-shrink-0"></span>
+                    <span id="appStatusTitle" class="cursor-pointer select-none whitespace-nowrap truncate min-w-0">鶯歌清運路線助手 Pro Max</span>
+                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="連點 5 次開啟開發者模式">v4.92</span>
+                </div>
+                <!-- 🚛 家具模式專屬：左上角「家具模式」徽章旁一鍵「返回一般清運」按鈕 -->
+                <button id="btnExitFurnitureMode" type="button" class="hidden bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] px-2.5 py-1.5 rounded-xl shadow-lg border-2 border-white/90 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 relative z-[70]" title="結束家具模式並返回一般清運模式">
+                    <span>🚛 返回一般清運</span>
+                </button>
+            </div>
+            <button id="fleetUserBadgeBtn" type="button" class="bg-white/95 backdrop-blur px-2.5 py-1 rounded-xl shadow-md text-[11px] font-extrabold text-emerald-800 border border-emerald-200 flex items-center gap-1.5 active:scale-95 transition-all" title="點擊修改您的車隊顯示名稱">
+                <i class="fa-solid fa-truck-fast text-emerald-600"></i>
+                <span id="fleetUserBadgeText">設定名稱</span>
+                <i class="fa-solid fa-pen text-[10px] text-gray-400 ml-0.5"></i>
+            </button>
+            <!-- 🔥 左上角純木頭家具「需垃圾車支援」火紅色提醒徽章（當日雲端有任何未處理火紅支援點時自動顯示，點擊依序飛往定位） -->
+            <button id="furnitureWoodSupportAlertBtn" type="button" class="hidden bg-gradient-to-r from-red-600 via-rose-600 to-orange-600 text-white px-3.5 py-2 rounded-2xl shadow-xl border-2 border-white flex items-center gap-2 active:scale-95 transition-all animate-pulse" title="點擊依序飛往需垃圾車支援（純木頭家具）點位">
+                <span class="text-base leading-none">🔥</span>
+                <div class="text-left leading-tight">
+                    <div id="furnitureWoodSupportAlertText" class="text-xs font-black whitespace-nowrap">需垃圾車支援：0 處</div>
+                    <div id="furnitureWoodSupportSubText" class="text-[10px] font-bold text-red-100 whitespace-nowrap">純木頭家具 · 點擊定位查看</div>
+                </div>
+                <i class="fa-solid fa-location-arrow text-xs ml-0.5"></i>
+            </button>
+            <!-- ⚠️ 左上角輕量「路段警示小圖」：有有效中路段警示時自動顯示，點擊飛往定位並拉出虛線，再次點擊收合 -->
+            <div id="roadAlertMiniWidget" class="hidden flex items-center gap-1 max-w-[235px]">
+                <button id="roadAlertMiniMainBtn" type="button" class="road-alert-mini-btn bg-red-600/95 hover:bg-red-700 text-white px-2.5 py-1.5 rounded-2xl shadow-xl border-2 border-white flex items-center gap-2 active:scale-95 transition-all min-w-0" title="點擊飛往路段警示並拉出虛線定位（再次點擊收合虛線）">
+                    <span id="roadAlertMiniIcon" class="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center text-xs flex-shrink-0">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                    </span>
+                    <div class="text-left leading-tight min-w-0">
+                        <div class="flex items-center gap-1">
+                            <span id="roadAlertMiniTypeText" class="text-[11px] font-black whitespace-nowrap">封閉</span>
+                            <span id="roadAlertMiniCountBadge" class="hidden bg-black/30 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full whitespace-nowrap">1/2</span>
+                        </div>
+                        <div id="roadAlertMiniTitleText" class="text-[10px] font-bold opacity-95 truncate max-w-[115px]">路段封閉 · 點擊定位</div>
+                    </div>
+                </button>
+                <button id="roadAlertMiniNextBtn" type="button" class="hidden road-alert-mini-next-btn bg-gray-900/90 hover:bg-gray-800 text-white w-8 h-9 rounded-2xl shadow-xl border-2 border-white flex items-center justify-center active:scale-95 transition-all flex-shrink-0" title="切換下一筆有效路段警示">
+                    <i class="fa-solid fa-chevron-right text-xs"></i>
+                </button>
+            </div>
+            <!-- 🟢 左上角車隊雷達在線名單（緊接於個人名稱膠囊正下方，垂直間距 6px） -->
+            <div id="onlineFleetListContainer" class="hidden flex flex-col gap-1.5 items-start"></div>
+            <!-- 🛋️ 家具模式專屬：左側串聯按鈕（排在左上角狀態／名稱膠囊下方，垂直排列） -->
+            <div id="furnitureLeftConnectControls" class="hidden flex flex-col gap-2 items-start mt-1">
+                <div class="flex items-center gap-1.5">
+                    <button id="btnFurnitureAutoOsrmConnect" type="button" class="bg-indigo-600/95 hover:bg-indigo-700 backdrop-blur text-white font-extrabold py-2.5 px-3.5 rounded-2xl text-xs shadow-lg border border-indigo-300/80 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-45 whitespace-nowrap" disabled title="依目前插針順序進行 OSRM 沿路串接（維持手動順序）">
+                        <span>🤖 自動沿路串（OSRM）</span>
+                    </button>
+                    <button id="btnFurnitureSmartSortConnect" type="button" class="bg-emerald-600/95 hover:bg-emerald-700 backdrop-blur text-white font-extrabold py-2.5 px-3 rounded-2xl text-xs shadow-lg border border-emerald-300/80 active:scale-95 transition-all flex items-center gap-1 disabled:opacity-45 whitespace-nowrap" disabled title="固定起點，依最近鄰（Nearest Neighbor）由近到遠重新排列點位並串接">
+                        <span>⚡ 順排</span>
+                    </button>
+                </div>
+                <button id="btnFurnitureManualConnect" type="button" class="bg-orange-600/95 hover:bg-orange-700 backdrop-blur text-white font-extrabold py-2.5 px-3.5 rounded-2xl text-xs shadow-lg border border-orange-300/80 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-45 whitespace-nowrap" disabled>
+                    <span id="furnitureManualConnectBtnText">✍️ 手動拉線串</span>
+                </button>
+            </div>
+        </div>
+
+        <div id="rightMapToolbar" class="is-collapsed flex flex-col gap-2 pointer-events-auto">
+            <!-- 💬 工具列收合時常駐於「工具列」正下方的交流區快速按鈕（展開時自動隱藏，避免與下方工具列內按鈕重複） -->
+            <button id="collapsedFleetBoardBtn" type="button" class="bg-[#06C755] hover:bg-[#05B34C] text-white w-11 h-11 rounded-2xl shadow-lg shadow-emerald-600/25 border-2 border-white flex flex-col items-center justify-center active:scale-95 transition-all" title="開啟車隊交流區（路況留言板）">
+                <span class="text-sm leading-none">💬</span>
+                <span class="text-[9px] font-bold leading-none mt-0.5">交流區</span>
+            </button>
+            <button id="headingModeBtn" class="bg-blue-600 text-white w-11 h-11 rounded-2xl shadow-lg flex flex-col items-center justify-center active:scale-95">
+                <i id="headingIcon" class="fa-solid fa-compass text-base"></i>
+                <span id="headingLabel" class="text-[9px] font-bold leading-none mt-0.5">車頭上</span>
+            </button>
+            <button id="locateBtn" class="bg-white text-blue-600 w-11 h-11 rounded-2xl shadow-lg flex flex-col items-center justify-center active:scale-95 border-2 border-blue-500">
+                <i id="locateIcon" class="fa-solid fa-location-crosshairs text-base"></i>
+                <span id="followLabel" class="text-[9px] font-bold leading-none mt-0.5">跟隨中</span>
+            </button>
+            <!-- 🚀 語音播報開關按鈕 -->
+            <button id="voiceToggleBtn" class="bg-indigo-500 text-white w-11 h-11 rounded-2xl shadow-lg flex flex-col items-center justify-center active:scale-95 border border-indigo-400">
+                <i id="voiceIcon" class="fa-solid fa-volume-high text-base"></i>
+                <span id="voiceLabel" class="text-[9px] font-bold leading-none mt-0.5">語音開</span>
+            </button>
+            <!-- 🗺️ 圖層切換按鈕（選單本體獨立置於外層 fixed，避免被右側工具列 overflow-y:auto 裁切） -->
+            <div id="mapLayerSwitcherWrapper" class="relative">
+                <button id="mapLayerSwitchBtn" type="button" class="bg-white text-emerald-700 w-11 h-11 rounded-2xl shadow-lg border-2 border-emerald-500 flex flex-col items-center justify-center active:scale-95" title="切換地圖底圖圖層">
+                    <span class="text-sm leading-none">🗺️</span>
+                    <span class="text-[9px] font-bold leading-none mt-0.5">圖層</span>
+                </button>
+            </div>
+            <!-- 💬 車隊交流區（路況留言板，走 GAS API 零 Firebase 流量） -->
+            <button id="openFleetBoardBtn" type="button" class="bg-[#06C755] hover:bg-[#05B34C] text-white w-11 h-11 rounded-2xl shadow-lg shadow-emerald-600/25 border-2 border-white flex flex-col items-center justify-center active:scale-95 transition-all" title="開啟車隊交流區（路況留言板）">
+                <span class="text-sm leading-none">💬</span>
+                <span class="text-[9px] font-bold leading-none mt-0.5">交流區</span>
+            </button>
+            <!-- 🔄 輕量重整地圖按鈕（僅重算尺寸與重繪圖層，不重載頁面、不遺失未存路線狀態） -->
+            <button id="refreshMapBtn" type="button" class="bg-white text-sky-700 w-11 h-11 rounded-2xl shadow-lg border-2 border-sky-400 flex flex-col items-center justify-center active:scale-95" title="輕量重整地圖尺寸與圖層（不重載網頁、保留未存狀態）">
+                <i id="refreshMapIcon" class="fa-solid fa-arrows-rotate text-sm transition-transform duration-500"></i>
+                <span class="text-[9px] font-bold leading-none mt-0.5">重整地圖</span>
+            </button>
+            <button id="blackScreenBtn" class="bg-black text-amber-400 w-11 h-11 rounded-2xl shadow-lg border border-gray-700 flex flex-col items-center justify-center active:scale-95" title="進入純黑極致省電模式">
+                <i class="fa-solid fa-moon text-sm"></i>
+                <span class="text-[9px] font-bold leading-none mt-0.5 text-gray-200">極致省電</span>
+            </button>
+            <button id="followStopBtn" class="hidden bg-red-600 text-white px-3 py-2.5 rounded-2xl shadow-lg font-bold text-xs flex items-center gap-1 active:scale-95 !hidden">
+                <i class="fa-solid fa-xmark"></i> 結束遵循
+            </button>
+        </div>
+    </div>
+
+    <!-- 🗺️ 地圖圖層與功能開關雙分頁彈出選單（獨立 fixed 浮層，不受右側工具列捲動容器裁切） -->
+    <div id="mapLayerMenuPanel" class="hidden fixed right-16 top-24 w-[272px] max-w-[calc(100vw-80px)] bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-gray-200 p-2.5 z-[99999] flex flex-col gap-2 pointer-events-auto">
+        <!-- 頂部雙書籤分頁切換列 -->
+        <div class="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-xl border border-gray-200/80">
+            <button id="mapLayerTabBtnLayers" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-black flex items-center justify-center gap-1 transition-all active:scale-95 bg-emerald-600 text-white shadow-sm">
+                <span>🗺️</span>
+                <span>地圖圖層</span>
+            </button>
+            <button id="mapLayerTabBtnFeatures" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-black flex items-center justify-center gap-1 transition-all active:scale-95 text-gray-600 hover:bg-white/70">
+                <span>⚙️</span>
+                <span>功能開關</span>
+            </button>
+        </div>
+
+        <!-- 分頁 1：🗺️ 地圖圖層（預設顯示） -->
+        <div id="mapLayerTabPanelLayers" class="flex flex-col gap-1.5">
+            <div class="px-1.5 py-0.5 flex items-center justify-between">
+                <span class="text-[11px] font-extrabold text-gray-500">目前套用底圖</span>
+                <span id="currentMapLayerBadge" class="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">Google 地圖</span>
+            </div>
+            <div id="mapLayerOptionList" class="flex flex-col gap-1 max-h-[50vh] overflow-y-auto"></div>
+            <div class="pt-1 border-t border-gray-100 flex flex-col gap-1.5">
+                <button id="menuRefreshMapBtn" type="button" class="w-full px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all">
+                    <i class="fa-solid fa-arrows-rotate text-sky-600"></i>
+                    <span>輕量重整地圖（保留目前狀態）</span>
+                </button>
+                <button id="btnManualSyncMapPins" type="button" class="w-full px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-800 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all" title="手動從雲端下載最新地圖社區與警示標記">
+                    <i class="fa-solid fa-cloud-arrow-down text-orange-600"></i>
+                    <span>同步標記</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- 分頁 2：⚙️ 功能開關 -->
+        <div id="mapLayerTabPanelFeatures" class="hidden flex flex-col gap-1.5">
+            <div class="px-1.5 py-0.5 flex items-center justify-between">
+                <span class="text-[11px] font-extrabold text-gray-500">主題、測速與車隊對講</span>
+                <span class="text-[10px] font-bold text-gray-400">即時生效</span>
+            </div>
+            <div id="mapFeatureSwitchList" class="flex flex-col gap-1.5 max-h-[52vh] overflow-y-auto"></div>
+        </div>
+    </div>
+
+    <!-- 1. 主介面底部控制面板 -->
+    <div id="mainUI" class="absolute bottom-3 left-3 right-3 sm:left-4 sm:right-4 ui-layer flex justify-center">
+        <div class="bg-white rounded-3xl px-3.5 py-2.5 shadow-2xl pointer-events-auto w-full max-w-md border border-gray-100">
+            <div id="idleTopRow" class="flex justify-between items-center mb-2 gap-2">
+                <div id="settingsBtn" class="min-w-0 bg-green-50 text-green-800 px-3 py-1.5 rounded-2xl flex-1 flex items-center justify-between border border-green-200 cursor-pointer active:scale-95">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <i class="fa-solid fa-satellite-dish text-green-600 text-sm flex-shrink-0"></i>
+                        <div class="leading-tight truncate">
+                            <div class="text-xs font-extrabold truncate" id="currentModeText">高精度 (2秒)</div>
+                            <div id="accuracyText" class="text-[10px] text-green-700 truncate">等待定位...</div>
+                        </div>
+                    </div>
+                    <i class="fa-solid fa-sliders text-xs opacity-50 ml-1 flex-shrink-0"></i>
+                </div>
+                <div id="historyBtn" class="min-w-0 relative bg-blue-50 text-blue-800 px-3 py-1.5 rounded-2xl flex-1 flex items-center justify-between border border-blue-200 cursor-pointer active:scale-95">
+                    <span id="historyUpdateBadge" class="hidden absolute -top-2 -right-1.5 bg-gradient-to-r from-orange-500 to-red-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-md border border-white animate-pulse whitespace-nowrap z-10">有更新</span>
+                    <div class="flex items-center gap-2 min-w-0">
+                        <i class="fa-solid fa-bookmark text-blue-600 text-sm flex-shrink-0"></i>
+                        <div class="leading-tight truncate">
+                            <div class="text-xs font-extrabold truncate">已儲存路線</div>
+                            <div class="text-[10px] text-blue-600 truncate">複習 / 遵循</div>
+                        </div>
+                    </div>
+                    <span id="historyCount" class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-full ml-1 flex-shrink-0">0</span>
+                </div>
+            </div>
+
+            <!-- 🛑 紀錄中專屬：三欄防誤觸單一橫排 ＋ 醒目「⚠️ 標註注意」大按鈕 -->
+            <div id="recordingTopRow" class="hidden flex flex-col gap-2">
+                <div class="flex items-stretch gap-2">
+                    <!-- 左欄（低頻危險區）：停止紀錄並儲存（長按 1 秒進度填充或二次確認防誤觸） -->
+                    <button id="stopRecordBtn" type="button" class="relative overflow-hidden basis-[38%] flex-shrink-0 bg-red-600 hover:bg-red-700 text-white font-black py-2.5 px-2.5 rounded-2xl shadow-md active:scale-[0.98] transition-all flex flex-col items-center justify-center select-none">
+                        <div id="stopRecordProgressFill" class="absolute inset-y-0 left-0 bg-white/35 w-0 pointer-events-none transition-none"></div>
+                        <div class="relative z-10 flex items-center gap-1 text-xs sm:text-sm leading-tight whitespace-nowrap">
+                            <span>⏹️</span>
+                            <span id="stopRecordBtnText">停止紀錄並儲存</span>
+                        </div>
+                        <span id="stopRecordSubHint" class="relative z-10 text-[9px] font-bold text-red-100 leading-none mt-0.5 whitespace-nowrap">長按 1 秒或點擊確認</span>
+                    </button>
+
+                    <!-- 中欄（物理隔離牆）：GPS 精度純資訊顯示（將左右兩顆功能按鈕徹底隔開） -->
+                    <div class="bg-gray-100 border border-gray-200 px-2 py-1.5 rounded-2xl flex flex-col justify-center items-center w-20 sm:w-24 flex-shrink-0 select-none pointer-events-none">
+                        <span class="text-[10px] text-gray-500 font-bold leading-none">GPS 精度</span>
+                        <span id="recAccuracyText" class="text-xs font-black text-gray-800 mt-1 leading-none whitespace-nowrap">± 5 m</span>
+                    </div>
+
+                    <!-- 右欄（高頻盲操區）：音樂開關（置於最右側，方便駕駛單手大拇指快速盲按切換並插針） -->
+                    <button id="musicToggleBtn" type="button" class="flex-1 bg-gray-700 text-white font-black py-2.5 px-3 rounded-2xl flex flex-col items-center justify-center shadow-inner active:scale-95 transition-all select-none">
+                        <div class="flex items-center gap-1.5 text-xs sm:text-sm leading-tight whitespace-nowrap">
+                            <i id="musicBtnIcon" class="fa-solid fa-volume-xmark text-sm"></i>
+                            <span id="musicBtnText">🔇 音樂關閉中</span>
+                        </div>
+                        <span id="musicBtnSubHint" class="text-[9px] font-bold opacity-80 leading-none mt-0.5 whitespace-nowrap">點擊切換開啟</span>
+                    </button>
+                </div>
+                <!-- ⚠️ 入口 A：路線紀錄中一鍵「標註注意」（立即鎖定當下 GPS 與時間戳記，背景錄製 100% 持續不中斷） -->
+                <button id="recordCautionBtn" type="button" class="w-full bg-amber-500 hover:bg-amber-600 text-white font-black py-2.5 px-3 rounded-2xl shadow-md active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 text-sm border border-amber-300 select-none">
+                    <span>⚠️</span>
+                    <span>標註注意（鎖定位置＋拍照標記）</span>
+                </button>
+            </div>
+
+            <!-- 待機狀態按鈕列：手繪 ＋ 開始紀錄路線（進入紀錄中時自動隱藏，不佔雙排高度） -->
+            <div id="idleActionRow" class="flex items-stretch gap-2">
+                <button id="startManualDrawBtn" type="button" class="basis-[29%] flex-shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 px-2.5 rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-1 shadow-md active:scale-[0.98] transition-all whitespace-nowrap">
+                    <span>✏️ 手繪</span>
+                </button>
+
+                <button id="recordBtn" type="button" class="flex-1 basis-[71%] bg-green-700 text-white font-extrabold py-2.5 px-3 rounded-2xl text-sm sm:text-base flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] transition-all whitespace-nowrap">
+                    <i class="fa-solid fa-play text-xs sm:text-sm"></i> <span id="recordBtnText">開始紀錄路線</span>
+                </button>
+            </div>
+
+            <div class="flex justify-between text-center mt-2 pt-2 border-t border-gray-100 px-1">
+                <div class="flex-1 leading-tight">
+                    <div class="text-gray-400 text-[10px] font-bold">距離</div>
+                    <div class="font-black text-base sm:text-lg text-gray-800"><span id="distanceText">0.00</span> <span class="text-[11px] font-normal">km</span></div>
+                </div>
+                <div class="border-l border-gray-100"></div>
+                <div class="flex-1 leading-tight">
+                    <div class="text-gray-400 text-[10px] font-bold">期間</div>
+                    <div id="timeText" class="font-black text-base sm:text-lg text-gray-800">00:00:00</div>
+                </div>
+                <div class="border-l border-gray-100"></div>
+                <div class="flex-1 leading-tight">
+                    <div class="text-gray-400 text-[10px] font-bold">時速</div>
+                    <div class="font-black text-base sm:text-lg text-gray-800"><span id="speedText">0.0</span> <span class="text-[11px] font-normal">km/h</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 🛋️ 家具模式專屬邊角懸浮控制層（中央地圖視野完全淨空） -->
+    <div id="furnitureModeUI" class="hidden fixed inset-0 pointer-events-none z-[65]">
+        <!-- 🔍 畫面正上方（頂部中央）：地址／地標搜尋框 ＋ ✨ AI 派工按鈕（包含搜尋無結果提示與下拉候選清單，窄螢幕手機不溢出不裁切） -->
+        <div class="absolute top-2.5 left-2.5 right-2.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[calc(100vw-24px)] sm:max-w-md pointer-events-auto z-[75]">
+            <div class="relative">
+                <div class="flex items-center gap-1.5 w-full">
+                    <div class="flex-1 min-w-0 flex items-center gap-1 bg-white/95 backdrop-blur-md px-2.5 py-1.5 rounded-2xl shadow-lg border border-gray-200">
+                        <div class="relative flex-1 min-w-0">
+                            <i class="fa-solid fa-magnifying-glass absolute left-1.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs pointer-events-none"></i>
+                            <input id="furnitureAddressSearchInput" type="text" class="w-full bg-transparent text-gray-900 text-xs sm:text-sm font-bold pl-5 pr-5 py-1 outline-none pointer-events-auto select-text" placeholder="搜尋鶯歌地址或地標...">
+                            <button id="btnClearFurnitureSearch" type="button" class="hidden absolute right-0.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-gray-200 hover:bg-gray-300 text-gray-600 text-[10px] font-black flex items-center justify-center pointer-events-auto">✕</button>
+                        </div>
+                        <button id="btnQuickDropSearchPin" type="button" class="hidden bg-amber-600 hover:bg-amber-700 text-white font-black text-xs px-2 py-1.5 rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 pointer-events-auto">
+                            <span>📍 插針</span>
+                        </button>
+                    </div>
+                    <!-- ✨ AI 批次派工按鈕（高 z-index、緊湊不裁切） -->
+                    <button id="btnOpenAiDispatchModal" type="button" class="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-black text-xs px-2.5 sm:px-3 py-2.5 rounded-2xl shadow-lg border border-violet-300/80 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 pointer-events-auto cursor-pointer relative z-[80]" title="貼上派工單文字，由 AI 結合已標註社區大樓自動批次插針">
+                        <span>✨ AI 派工</span>
+                    </button>
+                </div>
+                <!-- 搜尋結果下拉清單（向下展開） -->
+                <div id="furnitureSearchResultsPanel" class="hidden absolute left-0 right-0 top-full mt-1.5 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border-2 border-amber-300 max-h-60 overflow-y-auto z-[99999] divide-y divide-gray-100"></div>
+            </div>
+        </div>
+
+        <!-- 💬 家具模式輕量狀態快顯膠囊（如「🗑️ 已清空家具定位針與路線」，顯示後自動淡出） -->
+        <div id="furnitureToastBanner" class="hidden absolute bottom-16 left-1/2 -translate-x-1/2 bg-gray-900/90 backdrop-blur-md text-white text-xs font-extrabold px-4 py-2 rounded-full shadow-xl border border-white/20 pointer-events-none whitespace-nowrap z-50"></div>
+
+        <!-- 📍 左下角：輕巧半透明插針統計小膠囊（📍 0 支針 ｜ 0.00 km） -->
+        <div class="absolute bottom-4 left-3 sm:left-4 pointer-events-auto">
+            <div id="furnitureStatsCapsule" class="bg-gray-900/75 backdrop-blur-md text-white text-[11px] sm:text-xs font-extrabold px-3 py-2 rounded-full shadow-lg border border-white/20 flex items-center gap-1.5 sm:gap-2 select-none whitespace-nowrap">
+                <span id="furniturePinCountBadge">📍 0 支針</span>
+                <span class="opacity-40">｜</span>
+                <span id="furnitureRouteDistBadge">0.00 km</span>
+            </div>
+        </div>
+
+        <!-- 🧭▶️↩️🗑️ 右下角／底部操作列：當完成串接產生有效路線後，動態顯示「🧭 循跡導航」與「▶️ 路線播放」，並搭配「↩️ 撤銷插針」與「🗑️ 清空」 -->
+        <div class="absolute bottom-4 right-3 sm:right-4 pointer-events-auto flex flex-col items-end gap-2 max-w-[calc(100vw-24px)]">
+            <!-- 串接完成後動態浮現的導航與播放按鈕列 -->
+            <div id="furnitureRouteNavBar" class="hidden flex items-center gap-1.5 sm:gap-2">
+                <button id="btnFurnitureStartFollowNav" type="button" class="bg-blue-600/95 hover:bg-blue-700 backdrop-blur-md text-white border border-blue-300 font-black text-xs px-3.5 py-2 rounded-2xl shadow-xl active:scale-95 transition-all whitespace-nowrap flex items-center gap-1.5 ring-2 ring-blue-300/60" title="開啟家具清運循跡導航與到站語音提示">
+                    <span>🧭 循跡導航</span>
+                </button>
+                <button id="btnFurnitureStartReplay" type="button" class="bg-indigo-600/95 hover:bg-indigo-700 backdrop-blur-md text-white border border-indigo-300 font-black text-xs px-3.5 py-2 rounded-2xl shadow-xl active:scale-95 transition-all whitespace-nowrap flex items-center gap-1.5 ring-2 ring-indigo-300/60" title="模擬行駛預覽家具清運路線">
+                    <span>▶️ 路線播放</span>
+                </button>
+            </div>
+            <!-- 原本的撤銷與清空按鈕列 -->
+            <div class="flex items-center gap-1.5 sm:gap-2">
+                <button id="btnFurnitureUndoPin" type="button" class="bg-white/95 hover:bg-gray-50 backdrop-blur-md text-gray-800 border border-gray-200 font-extrabold text-xs px-3 py-2 rounded-2xl shadow-lg active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap flex items-center gap-1" disabled title="撤銷上一支定位針">
+                    <span>↩️ 撤銷插針</span>
+                </button>
+                <button id="btnFurnitureClearPins" type="button" class="bg-red-600/95 hover:bg-red-700 backdrop-blur-md text-white border border-red-400 font-extrabold text-xs px-3 py-2 rounded-2xl shadow-lg active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap flex items-center gap-1" disabled title="清除全部定位針">
+                    <span>🗑️ 清空</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ✨ 家具模式：AI 批次派工自動插針彈窗（結合全隊已標註之橘色水滴社區大樓＋門牌定位＋純木頭火紅標記） -->
+    <div id="aiDispatchModal" class="hidden fixed inset-0 bg-black/75 z-[100003] flex items-center justify-center p-3 sm:p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-md rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-violet-500 max-h-[90dvh] overflow-y-auto">
+            <div class="flex items-center justify-between gap-2">
+                <div>
+                    <h3 class="text-base sm:text-lg font-black text-violet-800 flex items-center gap-1.5">
+                        <span>✨ AI 批次派工自動插針</span>
+                    </h3>
+                    <p class="text-[11px] font-bold text-gray-500 mt-0.5">優先比對已標註社區大樓 ＋ Gemini Google 聯網搜尋真實座標</p>
+                </div>
+                <button type="button" id="btnCloseAiDispatchTop" class="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 flex items-center justify-center active:scale-90 flex-shrink-0">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 bg-violet-50 border border-violet-200 px-3 py-2 rounded-2xl text-[11px] font-extrabold">
+                <span id="aiDispatchCommunityCountBadge" class="text-orange-700 flex items-center gap-1">
+                    <i class="fa-solid fa-building"></i> 已同步社區大樓：讀取中...
+                </span>
+                <span id="aiDispatchActiveModelBadge" class="bg-white text-violet-800 border border-violet-200 px-2 py-0.5 rounded-full font-black">
+                    gemini-3.6-flash
+                </span>
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between">
+                    <label for="aiDispatchTextInput" class="text-xs font-black text-gray-700">貼上派工單文字（社區大樓／門牌地址／純木頭混搭）</label>
+                    <button type="button" id="btnClearAiDispatchText" class="text-[11px] font-extrabold text-gray-400 hover:text-gray-600">清空文字</button>
+                </div>
+                <textarea id="aiDispatchTextInput" rows="6" class="w-full bg-gray-50 border-2 border-gray-200 focus:border-violet-500 text-gray-900 text-xs sm:text-sm font-bold rounded-2xl p-3 outline-none transition-colors leading-relaxed" placeholder="請貼上整段派工單文字，例如：&#10;1. 龍鳳呈祥（沙發1組）&#10;2. 建國路120號（純木頭衣櫃2件）&#10;3. 幸福社區（雙人床墊1張）"></textarea>
+            </div>
+
+            <label class="flex items-center gap-2 text-xs font-extrabold text-gray-700 bg-gray-50 px-3 py-2 rounded-xl border border-gray-200 cursor-pointer select-none">
+                <input type="checkbox" id="aiDispatchReplaceExistingInput" class="w-4 h-4 accent-violet-600 rounded cursor-pointer">
+                <span>插針前先清空目前地圖上已有的家具定位針</span>
+            </label>
+
+            <!-- 解析進度與未查到門牌提醒區塊 -->
+            <div id="aiDispatchResultBox" class="hidden rounded-2xl p-3 text-xs font-bold leading-relaxed border"></div>
+
+            <button type="button" id="btnRunAiDispatch" class="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-black py-3.5 rounded-2xl shadow-lg active:scale-95 transition-all flex items-center justify-center gap-2 text-sm sm:text-base">
+                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                <span id="btnRunAiDispatchText">開始 AI 解析並自動插針</span>
+            </button>
+            <button type="button" id="btnCancelAiDispatch" class="bg-gray-100 hover:bg-gray-200 text-gray-600 font-extrabold py-2.5 rounded-2xl active:scale-95 text-xs">
+                關閉視窗
+            </button>
+        </div>
+    </div>
+
+    <!-- ✏️ 手繪自由畫路線：頂部操作提示橫幅 -->
+    <div id="manualDrawTopBanner" class="hidden fixed top-20 left-4 right-4 z-[46] flex justify-center pointer-events-none">
+        <div id="manualDrawPromptBadge" class="bg-orange-600/95 backdrop-blur text-white font-extrabold text-xs sm:text-sm px-4 py-2.5 rounded-2xl shadow-xl border-2 border-white pointer-events-auto flex items-center justify-center gap-2 text-center max-w-md">
+            <span id="manualDrawPromptText">✏️ 手指按住拖曳自由畫橘色線，放開即轉為軌跡（雙指可縮放）</span>
+        </div>
+    </div>
+
+    <!-- ✏️ 1.5 手繪自由路線／點到點拉線 精簡底部操作面板 -->
+    <div id="manualDrawUI" class="hidden absolute bottom-4 left-4 right-4 ui-layer flex flex-col items-center gap-2.5 z-50">
+        <div class="bg-white rounded-3xl p-3.5 shadow-2xl pointer-events-auto w-full max-w-md flex flex-col gap-2.5 border border-gray-100">
+            <div class="flex items-center justify-between px-1 text-xs font-extrabold text-gray-600">
+                <span id="manualDrawStatsNodes" class="flex items-center gap-1.5 text-orange-600">
+                    <i class="fa-solid fa-pen-nib"></i> 尚未繪製軌跡
+                </span>
+                <div class="flex items-center gap-1.5">
+                    <span id="manualDrawStatsDist" class="bg-gray-100 text-gray-800 px-2.5 py-1 rounded-full font-black">
+                        總距離 0.00 km
+                    </span>
+                    <button id="btnManualZoomOut" type="button" class="w-7 h-7 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-sm flex items-center justify-center active:scale-90 border border-gray-200" title="縮小地圖">－</button>
+                    <button id="btnManualZoomIn" type="button" class="w-7 h-7 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-sm flex items-center justify-center active:scale-90 border border-gray-200" title="放大檢視巷弄">＋</button>
+                </div>
+            </div>
+
+            <!-- 雙工具模式並存切換：✏️ 手繪自由路線 ／ 📍 點到點拉線 -->
+            <div class="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-2xl">
+                <button type="button" id="btnManualModeFreehand" class="bg-orange-500 text-white font-black py-2 px-2 rounded-xl text-xs shadow-sm active:scale-95 transition-all flex items-center justify-center gap-1">
+                    <span>✏️ 手繪自由路線</span>
+                </button>
+                <button type="button" id="btnManualModeP2P" class="bg-transparent text-gray-600 hover:bg-white/70 font-black py-2 px-2 rounded-xl text-xs active:scale-95 transition-all flex items-center justify-center gap-1">
+                    <span>📍 點到點拉線</span>
+                </button>
+            </div>
+
+            <!-- 📍 點到點拉線專屬：「自動馬路貼齊」開關（手繪自由模式時自動隱藏） -->
+            <label id="manualP2pAutoSnapRow" class="hidden flex items-center justify-between bg-indigo-50/80 border border-indigo-200 px-3 py-1.5 rounded-xl cursor-pointer select-none">
+                <span class="text-xs font-black text-indigo-800 flex items-center gap-1.5">
+                    <span>🧲</span> 自動馬路貼齊（關閉則直線連接）
+                </span>
+                <input type="checkbox" id="manualP2pAutoSnapCheckbox" checked class="w-4 h-4 accent-indigo-600 rounded cursor-pointer">
+            </label>
+
+            <!-- 音樂狀態切換開關 -->
+            <div class="grid grid-cols-2 gap-2 bg-gray-100 p-1.5 rounded-2xl">
+                <button type="button" id="btnManualMusicOn" class="bg-green-600 text-white font-extrabold py-2 px-2 rounded-xl text-xs sm:text-sm shadow-md active:scale-95 transition-all flex items-center justify-center gap-1">
+                    <span>🟢 音樂收運（綠線）</span>
+                </button>
+                <button type="button" id="btnManualMusicOff" class="bg-transparent text-gray-600 hover:bg-white/60 font-extrabold py-2 px-2 rounded-xl text-xs sm:text-sm active:scale-95 transition-all flex items-center justify-center gap-1">
+                    <span>🔵 音樂關閉（藍線）</span>
+                </button>
+            </div>
+
+            <!-- 取消、清除重畫、完成儲存、復原按鈕 -->
+            <div class="grid grid-cols-4 gap-1.5">
+                <button type="button" id="btnManualCancel" class="bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200 font-extrabold py-2.5 px-1.5 rounded-2xl active:scale-95 transition-all flex items-center justify-center gap-1 text-xs">
+                    <span>✕ 取消</span>
+                </button>
+                <button type="button" id="btnManualClear" class="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2.5 px-1.5 rounded-2xl active:scale-95 transition-all flex items-center justify-center gap-1 text-xs disabled:opacity-40" disabled>
+                    <span>🗑️ 重畫</span>
+                </button>
+                <button type="button" id="btnManualSave" class="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-2.5 px-1.5 rounded-2xl shadow-md active:scale-95 transition-all flex items-center justify-center gap-1 text-xs disabled:opacity-40" disabled>
+                    <span>✅ 儲存</span>
+                </button>
+                <button type="button" id="btnManualUndo" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-extrabold py-2.5 px-1.5 rounded-2xl active:scale-95 transition-all flex items-center justify-center gap-1 text-xs disabled:opacity-40" disabled>
+                    <span>↩️ 復原</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. 路線詳情預覽面板（高密度緊湊版 ＋ 一鍵／滑動向下收合為超薄迷你列） -->
+    <div id="routeDetailUI" class="hidden absolute bottom-2.5 left-2.5 right-2.5 sm:left-4 sm:right-4 ui-layer flex justify-center">
+        <div id="routeDetailCard" class="bg-white/95 backdrop-blur-md rounded-2xl px-3 pt-1.5 pb-2.5 shadow-2xl pointer-events-auto w-full max-w-md border border-gray-200/80 transition-all">
+            <!-- 頂部中央一鍵收合／展開把手（支援點擊或上下滑動手勢） -->
+            <button id="routeDetailCollapseHandle" type="button" class="w-full flex items-center justify-center gap-1.5 py-0.5 mb-1 text-[10px] font-extrabold text-gray-400 hover:text-gray-600 active:scale-95 transition-all select-none cursor-pointer" title="點擊或向下滑動收合預覽面板，露出更多地圖">
+                <span class="w-8 h-1 rounded-full bg-gray-300 inline-block"></span>
+                <i id="routeDetailCollapseIcon" class="fa-solid fa-chevron-down text-[9px]"></i>
+                <span id="routeDetailCollapseText">收合</span>
+            </button>
+
+            <!-- 收合狀態：超薄單行迷你列（僅顯示路線名稱與精簡版遵循導航鈕，露出 90%+ 地圖視野） -->
+            <div id="routeDetailCollapsedBar" class="hidden flex items-center justify-between gap-2 pt-0.5">
+                <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span class="w-6 h-6 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center text-xs flex-shrink-0"><i class="fa-solid fa-route"></i></span>
+                    <span id="detailMiniTitle" class="font-black text-gray-900 text-xs sm:text-sm truncate">路線名稱</span>
+                </div>
+                <button id="startFollowMiniBtn" type="button" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-3 py-1.5 rounded-xl flex items-center gap-1 shadow active:scale-95 whitespace-nowrap flex-shrink-0">
+                    <i class="fa-solid fa-location-arrow text-[11px]"></i>
+                    <span>遵循導航</span>
+                </button>
+            </div>
+
+            <!-- 展開狀態：高密度緊湊完整預覽內容 -->
+            <div id="routeDetailExpandedBody">
+                <div class="flex items-center justify-between gap-1.5 mb-1.5">
+                    <div class="flex items-center gap-2 min-w-0 flex-1">
+                        <div class="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center text-sm flex-shrink-0"><i class="fa-solid fa-route"></i></div>
+                        <div class="min-w-0 flex-1">
+                            <h3 id="detailTitle" class="font-black text-gray-900 text-sm sm:text-base leading-tight truncate">路線名稱</h3>
+                            <p id="detailDate" class="text-[10px] text-gray-400 leading-tight truncate mt-0.5">保存於 日期</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1 flex-shrink-0">
+                        <button id="editRouteBtn" class="text-amber-700 hover:text-amber-900 px-2 py-1 bg-amber-100 border border-amber-300 rounded-lg active:scale-95 relative z-[99999] font-extrabold text-[11px] flex items-center gap-1 shadow-sm" title="進入路線編輯器（微調/手繪/修剪）"><i class="fa-solid fa-pen-to-square"></i><span>編輯</span></button>
+                        <button id="exportRouteBtn" class="text-blue-600 hover:text-blue-800 p-1.5 bg-blue-50 rounded-lg active:scale-95 relative z-[99999] text-xs"><i class="fa-solid fa-share-nodes"></i></button>
+                        <button id="deleteRouteBtn" class="text-gray-400 hover:text-red-600 p-1.5 active:scale-95 relative z-[99999] text-xs"><i class="fa-regular fa-trash-can"></i></button>
+                    </div>
+                </div>
+
+                <!-- 單行迷你圖例色點 ＋ 右側上傳雲端小按鈕同列對齊 -->
+                <div class="flex items-center justify-between gap-1.5 text-[10.5px] font-extrabold mb-1.5 px-0.5">
+                    <div class="flex items-center gap-2.5 flex-nowrap min-w-0 overflow-hidden">
+                        <span class="flex items-center gap-1 text-green-700 whitespace-nowrap"><span class="w-2 h-2 bg-green-600 rounded-full inline-block flex-shrink-0"></span>音樂收運</span>
+                        <span class="flex items-center gap-1 text-blue-600 whitespace-nowrap"><span class="w-2 h-2 bg-blue-500 rounded-full inline-block flex-shrink-0"></span>音樂關閉</span>
+                    </div>
+                    <button id="detailUploadCloudBtn" type="button" class="upload-cloud-btn bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 px-2 py-0.5 rounded-lg text-[10.5px] font-extrabold flex items-center gap-1 active:scale-95 transition-all whitespace-nowrap flex-shrink-0 shadow-sm relative z-[99999]" title="將目前預覽路線直接上傳或更新至車隊雲端路線庫">
+                        ⬆️ 上傳雲端
+                    </button>
+                </div>
+
+                <!-- 📅 支線星期預覽模擬列（僅當路線設有 daySegments 時自動顯示，緊湊內距） -->
+                <div id="detailDayScheduleBar" class="hidden mb-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2 py-1.5 space-y-1">
+                    <div class="flex items-center justify-between gap-1.5">
+                        <span id="detailDayScheduleSummary" class="text-[10.5px] font-black text-slate-800 truncate">📅 今日支線排程</span>
+                        <span class="text-[9.5px] font-bold text-slate-400 whitespace-nowrap">模擬星期預習</span>
+                    </div>
+                    <div id="detailDayScheduleBtns" class="grid grid-cols-8 gap-1"></div>
+                </div>
+
+                <!-- 🔗 自主星期自動接續下一段路線提示列（僅當今日符合排程時自動顯示，支援臨時關閉當次接續） -->
+                <div id="detailAutoChainBar" class="hidden mb-1.5 bg-indigo-50/90 border border-indigo-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <span id="detailAutoChainText" class="text-[10.5px] font-black text-indigo-900 leading-snug min-w-0 flex-1 break-words">🔗 今日自動接續</span>
+                    <button id="btnToggleDetailAutoChain" type="button" class="px-2 py-0.5 rounded-lg text-[10px] font-black border bg-white hover:bg-indigo-100 text-indigo-700 border-indigo-300 active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        當次關閉
+                    </button>
+                </div>
+
+                <!-- 單行緊湊三欄摘要條（距離 ｜ 期間 ｜ 音樂標記） -->
+                <div class="bg-gray-50 border border-gray-100 rounded-xl px-2.5 py-1.5 mb-2 flex items-center justify-around gap-1 text-xs">
+                    <div class="flex items-center gap-1 whitespace-nowrap">
+                        <span class="text-[10px] font-bold text-gray-400">距離</span>
+                        <span id="detailDist" class="font-black text-gray-800">0.00 km</span>
+                    </div>
+                    <span class="text-gray-300 text-[10px] select-none">｜</span>
+                    <div class="flex items-center gap-1 whitespace-nowrap">
+                        <span class="text-[10px] font-bold text-gray-400">期間</span>
+                        <span id="detailTime" class="font-black text-gray-800">00m 00s</span>
+                    </div>
+                    <span class="text-gray-300 text-[10px] select-none">｜</span>
+                    <div class="flex items-center gap-1 whitespace-nowrap">
+                        <span class="text-[10px] font-bold text-gray-400">標記</span>
+                        <span id="detailEvents" class="font-black text-blue-600">0 處</span>
+                    </div>
+                </div>
+
+                <!-- 底部精幹雙按鈕（42px 高度） -->
+                <div class="flex gap-2">
+                    <button id="startReplayBtn" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-extrabold h-[42px] rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 text-sm"><i class="fa-solid fa-play text-xs"></i> 重播複習</button>
+                    <button id="startFollowBtn" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold h-[42px] rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 relative overflow-hidden text-sm">
+                        <div class="absolute inset-0 bg-white/20 w-full transform -skew-x-12 -translate-x-full group-hover:animate-[shimmer_1.5s_infinite]"></div>
+                        <i class="fa-solid fa-location-arrow text-xs"></i> 遵循導航
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 2.5 統一版路線編輯面板（固定緊湊高度單行模式列 ＋ 跟隨節點懸浮修剪氣泡，保留 75% 以上地圖視野） -->
+    <div id="editRouteBar" class="hidden absolute bottom-3 left-2.5 right-2.5 sm:left-3 sm:right-3 ui-layer flex flex-col items-center gap-1.5 z-50">
+        <!-- 浮動狀態提示條 -->
+        <div id="editPromptText" class="bg-emerald-600 text-white font-extrabold text-[11px] sm:text-xs px-3.5 py-1 rounded-full shadow-lg pointer-events-auto transition-colors text-center max-w-md truncate">
+            ✋ 按住節點拖曳微調，點「+」加點，點節點彈出懸浮修剪氣泡
+        </div>
+
+        <!-- 統一編輯主卡片（鎖定固定緊湊高度，選取節點絕不撐開面板） -->
+        <div class="bg-white/95 backdrop-blur rounded-2xl px-2.5 py-2 shadow-2xl pointer-events-auto w-full max-w-md flex flex-col gap-1.5 border border-gray-200">
+            <!-- 🔍 管理員待審路線審核模式專屬橫幅（預設隱藏，進入審核預覽／微調時顯示） -->
+            <div id="pendingReviewBanner" class="hidden bg-amber-50 border border-amber-400 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <div class="min-w-0 flex-1 flex items-center gap-1.5">
+                    <span class="bg-amber-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap">🔍 待審</span>
+                    <span id="pendingReviewRouteTitle" class="text-xs font-black text-amber-950 truncate">路線名稱</span>
+                    <span id="pendingReviewMetaText" class="hidden"></span>
+                </div>
+                <button id="btnExitPendingReview" type="button" class="bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 font-extrabold text-[10px] px-2 py-1 rounded-lg active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                    ↩️ 返回
+                </button>
+            </div>
+
+            <!-- 第一排（單一橫排緊湊膠囊切換列）：✋拖曳 ｜ ✍️手繪 ｜ 📍標記 ｜ 📌備忘 ｜ ✏️畫筆 ｜ 📍插釘 ｜ 🔤文字 ＋ 右側 ↩️ 上一步 -->
+            <div class="flex items-center gap-1">
+                <div class="bg-gray-100 p-0.5 rounded-xl grid grid-cols-7 gap-0.5 flex-1 border border-gray-200 min-w-0">
+                    <button id="modePathBtn" type="button" class="bg-emerald-600 text-white font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap flex items-center justify-center">
+                        ✋拖曳
+                    </button>
+                    <button id="modeFreehandBtn" type="button" class="text-gray-600 hover:bg-white/70 font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg transition-all active:scale-95 whitespace-nowrap flex items-center justify-center">
+                        ✍️手繪
+                    </button>
+                    <button id="modeMarkerBtn" type="button" class="text-gray-600 hover:bg-white/70 font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg transition-all active:scale-95 whitespace-nowrap flex items-center justify-center">
+                        📍標記
+                    </button>
+                    <button id="modeCalloutBtn" type="button" class="text-gray-600 hover:bg-white/70 font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg transition-all active:scale-95 whitespace-nowrap flex items-center justify-center">
+                        📌備忘
+                    </button>
+                    <button id="modeBrushBtn" type="button" class="text-gray-600 hover:bg-white/70 font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg transition-all active:scale-95 whitespace-nowrap flex items-center justify-center" title="自由畫筆記號（畫圈、箭頭、改道線，不影響主軌跡）">
+                        ✏️畫筆
+                    </button>
+                    <button id="modeCustomPinBtn" type="button" class="text-gray-600 hover:bg-white/70 font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg transition-all active:scale-95 whitespace-nowrap flex items-center justify-center" title="自訂形狀與顏色插釘提醒">
+                        📍插釘
+                    </button>
+                    <button id="modeTextLabelBtn" type="button" class="text-gray-600 hover:bg-white/70 font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg transition-all active:scale-95 whitespace-nowrap flex items-center justify-center" title="地圖純文字標籤（直接將文字貼在路面或路口，無插釘圖示）">
+                        🔤文字
+                    </button>
+                </div>
+                <button id="btnUndoFreehand" type="button" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-300 font-black text-[10px] sm:text-[11px] px-1.5 py-1.5 rounded-xl shadow-sm active:scale-95 transition-all flex items-center justify-center gap-0.5 whitespace-nowrap disabled:opacity-40 flex-shrink-0" disabled title="復原上一步操作（最多10步）">
+                    <span>↩️ 上一步</span>
+                    <span id="undoStepCountBadge" class="hidden bg-amber-600 text-white text-[9px] px-1 rounded-full">0</span>
+                </button>
+            </div>
+
+            <!-- 🧲 拖曳微調模式專屬子工具列（純手動不貼路／局部貼路即時切換 ＋ 支線星期排程） -->
+            <div id="pathSnapToolbar" class="bg-emerald-50/85 border border-emerald-200 rounded-xl px-2 py-1 flex items-center justify-between gap-1.5">
+                <span id="editorSnapHintText" class="text-[10px] font-extrabold text-emerald-900 truncate min-w-0 flex-1">📐 純手動直線拉點（可直接拉出直角／折線）</span>
+                <div class="flex items-center gap-1 flex-shrink-0">
+                    <button id="btnEditorDaySchedule" type="button" class="px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap border bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300" title="框選折返支線並設定執行星期（一～日）">
+                        📅 支線星期
+                    </button>
+                    <button id="btnEditorAutoChain" type="button" class="px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap border bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300" title="設定跑完本路線後依星期自動接續下一段路線與切入起點標記">
+                        🔗 自動接續
+                    </button>
+                    <button id="btnEditorAutoSnapRoad" type="button" class="px-2 py-1 rounded-lg text-[10px] font-black shadow-sm active:scale-95 transition-all whitespace-nowrap border bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700" title="切換「純手動（不貼路）」或「局部貼路（OSRM）」；純手動模式可直接拉出精準直角與折線">
+                        📐 純手動（不貼路）
+                    </button>
+                </div>
+            </div>
+
+            <!-- ✏️ 畫筆記號專屬子工具列（僅在切換至「✏️畫筆」模式時顯示：4色切換 ＋ 撤銷上一筆 ＋ 點擊線條✕刪除單筆） -->
+            <div id="brushAnnotationToolbar" class="hidden bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 flex items-center justify-between gap-1.5">
+                <div class="flex items-center gap-1">
+                    <span class="text-[10px] font-black text-slate-600 mr-0.5">畫筆色:</span>
+                    <button type="button" data-brush-color="#ef4444" class="brush-color-btn w-6 h-6 rounded-full bg-red-500 border-2 border-slate-900 ring-2 ring-red-300 shadow-sm active:scale-90 flex items-center justify-center text-[9px] font-black text-white" title="紅色畫筆">紅</button>
+                    <button type="button" data-brush-color="#f59e0b" class="brush-color-btn w-6 h-6 rounded-full bg-amber-500 border border-slate-300 shadow-sm active:scale-90 flex items-center justify-center text-[9px] font-black text-white" title="黃橘色畫筆">橘</button>
+                    <button type="button" data-brush-color="#3b82f6" class="brush-color-btn w-6 h-6 rounded-full bg-blue-500 border border-slate-300 shadow-sm active:scale-90 flex items-center justify-center text-[9px] font-black text-white" title="藍色畫筆">藍</button>
+                    <button type="button" data-brush-color="#ffffff" class="brush-color-btn w-6 h-6 rounded-full bg-white border border-slate-400 shadow-sm active:scale-90 flex items-center justify-center text-[9px] font-black text-slate-800" title="白色畫筆（附深色外框）">白</button>
+                </div>
+                <div class="flex items-center gap-1">
+                    <span class="text-[10px] font-bold text-slate-500">共 <span id="brushStrokeCountText" class="font-black text-slate-800">0</span> 筆</span>
+                    <button id="btnBrushUndoStroke" type="button" class="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-black text-[10px] px-2 py-1 rounded-lg shadow-sm active:scale-95 transition-all whitespace-nowrap disabled:opacity-40" disabled>
+                        ↩️ 撤銷上一筆
+                    </button>
+                </div>
+            </div>
+
+            <!-- 第二排（精簡距離/點數 ＋ 儲存並升版 / 取消雙按鈕同列或緊湊雙區） -->
+            <div class="flex items-center justify-between gap-1.5">
+                <div id="editorLiveStatsBadge" class="flex items-center gap-1 text-[11px] font-black text-gray-700 whitespace-nowrap">
+                    <span class="bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">📏 <span id="editorLiveDistText">0.00</span>km</span>
+                    <span class="text-gray-500 text-[10px]"><span id="editorLiveNodesText">0</span>點</span>
+                    <button id="btnEditorZoomOut" type="button" class="w-6 h-6 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-xs flex items-center justify-center active:scale-90 border border-gray-200" title="縮小地圖">－</button>
+                    <button id="btnEditorZoomIn" type="button" class="w-6 h-6 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-xs flex items-center justify-center active:scale-90 border border-gray-200" title="放大檢視巷弄">＋</button>
+                </div>
+
+                <!-- 一般本機編輯模式：精簡「退出」＋單一綠色主按鈕「儲存」（點擊彈出儲存方式選單） -->
+                <div id="normalEditActionRow" class="flex items-center gap-1.5 flex-1 justify-end min-w-0">
+                    <button id="cancelEditBtn" type="button" class="bg-gray-500 hover:bg-gray-600 text-white font-black py-1.5 px-2.5 rounded-xl flex items-center justify-center shadow active:scale-95 text-xs whitespace-nowrap">
+                        <span>退出</span>
+                    </button>
+                    <button id="saveEditBtn" type="button" class="bg-green-600 hover:bg-green-700 text-white font-black py-1.5 px-3.5 rounded-xl flex items-center justify-center gap-1 shadow active:scale-95 text-xs whitespace-nowrap">
+                        <span>💾 儲存</span>
+                    </button>
+                </div>
+
+                <!-- 管理員審核待審路線模式專用動作按鈕 -->
+                <div id="pendingReviewActionRow" class="hidden flex items-center gap-1.5 flex-1 justify-end">
+                    <button id="btnApproveAndPublishReview" type="button" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black py-1.5 px-2.5 rounded-xl flex items-center justify-center gap-1 shadow active:scale-95 text-xs whitespace-nowrap">
+                        ✅ 核准發布
+                    </button>
+                    <button id="btnRejectAndDeleteReview" type="button" class="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-black py-1.5 px-2 rounded-xl flex items-center justify-center gap-0.5 shadow-sm active:scale-95 text-xs whitespace-nowrap">
+                        🗑️ 駁回
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- 2.6 自訂區段動作大按鈕選單 -->
+    <div id="customActionModal" class="hidden fixed inset-0 bg-black/25 z-[9999] flex items-end sm:items-center justify-center p-3 pb-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-4 shadow-2xl flex flex-col gap-2.5 border-2 border-sky-300">
+            <h3 class="text-base font-black text-gray-900 text-center">🎯 已鎖定上方標記點，請選擇動作</h3>
+            <button onclick="handleRouteAction('1')" class="bg-green-600 text-white font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm sm:text-base"><i class="fa-solid fa-music"></i> 整段【開啟音樂】(變綠線)</button>
+            <button onclick="handleRouteAction('2')" class="bg-gray-500 text-white font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm sm:text-base"><i class="fa-solid fa-volume-xmark"></i> 整段【關閉音樂】(變灰線)</button>
+            <button onclick="handleRouteAction('3')" class="bg-amber-500 text-white font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm sm:text-base"><i class="fa-solid fa-triangle-exclamation"></i> 單點新增【黃色提醒】</button>
+            <button onclick="handleRouteAction('5')" class="bg-indigo-600 text-white font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm sm:text-base"><i class="fa-regular fa-clock"></i> 單點新增【藍色時刻站牌】</button>
+            <button onclick="handleRouteAction('4')" class="bg-gray-100 text-gray-600 font-extrabold py-2.5 rounded-2xl active:scale-95 mt-0.5 border border-gray-200 text-sm">取消重選</button>
+        </div>
+    </div>
+
+    <!-- 🚀 2.7 編輯現有站牌專用大選單 -->
+    <div id="editStopModal" class="hidden fixed inset-0 bg-black/25 z-[99999] flex items-end sm:items-center justify-center p-3 pb-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-indigo-300">
+            <h3 id="editStopModalTitle" class="text-lg font-black text-indigo-700 flex items-center justify-center gap-2"><i class="fa-regular fa-clock"></i> 編輯時刻站牌</h3>
+            <div id="editStopLockedBadge" class="bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-extrabold px-3 py-1.5 rounded-xl text-center">
+                🎯 已鎖定上方地圖閃爍標記點位
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-bold text-gray-600 ml-1">表定時間 (格式如 17:30)</label>
+                <input type="time" id="editStopTimeInput" class="bg-gray-50 border border-gray-200 text-gray-900 text-lg font-bold rounded-2xl p-2.5 w-full focus:ring-2 focus:ring-indigo-500 outline-none">
+            </div>
+            <div class="flex flex-col gap-1 mb-1">
+                <label class="text-sm font-bold text-gray-600 ml-1">站點名稱</label>
+                <input type="text" id="editStopNameInput" class="bg-gray-50 border border-gray-200 text-gray-900 text-lg font-bold rounded-2xl p-2.5 w-full focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="例如：火車站前">
+            </div>
+            <button id="btnSaveStopEdit" class="bg-indigo-600 text-white font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-base shadow-md"><i class="fa-solid fa-check"></i> 儲存修改</button>
+            <button id="btnDeleteStop" class="bg-red-50 text-red-600 border border-red-200 font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm"><i class="fa-regular fa-trash-can"></i> 刪除此站牌</button>
+            <button id="btnCancelStopEdit" class="text-gray-500 font-extrabold py-1.5 active:scale-95 text-sm">取消</button>
+        </div>
+    </div>
+
+    <!-- ⚠️ 2.8 新增/編輯黃色提醒事項專用彈窗 (支援實景拍照與自動壓縮) -->
+    <div id="editAlertModal" class="hidden fixed inset-0 bg-black/25 z-[99999] flex items-end sm:items-center justify-center p-3 pb-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3 max-h-[62vh] sm:max-h-[82vh] overflow-y-auto border-2 border-amber-400">
+            <h3 id="editAlertModalTitle" class="text-lg font-black text-amber-600 flex items-center justify-center gap-2">
+                <i class="fa-solid fa-triangle-exclamation"></i> 設定黃色提醒事項
+            </h3>
+            <div id="editAlertLockedBadge" class="bg-amber-50 border border-amber-300 text-amber-900 text-xs font-extrabold px-3 py-1.5 rounded-xl text-center">
+                🎯 已鎖定上方地圖閃爍準星位置
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-bold text-gray-600 ml-1">提醒內容</label>
+                <input type="text" id="editAlertNoteInput" class="bg-gray-50 border border-gray-200 text-gray-900 text-base font-bold rounded-2xl p-2.5 w-full focus:ring-2 focus:ring-amber-500 outline-none" placeholder="例如：窄巷倒車、小心惡犬">
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="text-sm font-bold text-gray-600 ml-1">附加實景照片（選填，自動壓縮至 150KB 內）</label>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <label class="bg-amber-50 hover:bg-amber-100 text-amber-700 border-2 border-dashed border-amber-300 font-extrabold py-3 px-2 rounded-2xl cursor-pointer active:scale-95 transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm shadow-sm text-center">
+                        <span>📷 現場拍照</span>
+                        <input type="file" id="alertCameraInput" accept="image/*" capture="environment" class="hidden">
+                    </label>
+                    <label class="bg-blue-50 hover:bg-blue-100 text-blue-700 border-2 border-dashed border-blue-300 font-extrabold py-3 px-2 rounded-2xl cursor-pointer active:scale-95 transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm shadow-sm text-center">
+                        <span>🖼️ 從相簿選擇</span>
+                        <input type="file" id="alertGalleryInput" accept="image/*" class="hidden">
+                    </label>
+                </div>
+                <div id="alertPhotoStatus" class="hidden text-xs font-bold text-emerald-600 text-center"></div>
+                <div id="alertPhotoPreviewWrap" class="hidden bg-gray-50 p-2.5 rounded-2xl border border-gray-200 flex flex-col items-center gap-2">
+                    <div class="relative w-full">
+                        <img id="alertPhotoPreviewImg" src="" alt="提醒實景預覽" class="w-full max-h-44 object-cover rounded-xl shadow-sm cursor-pointer active:scale-[0.99]" title="點擊放大檢視">
+                        <span class="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] font-bold px-2 py-0.5 rounded-full pointer-events-none">🔍 點擊放大</span>
+                    </div>
+                    <button type="button" id="btnRemoveAlertPhoto" class="w-full bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95">
+                        ❌ 移除照片
+                    </button>
+                </div>
+            </div>
+            <button type="button" id="btnSaveAlertEdit" class="bg-amber-500 hover:bg-amber-600 text-white font-extrabold py-3.5 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-base shadow-md mt-1">
+                <i class="fa-solid fa-check"></i> 儲存提醒
+            </button>
+            <button type="button" id="btnDeleteAlert" class="hidden bg-red-50 text-red-600 border border-red-200 font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm">
+                <i class="fa-regular fa-trash-can"></i> 刪除此提醒
+            </button>
+            <button type="button" id="btnCancelAlertEdit" class="text-gray-500 font-extrabold py-1.5 active:scale-95 text-sm">取消</button>
+        </div>
+    </div>
+
+    <!-- 👀 2.9 查看黃色提醒詳情與實景照片彈窗 -->
+    <div id="viewAlertModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-amber-400">
+            <div class="flex items-center justify-between">
+                <span class="bg-amber-100 text-amber-800 text-xs font-black px-3 py-1 rounded-full flex items-center gap-1.5">
+                    <i class="fa-solid fa-triangle-exclamation text-amber-600"></i> 路段提醒事項
+                </span>
+                <button type="button" id="btnCloseViewAlertTop" class="w-8 h-8 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="viewAlertNoteText" class="text-xl font-black text-gray-900 px-1 break-words">注意路況</div>
+            <div id="viewAlertPhotoWrap" class="hidden flex flex-col gap-1.5">
+                <div class="relative">
+                    <img id="viewAlertPhotoImg" src="" alt="實景照片" class="w-full max-h-60 object-cover rounded-2xl border border-gray-200 shadow-md cursor-pointer active:scale-[0.99]">
+                    <span class="absolute bottom-2.5 right-2.5 bg-black/65 text-white text-xs font-bold px-2.5 py-1 rounded-full pointer-events-none">🔍 點擊照片放大檢視</span>
+                </div>
+            </div>
+            <button type="button" id="btnCloseViewAlert" class="bg-gray-800 text-white font-extrabold py-3 rounded-2xl active:scale-95 text-sm mt-1">關閉視窗</button>
+        </div>
+    </div>
+
+    <!-- 🔍 2.10 實景照片全螢幕放大檢視 Lightbox -->
+    <div id="photoLightboxModal" class="hidden fixed inset-0 bg-black/90 z-[100000] flex flex-col items-center justify-center p-3 pointer-events-auto cursor-zoom-out">
+        <button type="button" id="closePhotoLightboxBtn" class="absolute top-6 right-5 w-11 h-11 rounded-full bg-white/20 text-white flex items-center justify-center text-xl active:scale-90 border border-white/40">
+            <i class="fa-solid fa-xmark"></i>
+        </button>
+        <div id="photoLightboxStage" class="relative inline-flex items-center justify-center max-w-full max-h-[82vh]">
+            <img id="photoLightboxImg" src="" alt="放大實景照片" class="max-w-full max-h-[82vh] object-contain rounded-2xl shadow-2xl border border-white/20">
+        </div>
+        <p class="text-white/70 text-xs font-bold mt-3">點擊任意處關閉放大檢視</p>
+    </div>
+
+    <!-- 3. 動態重播控制面板 -->
+    <div id="playbackUI" class="hidden absolute bottom-4 left-4 right-4 ui-layer flex flex-col items-center gap-2.5">
+        <div id="replayMusicBadge" class="bg-gray-800/90 backdrop-blur text-white text-xs font-extrabold px-4 py-1.5 rounded-full shadow-lg pointer-events-auto">🔇 目前路段：音樂關閉</div>
+        <div class="bg-white rounded-full px-4 py-2 shadow-xl pointer-events-auto w-full max-w-md flex items-center gap-3 border border-gray-100">
+            <button id="playPauseBtn" class="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center text-base shadow-md flex-shrink-0 active:scale-95"><i class="fa-solid fa-pause"></i></button>
+            <div class="flex-1 flex items-center py-2"><input id="playbackSlider" type="range" min="0" max="1000" value="0" step="1"></div>
+            <button id="speedToggleBtn" class="text-xs font-black text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-full flex-shrink-0 active:scale-95">1x</button>
+        </div>
+        <div class="bg-white rounded-3xl p-4 shadow-2xl pointer-events-auto w-full max-w-md flex items-center justify-between gap-3">
+            <div class="min-w-0 flex-1">
+                <div id="playbackTitle" class="font-black text-gray-900 text-base truncate">路線名稱</div>
+                <div id="playbackSub" class="text-xs text-gray-500 truncate">雙指可自由旋轉縮放，按右上角恢復跟隨</div>
+            </div>
+            <button id="stopPlaybackBtn" class="bg-red-600 text-white font-extrabold px-5 py-3 rounded-2xl flex items-center gap-1.5 shadow-md active:scale-95 flex-shrink-0 text-sm"><i class="fa-solid fa-stop"></i> 停止</button>
+        </div>
+    </div>
+
+    <!-- 精度設定彈窗 -->
+    <div id="settingsModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center z-50 pointer-events-auto">
+        <div class="bg-white w-11/12 max-w-sm rounded-3xl p-5 shadow-2xl">
+            <div class="flex justify-between items-center mb-3">
+                <h2 class="text-lg font-black">紀錄精度設定</h2>
+                <button id="closeSettings" class="text-gray-400 text-xl p-1"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="space-y-2.5">
+                <label class="flex items-center justify-between p-3.5 border-2 border-blue-500 bg-blue-50 rounded-2xl cursor-pointer" onclick="setMode(2, 2, '高精度 (2秒)')">
+                    <div><div class="font-extrabold text-sm">高精度 (清運巷弄推薦)</div><div class="text-xs text-gray-500">2 秒 · 2 m (轉彎細節最完整)</div></div>
+                    <input type="radio" name="gpsMode" value="2" checked class="w-5 h-5">
+                </label>
+                <label class="flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer" onclick="setMode(5, 6, '均衡 (5秒)')">
+                    <div><div class="font-extrabold text-sm">均衡模式</div><div class="text-xs text-gray-500">5 秒 · 6 m (一般道路適用)</div></div>
+                    <input type="radio" name="gpsMode" value="5" class="w-5 h-5">
+                </label>
+                <label class="flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer" onclick="setMode(12, 20, '省電 (12秒)')">
+                    <div><div class="font-extrabold text-sm">省電模式</div><div class="text-xs text-gray-500">12 秒 · 20 m (長途直線)</div></div>
+                    <input type="radio" name="gpsMode" value="12" class="w-5 h-5">
+                </label>
+            </div>
+            <div class="mt-4 pt-3.5 border-t border-gray-100 flex items-center justify-between">
+                <div class="text-xs font-extrabold text-gray-600 flex items-center gap-1.5">
+                    <i class="fa-solid fa-user-astronaut text-emerald-600"></i>
+                    <span>個人導航檔案名稱：</span>
+                    <span id="settingsFleetNameText" class="text-gray-900 font-black">未設定</span>
+                </div>
+                <button id="settingsEditFleetNameBtn" type="button" class="bg-blue-50 hover:bg-blue-100 text-blue-600 font-extrabold text-xs px-3 py-1.5 rounded-xl active:scale-95 transition-all">
+                    修改名稱
+                </button>
+            </div>
+            <div class="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between gap-2">
+                <div class="text-xs font-extrabold text-gray-600 flex items-center gap-1.5 min-w-0">
+                    <i class="fa-solid fa-location-dot text-orange-500"></i>
+                    <span class="truncate">地圖社區標記快取：</span>
+                </div>
+                <button id="settingsSyncMapPinsBtn" type="button" class="bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-extrabold text-xs px-3 py-1.5 rounded-xl active:scale-95 transition-all flex items-center gap-1.5 whitespace-nowrap flex-shrink-0" title="手動從雲端下載最新地圖社區與警示標記">
+                    <i class="fa-solid fa-arrows-rotate text-[11px]"></i>
+                    <span>同步標記</span>
+                </button>
+            </div>
+            <div class="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-center">
+                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v4.92</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- 👋 建立個人導航檔案彈窗 -->
+    <div id="fleetUserNameModal" class="hidden fixed inset-0 bg-black/70 z-[100002] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl flex flex-col gap-4 border border-gray-100">
+            <div class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center text-2xl mx-auto shadow-sm">
+                <i class="fa-solid fa-id-card"></i>
+            </div>
+            <div class="text-center">
+                <h3 class="text-xl font-black text-gray-900">👋 建立個人導航檔案</h3>
+            </div>
+            <div class="flex flex-col gap-1.5">
+                <input type="text" id="fleetUserNameInput" maxlength="16" class="bg-gray-50 border-2 border-gray-200 focus:border-emerald-500 text-gray-900 text-base font-black rounded-2xl p-3.5 w-full outline-none transition-colors text-center" placeholder="請輸入您的名稱（例如：凱哥、阿翔）">
+            </div>
+            <button type="button" id="btnSaveFleetUserName" class="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-3.5 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-2 text-base">
+                <i class="fa-solid fa-check"></i> 確認
+            </button>
+            <button type="button" id="btnCancelFleetUserName" class="hidden text-gray-400 font-extrabold py-1.5 active:scale-95 text-xs">
+                取消
+            </button>
+        </div>
+    </div>
+
+    <!-- 🎉 歡迎使用智能循跡導航系統提示視窗 -->
+    <div id="welcomeProfileModal" class="hidden fixed inset-0 bg-black/70 z-[100003] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl flex flex-col items-center gap-4 border border-emerald-100 text-center">
+            <div class="w-16 h-16 rounded-full bg-emerald-50 border-2 border-emerald-200 flex items-center justify-center text-3xl shadow-sm">
+                🎉
+            </div>
+            <h3 id="welcomeProfileTitle" class="text-lg font-black text-gray-900 leading-relaxed">
+                🎉 歡迎 使用智能循跡導航系統！
+            </h3>
+            <button type="button" id="btnCloseWelcomeModal" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-3.5 rounded-2xl shadow-md active:scale-95 text-base transition-all">
+                開始使用
+            </button>
+        </div>
+    </div>
+
+    <!-- 歷史紀錄清單彈窗 -->
+    <div id="historyModal" class="route-lib-page hidden fixed inset-0 bg-gray-50 flex flex-col z-50 pointer-events-auto">
+       <div class="route-lib-header bg-white p-4 flex items-center justify-between shadow-sm mt-6">
+    <button id="closeHistory" class="route-lib-icon-btn w-10 h-10 rounded-xl bg-gray-100 text-blue-600 flex items-center justify-center active:scale-95 relative z-[99999]"><i class="fa-solid fa-house"></i></button>
+    <h2 class="route-lib-header-title text-lg font-black text-gray-800">鶯歌清運路線庫</h2>
+    <label class="route-lib-import-btn w-10 h-10 rounded-xl bg-green-50 text-green-600 flex items-center justify-center cursor-pointer shadow-sm active:scale-95" title="匯入路線">
+        <i class="fa-solid fa-file-import"></i>
+        <input type="file" id="importRouteInput" accept=".txt, .json, text/plain" class="hidden">
+    </label>
+</div>
+        <div class="px-4 pt-3 pb-1 flex items-center gap-2">
+            <div class="route-lib-search-box flex-1 bg-white rounded-2xl shadow-sm border border-gray-100 px-3.5 py-2.5 flex items-center gap-2.5 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100 transition-all min-w-0">
+                <i class="route-lib-search-icon fa-solid fa-magnifying-glass text-gray-400 text-sm"></i>
+                <input type="text" id="routeSearchInput" placeholder="搜尋路線名稱或創作者..." class="route-lib-search-input flex-1 bg-transparent text-sm font-bold text-gray-800 placeholder-gray-400 outline-none min-w-0">
+                <button id="clearSearchBtn" type="button" class="hidden text-gray-300 hover:text-gray-500 active:scale-90 transition-all w-6 h-6 flex items-center justify-center rounded-full" title="清除搜尋">
+                    <i class="fa-solid fa-circle-xmark text-base"></i>
+                </button>
+            </div>
+            <button id="openCloudModalBtn" type="button" class="relative route-lib-primary-btn bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs px-3.5 py-2.5 rounded-2xl shadow-md flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                <span>☁️</span><span>雲端路線庫</span>
+                <span id="cloudModalUnreadBadge" class="hidden absolute -top-2 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-black flex items-center justify-center shadow-md border-2 border-white leading-none">0</span>
+            </button>
+        </div>
+        <!-- 🏷️ 本機路線自訂分類分頁列（純本機儲存，不影響雲端上傳與下載） -->
+        <div id="localRouteCategoryBar" class="route-lib-cat-bar px-4 pt-1.5 pb-1 flex items-center gap-1.5">
+            <div id="localRouteCategoryTabs" class="route-lib-cat-scroll flex-1 flex items-center gap-1.5 overflow-x-auto min-w-0 py-0.5"></div>
+            <button id="btnOpenLocalCategoryManager" type="button" class="route-lib-cat-manage-btn px-2.5 py-1.5 rounded-full text-[11px] font-black whitespace-nowrap flex-shrink-0 bg-white text-gray-700 border border-gray-200 hover:bg-gray-100 shadow-sm active:scale-95 transition-all flex items-center gap-1" title="新增或刪除本機路線分類">
+                <span>⚙️</span><span>管理分類</span>
+            </button>
+        </div>
+        <!-- 🔄 偵測到雲端新路線或新版路線時顯示的頂端主動提示列 -->
+        <div id="historyUpdateAllBar" class="hidden px-4 pt-2 pb-0.5">
+            <div class="bg-gradient-to-r from-orange-50 to-amber-50 border-2 border-orange-300 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-7 h-7 rounded-xl bg-orange-500 text-white flex items-center justify-center text-xs flex-shrink-0 shadow-sm">
+                        <i class="fa-solid fa-arrows-rotate"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <div id="historyUpdateAllText" class="text-xs font-black text-orange-900 truncate">偵測到雲端有新版本路線</div>
+                        <div id="historyUpdateAllSubText" class="text-[10px] font-bold text-orange-700/80 truncate">一鍵同步最新軌跡與語音標記點</div>
+                    </div>
+                </div>
+                <button id="btnSkipAllRouteUpdates" type="button" class="bg-white hover:bg-gray-100 text-gray-600 border border-gray-300 font-black text-xs px-3 py-2 rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0">略過</button>
+                <button id="btnUpdateAllLocalRoutes" type="button" data-mode="update" class="bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-600 hover:to-red-700 text-white font-black text-xs px-3.5 py-2 rounded-xl shadow-md active:scale-95 transition-all whitespace-nowrap flex-shrink-0 flex items-center gap-1">
+                    <span>🔄 一鍵全部更新</span>
+                </button>
+            </div>
+        </div>
+        <div id="historyList" class="flex-1 overflow-y-auto px-3 py-2.5 space-y-2 pb-24"></div>
+    </div>
+
+    <!-- ⚙️ 管理本機路線分類精簡彈窗（純本機 localStorage） -->
+    <div id="localCategoryManagerModal" class="hidden fixed inset-0 bg-black/60 z-[100004] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[82dvh]">
+            <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-2 bg-gray-50">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="text-base">⚙️</span>
+                    <h3 class="text-sm font-black text-gray-900 truncate">管理本機路線分類</h3>
+                </div>
+                <button id="btnCloseLocalCategoryManager" type="button" class="w-8 h-8 rounded-full bg-white hover:bg-gray-100 text-gray-500 border border-gray-200 flex items-center justify-center active:scale-90 transition-all">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="p-4 flex flex-col gap-3 overflow-y-auto">
+                <div class="flex items-center gap-2">
+                    <input type="text" id="localCategoryNewInput" maxlength="16" placeholder="輸入新分類名稱（例：大型家具）" class="flex-1 bg-gray-50 border border-gray-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 rounded-xl px-3 py-2 text-xs font-bold text-gray-800 outline-none min-w-0">
+                    <button id="btnAddLocalCategory" type="button" class="bg-blue-600 hover:bg-blue-700 text-white font-black text-xs px-3.5 py-2 rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        新增
+                    </button>
+                </div>
+                <p id="localCategoryErrorText" class="hidden text-[11px] font-extrabold text-red-600 -mt-1.5"></p>
+                <div id="localCategoryManagerList" class="space-y-2"></div>
+                <p class="text-[11px] font-bold text-gray-400 leading-relaxed pt-1 border-t border-gray-100">
+                    ※ 分類僅儲存於本機裝置，不影響雲端上傳與下載；刪除分類只會將該分類路線退回「未分類」，不會刪除路線。
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 💬 車隊交流區（路況留言板）彈窗（全程走 GAS Web App API，零 Firebase 流量消耗） -->
+    <div id="fleetBoardModal" class="hidden fixed inset-0 bg-black/65 z-[100001] flex items-end sm:items-center justify-center p-2.5 sm:p-4 pointer-events-auto">
+        <div class="bg-gray-50 w-full max-w-md max-h-[90dvh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-[#06C755]/40">
+            <!-- 標題列（LINE 風格綠色） -->
+            <div class="bg-gradient-to-r from-[#06C755] to-[#05B34C] px-4 py-3 flex items-center justify-between border-b border-[#05B34C] gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-9 h-9 rounded-2xl bg-white/20 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm">💬</span>
+                    <div class="min-w-0">
+                        <h3 class="text-base font-black text-white leading-tight truncate">車隊交流區（路況留言板）</h3>
+                        <p id="fleetBoardStatusText" class="text-[11px] font-bold text-white/85 truncate">點擊開啟載入最新路況留言</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                    <button id="btnRefreshFleetBoard" type="button" class="bg-white/15 hover:bg-white/25 text-white border border-white/30 px-2.5 py-1.5 rounded-xl text-xs font-black active:scale-95 flex items-center gap-1 transition-all">
+                        <i id="fleetBoardRefreshIcon" class="fa-solid fa-rotate-right"></i>
+                        <span>重新整理</span>
+                    </button>
+                    <button id="btnCloseFleetBoard" type="button" class="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center active:scale-90 transition-all">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 留言列表區 -->
+            <div id="fleetBoardMessageList" class="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 min-h-[180px]"></div>
+
+            <!-- 底部發送區 -->
+            <div class="bg-white border-t border-gray-200 p-3 space-y-2">
+                <div class="flex items-center gap-1.5">
+                    <input type="text" id="fleetBoardAuthorInput" maxlength="16" placeholder="駕駛暱稱／署名" class="w-28 bg-gray-50 border border-gray-200 focus:border-[#06C755] rounded-xl px-2.5 py-1.5 text-xs font-extrabold text-gray-800 outline-none">
+                    <span id="fleetBoardActiveRouteBadge" class="hidden text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-xl truncate flex-1"></span>
+                    <button id="btnBoardAttachLocation" type="button" class="ml-auto bg-rose-500 hover:bg-rose-600 text-white text-xs font-black px-3 py-1.5 rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        📍 帶入目前定位
+                    </button>
+                </div>
+
+                <!-- 已鎖定座標標籤 -->
+                <div id="fleetBoardLockedCoordWrap" class="hidden flex items-center justify-between gap-1.5 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
+                    <span id="fleetBoardLockedCoordText" class="text-[11px] font-black text-rose-700 truncate"></span>
+                    <div class="flex items-center gap-1 flex-shrink-0">
+                        <button id="btnBoardRelockLocation" type="button" class="text-[10px] font-black bg-white text-rose-700 border border-rose-200 px-2 py-0.5 rounded-lg active:scale-95">重新定位</button>
+                        <button id="btnBoardClearLocation" type="button" class="text-[10px] font-black bg-white text-gray-500 border border-gray-200 px-2 py-0.5 rounded-lg active:scale-95">✕ 取消</button>
+                    </div>
+                </div>
+
+                <!-- 常用路況快捷標籤 -->
+                <div class="flex flex-wrap gap-1.5">
+                    <button type="button" data-tag="🚧 施工改道" class="board-quick-tag-btn bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">🚧 施工改道</button>
+                    <button type="button" data-tag="🚗 巷口違停難進" class="board-quick-tag-btn bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">🚗 巷口違停難進</button>
+                    <button type="button" data-tag="👀 這裡大UU出沒請注意" class="board-quick-tag-btn bg-pink-50 hover:bg-pink-100 text-pink-800 border border-pink-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">👀 這裡大UU出沒請注意</button>
+                    <button type="button" data-tag="😍 有正妹" class="board-quick-tag-btn bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-[11px] font-extrabold px-2.5 py-1 rounded-full active:scale-95 transition-all">😍 有正妹</button>
+                </div>
+
+                <!-- 留言輸入與送出（含瀏覽器原生語音輸入） -->
+                <div class="flex items-end gap-1.5">
+                    <textarea id="fleetBoardMessageInput" rows="2" maxlength="200" placeholder="輸入路況回報或點上方快捷標籤..." class="flex-1 min-w-0 bg-gray-50 border-2 border-gray-200 focus:border-[#06C755] rounded-2xl px-3 py-2 text-xs sm:text-sm font-bold text-gray-800 outline-none resize-none"></textarea>
+                    <button id="btnBoardVoiceInput" type="button" class="bg-slate-100 hover:bg-slate-200 text-slate-700 border-2 border-slate-200 font-black text-xs px-2.5 py-3 rounded-2xl shadow-sm active:scale-95 transition-all whitespace-nowrap flex-shrink-0 flex items-center gap-1" title="點擊開始／停止語音輸入（zh-TW）">
+                        <span id="boardVoiceInputIcon">🎙️</span>
+                        <span id="boardVoiceInputLabel" class="hidden sm:inline">語音</span>
+                    </button>
+                    <button id="btnBoardSendMessage" type="button" class="bg-[#06C755] hover:bg-[#05B34C] text-white font-black text-xs sm:text-sm px-3.5 py-3 rounded-2xl shadow-md shadow-emerald-600/25 active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        發送
+                    </button>
+                </div>
+                <div id="boardVoiceStatusHint" class="hidden text-[11px] font-extrabold text-rose-600 flex items-center gap-1.5 px-1">
+                    <span id="boardVoiceStatusDot" class="w-2 h-2 rounded-full bg-rose-500 animate-ping inline-block flex-shrink-0"></span>
+                    <span id="boardVoiceStatusText">聆聽中... 請說出路況內容</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ☁️ 車隊雲端路線庫彈窗 -->
+    <div id="cloudRoutesModal" class="hidden fixed inset-0 bg-black/60 z-[70] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="route-lib-page route-lib-modal-shell bg-gray-50 w-full max-w-md max-h-[88dvh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-gray-100">
+            <div class="route-lib-header bg-white px-4 py-3.5 flex items-center justify-between border-b border-gray-100 gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="text-xl flex-shrink-0">☁️</span>
+                    <div class="min-w-0">
+                        <h3 class="route-lib-header-title text-base font-black text-gray-800 leading-tight truncate">車隊雲端路線庫</h3>
+                        <p id="cloudStatusSub" class="route-lib-sub-text text-[11px] font-bold text-gray-400 truncate">與隊員共享最新清運路線</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                    <button id="adminToggleBtn" type="button" class="hidden" title="裝置授權狀態"></button>
+                    <button id="refreshCloudBtn" type="button" class="route-lib-icon-btn w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center active:scale-95 transition-transform" title="重新整理">
+                        <i id="refreshCloudIcon" class="fa-solid fa-rotate-right text-sm"></i>
+                    </button>
+                    <button id="closeCloudModalBtn" type="button" class="route-lib-icon-btn w-9 h-9 rounded-xl bg-gray-100 text-gray-500 flex items-center justify-center active:scale-95 transition-transform" title="關閉">
+                        <i class="fa-solid fa-xmark text-base"></i>
+                    </button>
+                </div>
+            </div>
+            <!-- 🔓 管理員專屬頁籤列（正式路線庫 ／ 待審核區） -->
+            <div id="cloudAdminTabBar" class="route-lib-tabbar hidden bg-white px-4 py-2 border-b border-gray-100 flex gap-1.5">
+                <button id="tabSharedRoutesBtn" type="button" class="flex-1 py-2 rounded-xl text-xs font-extrabold bg-blue-600 text-white shadow-sm transition-all active:scale-95 flex items-center justify-center gap-1">
+                    ☁️ 正式路線庫
+                </button>
+                <button id="tabPendingRoutesBtn" type="button" class="flex-1 py-2 rounded-xl text-xs font-extrabold bg-gray-100 text-gray-600 hover:bg-gray-200 transition-all active:scale-95 flex items-center justify-center gap-1">
+                    <span>⏳ 待審核區</span>
+                    <span id="pendingCountPill" class="bg-amber-500 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">0</span>
+                </button>
+            </div>
+            <div class="px-3.5 pt-2.5 pb-1 flex items-center justify-between gap-2">
+                <span id="cloudCountBadge" class="route-lib-count-badge text-xs font-black text-slate-800 px-1">讀取中...</span>
+                <button id="importAllCloudBtn" type="button" class="hidden bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs px-3 py-1.5 rounded-xl shadow-sm flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                    <i class="fa-solid fa-cloud-arrow-down"></i> 一鍵全部匯入
+                </button>
+            </div>
+            <div id="cloudRoutesList" class="flex-1 overflow-y-auto px-3 py-2.5 space-y-2"></div>
+        </div>
+    </div>
+
+    <!-- 🔄 雲端路線重複/版本覆蓋詢問彈窗 -->
+    <div id="uploadConflictModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border border-gray-100">
+            <div class="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-2xl mx-auto">
+                <i class="fa-solid fa-code-compare"></i>
+            </div>
+            <h3 id="uploadConflictTitle" class="text-lg font-black text-gray-900 text-center">偵測到雲端已有同名或同 ID 路線</h3>
+            <p id="uploadConflictDesc" class="text-xs font-bold text-gray-500 text-center leading-relaxed">
+                雲端已存在相同路線，請選擇您要執行的上傳方式：
+            </p>
+            <button id="btnConflictOverwrite" type="button" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-3.5 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-2 text-sm">
+                <i class="fa-solid fa-arrows-rotate"></i> 覆蓋更新原路線
+            </button>
+            <button id="btnConflictSaveNew" type="button" class="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-3.5 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-2 text-sm">
+                <i class="fa-solid fa-file-circle-plus"></i> 另存為新路線
+            </button>
+            <button id="btnConflictCancel" type="button" class="bg-gray-100 text-gray-600 font-extrabold py-2.5 rounded-2xl active:scale-95 text-xs mt-1">
+                取消上傳
+            </button>
+        </div>
+    </div>
+
+    <!-- 🗑️ 手繪自由路線「重畫」防誤觸確認彈窗 -->
+    <div id="manualClearConfirmModal" class="hidden fixed inset-0 bg-black/70 z-[100001] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border border-gray-100">
+            <div class="w-12 h-12 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center text-2xl mx-auto">
+                <i class="fa-solid fa-trash-can"></i>
+            </div>
+            <h3 class="text-lg font-black text-gray-900 text-center">確定要重畫軌跡嗎？</h3>
+            <p class="text-xs font-bold text-gray-500 text-center leading-relaxed">
+                確定要清除目前所有已繪製的軌跡重新畫嗎？
+            </p>
+            <div class="grid grid-cols-2 gap-2 mt-1">
+                <button id="btnCancelManualClear" type="button" class="bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-3 rounded-2xl active:scale-95 transition-all text-sm">
+                    取消
+                </button>
+                <button id="btnConfirmManualClear" type="button" class="bg-red-600 hover:bg-red-700 text-white font-extrabold py-3 rounded-2xl shadow-md active:scale-95 transition-all text-sm">
+                    確定重畫
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 💾 路線編輯模式「儲存方式選擇」彈窗（儲存並升版／另存新檔） -->
+    <div id="saveEditChoiceModal" class="hidden fixed inset-0 bg-black/70 z-[100002] flex items-end sm:items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border border-gray-100">
+            <h3 class="text-base font-black text-gray-900 text-center">請選擇儲存方式</h3>
+            <div class="flex flex-col gap-2.5">
+                <button id="btnChoiceSaveUpgrade" type="button" class="bg-green-600 hover:bg-green-700 text-white font-extrabold py-3 px-4 rounded-2xl shadow-md active:scale-95 transition-all flex flex-col items-center gap-0.5">
+                    <span class="text-sm">✅ 儲存並升版</span>
+                    <span class="text-[11px] font-bold text-green-100">覆蓋原版並保留原本路線序號</span>
+                </button>
+                <button id="btnChoiceSaveAsNew" type="button" class="bg-sky-600 hover:bg-sky-700 text-white font-extrabold py-3 px-4 rounded-2xl shadow-md active:scale-95 transition-all flex flex-col items-center gap-0.5">
+                    <span class="text-sm">📄 另存新檔</span>
+                    <span class="text-[11px] font-bold text-sky-100">修改編輯人並自動換新序號，保留原路線</span>
+                </button>
+                <button id="btnCancelSaveChoice" type="button" class="bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-2.5 rounded-2xl active:scale-95 transition-all text-sm">
+                    取消
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 🚪 路線編輯模式「退出編輯」防呆確認彈窗 -->
+    <div id="exitEditConfirmModal" class="hidden fixed inset-0 bg-black/70 z-[100002] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border border-gray-100">
+            <div class="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-2xl mx-auto">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+            </div>
+            <h3 class="text-lg font-black text-gray-900 text-center">確定要退出編輯嗎？</h3>
+            <p class="text-xs font-bold text-gray-500 text-center leading-relaxed">
+                確定要退出編輯嗎？所有未儲存的修改將會放棄並還原為原始路線。
+            </p>
+            <div class="flex flex-col gap-2 mt-1">
+                <button id="btnConfirmExitEdit" type="button" class="bg-red-600 hover:bg-red-700 text-white font-extrabold py-3 rounded-2xl shadow-md active:scale-95 transition-all text-sm">
+                    確定退出（放棄修改）
+                </button>
+                <button id="btnContinueEditConfirm" type="button" class="bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-3 rounded-2xl active:scale-95 transition-all text-sm">
+                    繼續編輯
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 📍 路線編輯模式「自訂插釘」設定視窗（形狀＋高對比顏色＋簡短標題＋詳細文字敘述） -->
+    <div id="customRoutePinModal" class="hidden fixed inset-0 bg-black/30 z-[100003] flex items-end sm:items-center justify-center p-3 pb-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-4 shadow-2xl flex flex-col gap-2.5 border-2 border-indigo-300 max-h-[88dvh] overflow-y-auto">
+            <div class="flex items-center justify-between">
+                <h3 id="customRoutePinModalTitle" class="text-base font-black text-gray-900 flex items-center gap-1.5">
+                    <span>📍 設定自訂插釘提醒</span>
+                </h3>
+                <button type="button" id="btnCloseCustomRoutePinTop" class="w-7 h-7 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center text-xs font-black active:scale-90">
+                    ✕
+                </button>
+            </div>
+
+            <!-- 1. 選擇插釘幾何形狀 -->
+            <div>
+                <div class="text-[11px] font-black text-gray-600 mb-1">1. 選擇插釘形狀：</div>
+                <div id="customRoutePinShapeGroup" class="grid grid-cols-4 gap-1.5">
+                    <button type="button" data-pin-shape="teardrop" class="custom-pin-shape-btn bg-indigo-50 border-2 border-indigo-600 text-indigo-900 rounded-xl py-1.5 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-black active:scale-95 transition-all">
+                        <span class="text-sm leading-none">💧</span>
+                        <span>水滴型</span>
+                    </button>
+                    <button type="button" data-pin-shape="cone" class="custom-pin-shape-btn bg-gray-50 border border-gray-200 text-gray-700 rounded-xl py-1.5 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-black active:scale-95 transition-all">
+                        <span class="text-sm leading-none">🔻</span>
+                        <span>倒錐指標</span>
+                    </button>
+                    <button type="button" data-pin-shape="circle" class="custom-pin-shape-btn bg-gray-50 border border-gray-200 text-gray-700 rounded-xl py-1.5 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-black active:scale-95 transition-all">
+                        <span class="text-sm leading-none">⭕</span>
+                        <span>圓形圖釘</span>
+                    </button>
+                    <button type="button" data-pin-shape="flag" class="custom-pin-shape-btn bg-gray-50 border border-gray-200 text-gray-700 rounded-xl py-1.5 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-black active:scale-95 transition-all">
+                        <span class="text-sm leading-none">🚩</span>
+                        <span>旗幟警示</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 2. 選擇高對比顏色 -->
+            <div>
+                <div class="text-[11px] font-black text-gray-600 mb-1">2. 選擇高對比顏色：</div>
+                <div id="customRoutePinColorGroup" class="grid grid-cols-5 gap-1.5">
+                    <button type="button" data-pin-color="red" class="custom-pin-color-btn bg-red-600 text-white rounded-xl py-1.5 text-[11px] font-black border-2 border-gray-900 ring-2 ring-red-300 shadow-sm active:scale-95">紅</button>
+                    <button type="button" data-pin-color="orange" class="custom-pin-color-btn bg-amber-500 text-white rounded-xl py-1.5 text-[11px] font-black border border-transparent opacity-80 active:scale-95">橘黃</button>
+                    <button type="button" data-pin-color="blue" class="custom-pin-color-btn bg-blue-600 text-white rounded-xl py-1.5 text-[11px] font-black border border-transparent opacity-80 active:scale-95">藍</button>
+                    <button type="button" data-pin-color="green" class="custom-pin-color-btn bg-emerald-600 text-white rounded-xl py-1.5 text-[11px] font-black border border-transparent opacity-80 active:scale-95">綠</button>
+                    <button type="button" data-pin-color="purple" class="custom-pin-color-btn bg-purple-600 text-white rounded-xl py-1.5 text-[11px] font-black border border-transparent opacity-80 active:scale-95">紫</button>
+                </div>
+            </div>
+
+            <!-- 3. 簡短標題（顯示於地圖插釘旁，免點擊即可看到關鍵字） -->
+            <div>
+                <div class="flex items-center justify-between mb-1">
+                    <label for="customRoutePinTitleInput" class="text-[11px] font-black text-gray-700">3. 簡短標題（直接顯示於插釘旁）：</label>
+                    <span class="text-[10px] font-bold text-indigo-600">免點擊可見關鍵字</span>
+                </div>
+                <input id="customRoutePinTitleInput" type="text" maxlength="16" placeholder="例如：右轉窄巷、倒車進入、死巷勿入" class="w-full px-3 py-2 rounded-xl border-2 border-gray-200 focus:border-indigo-500 focus:outline-none text-xs font-black text-gray-900 bg-gray-50" />
+                <div class="flex flex-wrap gap-1 mt-1.5">
+                    <button type="button" data-pin-preset="右轉進巷" class="custom-pin-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-indigo-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">右轉進巷</button>
+                    <button type="button" data-pin-preset="左轉進巷" class="custom-pin-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-indigo-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">左轉進巷</button>
+                    <button type="button" data-pin-preset="倒車入巷" class="custom-pin-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-indigo-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">倒車入巷</button>
+                    <button type="button" data-pin-preset="死巷勿入" class="custom-pin-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-indigo-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">死巷勿入</button>
+                    <button type="button" data-pin-preset="迴轉點" class="custom-pin-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-indigo-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">迴轉點</button>
+                    <button type="button" data-pin-preset="注意低矮雨遮" class="custom-pin-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-indigo-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">注意低矮雨遮</button>
+                </div>
+            </div>
+
+            <!-- 4. 詳細文字敘述（點擊插釘時展開完整提醒說明） -->
+            <div>
+                <label for="customRoutePinDescInput" class="block text-[11px] font-black text-gray-700 mb-1">4. 詳細文字敘述（點擊插釘展開完整說明）：</label>
+                <textarea id="customRoutePinDescInput" rows="3" placeholder="例如：看到全家超商後右轉進巷，倒車約30公尺到底收運，注意右側一樓低矮鐵皮雨遮..." class="w-full px-3 py-2 rounded-xl border-2 border-gray-200 focus:border-indigo-500 focus:outline-none text-xs font-bold text-gray-800 bg-gray-50 resize-none"></textarea>
+            </div>
+
+            <div class="flex items-center gap-2 pt-1">
+                <button id="btnCancelCustomRoutePin" type="button" class="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-2.5 rounded-2xl active:scale-95 text-xs">
+                    取消
+                </button>
+                <button id="btnDeleteCustomRoutePin" type="button" class="hidden bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2.5 px-3 rounded-2xl active:scale-95 text-xs">
+                    🗑️ 刪除
+                </button>
+                <button id="btnSaveCustomRoutePin" type="button" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 rounded-2xl shadow-md active:scale-95 text-xs">
+                    💾 儲存插釘
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 🔤 路線編輯模式專屬：「地圖純文字標籤」新增／修改底部抽屜視窗（無大頭針圖示，直接貼在路面或路口） -->
+    <div id="routeTextLabelModal" class="hidden fixed inset-0 bg-black/45 z-[99999] flex items-end sm:items-center justify-center p-2.5 sm:p-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-md rounded-3xl p-4 shadow-2xl flex flex-col gap-3 border-2 border-teal-200 max-h-[82dvh] overflow-y-auto">
+            <div class="flex items-center justify-between">
+                <h3 id="routeTextLabelModalTitle" class="text-sm sm:text-base font-black text-gray-900 flex items-center gap-1.5">
+                    <span>🔤 新增地圖純文字標籤</span>
+                </h3>
+                <button type="button" id="btnCloseRouteTextLabelTop" class="w-7 h-7 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <!-- 1. 選擇文字視覺配色樣式 -->
+            <div>
+                <div class="text-[11px] font-black text-gray-600 mb-1.5">1. 選擇文字標籤配色樣式：</div>
+                <div class="grid grid-cols-2 gap-1.5">
+                    <button type="button" data-text-label-style="red-white" class="route-text-label-style-btn bg-red-600 text-white rounded-xl py-2 px-2 text-xs font-black border-2 border-gray-900 ring-2 ring-teal-300 shadow-sm active:scale-95">
+                        🚨 紅底白字警示
+                    </button>
+                    <button type="button" data-text-label-style="yellow-black" class="route-text-label-style-btn bg-yellow-400 text-slate-900 rounded-xl py-2 px-2 text-xs font-black border border-slate-700 opacity-80 active:scale-95">
+                        ⚠️ 黃黑高對比
+                    </button>
+                    <button type="button" data-text-label-style="blue-white" class="route-text-label-style-btn bg-blue-600 text-white rounded-xl py-2 px-2 text-xs font-black border border-transparent opacity-80 active:scale-95">
+                        ℹ️ 藍底白字
+                    </button>
+                    <button type="button" data-text-label-style="white-black" class="route-text-label-style-btn bg-white text-slate-900 rounded-xl py-2 px-2 text-xs font-black border-2 border-slate-800 opacity-80 active:scale-95">
+                        🏷️ 白底黑字
+                    </button>
+                </div>
+            </div>
+
+            <!-- 2. 輸入純文字內容（直接貼在路面或路口，無插釘圖示） -->
+            <div>
+                <div class="flex items-center justify-between mb-1">
+                    <label for="routeTextLabelInput" class="text-[11px] font-black text-gray-700">2. 標籤文字內容（直接貼於地圖座標上）：</label>
+                    <span class="text-[10px] font-bold text-teal-700">無大頭針圖示</span>
+                </div>
+                <input id="routeTextLabelInput" type="text" maxlength="28" placeholder="例如：單行道、死巷勿入、此處迴轉、倒車進巷" class="w-full px-3 py-2.5 rounded-xl border-2 border-gray-200 focus:border-teal-600 focus:outline-none text-sm font-black text-gray-900 bg-gray-50" />
+                <div class="flex flex-wrap gap-1 mt-1.5">
+                    <button type="button" data-text-preset="單行道" class="route-text-label-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-teal-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">單行道</button>
+                    <button type="button" data-text-preset="死巷勿入" class="route-text-label-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-teal-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">死巷勿入</button>
+                    <button type="button" data-text-preset="此處迴轉" class="route-text-label-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-teal-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">此處迴轉</button>
+                    <button type="button" data-text-preset="倒車入巷" class="route-text-label-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-teal-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">倒車入巷</button>
+                    <button type="button" data-text-preset="注意惡犬" class="route-text-label-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-teal-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">注意惡犬</button>
+                    <button type="button" data-text-preset="小心低矮雨遮" class="route-text-label-preset-chip px-2 py-0.5 rounded-lg bg-gray-100 hover:bg-teal-50 text-gray-700 text-[10px] font-extrabold border border-gray-200 active:scale-95">小心低矮雨遮</button>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-2 pt-1">
+                <button id="btnCancelRouteTextLabel" type="button" class="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-2.5 rounded-2xl active:scale-95 text-xs">
+                    取消
+                </button>
+                <button id="btnDeleteRouteTextLabel" type="button" class="hidden bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2.5 px-3 rounded-2xl active:scale-95 text-xs">
+                    🗑️ 刪除
+                </button>
+                <button id="btnSaveRouteTextLabel" type="button" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-extrabold py-2.5 rounded-2xl shadow-md active:scale-95 text-xs">
+                    💾 貼上文字
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 📍 長按地圖 2 秒：二選一標記類型選擇選單（⚠️ 標記髒亂點 ／ 🏢 標記社區大樓） -->
+    <div id="longPressPinTypeModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-gray-100">
+            <div class="flex items-center justify-between">
+                <h3 class="text-base sm:text-lg font-black text-gray-900 flex items-center gap-2">
+                    <span>📍 選擇長按標記類型</span>
+                </h3>
+                <button type="button" id="btnCloseLongPressTypeTop" class="w-8 h-8 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="longPressPinTypeCoordsText" class="text-[11px] font-bold text-gray-400 -mt-2 ml-1">座標：--</div>
+
+            <button type="button" id="btnChooseDirtySpotPin" class="w-full bg-red-50 hover:bg-red-100 border-2 border-red-400 text-red-950 rounded-2xl p-3.5 shadow-sm active:scale-95 transition-all flex items-center gap-3.5 text-left">
+                <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-red-500 to-red-700 text-white flex items-center justify-center text-xl shadow-md flex-shrink-0">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="text-base font-black text-red-900">⚠️ 路段警示／現場地標</div>
+                    <div class="text-xs font-bold text-red-700/80 mt-0.5">封閉、施工、喜喪、活動或現場狀況 · 一鍵標記</div>
+                </div>
+                <i class="fa-solid fa-chevron-right text-red-400 text-sm"></i>
+            </button>
+
+            <button type="button" id="btnChooseBuildingPin" class="w-full bg-orange-50 hover:bg-orange-100 border-2 border-orange-400 text-orange-950 rounded-2xl p-3.5 shadow-sm active:scale-95 transition-all flex items-center gap-3.5 text-left">
+                <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-orange-500 to-orange-600 text-white flex items-center justify-center text-xl shadow-md flex-shrink-0">
+                    🏢
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="text-base font-black text-orange-900">🏢 標記社區大樓</div>
+                    <div class="text-xs font-bold text-orange-700/80 mt-0.5">橘色水滴 · 常駐顯示大樓名稱並全隊同步</div>
+                </div>
+                <i class="fa-solid fa-chevron-right text-orange-400 text-sm"></i>
+            </button>
+
+            <!-- 🛠️ 開發者測速相機定位校正專屬區塊（僅開啟校正開關時顯示） -->
+            <div id="longPressSpeedCamSection" class="hidden flex flex-col gap-2.5 pt-2 border-t border-rose-200">
+                <div class="bg-slate-50 border border-slate-200 rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                        <div class="text-[10px] font-black text-slate-400">精準經緯度（小數點後 6 位）</div>
+                        <div id="longPressPrecisionCoordsValue" class="text-xs font-mono font-black text-slate-800 truncate">--</div>
+                    </div>
+                    <button type="button" id="btnCopyLongPressCoords" class="bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-black px-2.5 py-1.5 rounded-xl active:scale-95 transition-all whitespace-nowrap flex-shrink-0">
+                        📋 一鍵複製
+                    </button>
+                </div>
+                <button type="button" id="btnChooseSpeedCameraPin" class="w-full bg-rose-50 hover:bg-rose-100 border-2 border-rose-400 text-rose-950 rounded-2xl p-3 shadow-sm active:scale-95 transition-all flex items-center gap-3 text-left">
+                    <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-rose-500 to-rose-700 text-white flex items-center justify-center text-lg shadow-md flex-shrink-0">
+                        📸
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <div class="text-sm font-black text-rose-900">📸 設為測速相機</div>
+                        <div class="text-[11px] font-bold text-rose-700/80 mt-0.5">輸入速限與路名備註，即時同步全車隊</div>
+                    </div>
+                    <i class="fa-solid fa-chevron-right text-rose-400 text-sm"></i>
+                </button>
+            </div>
+
+            <button type="button" id="btnCancelLongPressPinType" class="bg-gray-100 hover:bg-gray-200 text-gray-600 font-extrabold py-2.5 rounded-2xl active:scale-95 text-xs mt-0.5">
+                取消
+            </button>
+        </div>
+    </div>
+
+    <!-- 🏢 新增／修改「社區大樓（橘色水滴）」名稱輸入彈窗 -->
+    <div id="createBuildingPinModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 border-2 border-orange-500">
+            <div class="flex items-center justify-between gap-2">
+                <h3 id="buildingPinModalTitle" class="text-base sm:text-lg font-black text-orange-700 flex items-center gap-1.5">
+                    <span>🏢 標記社區大樓（橘色水滴）</span>
+                </h3>
+                <button type="button" id="btnCloseBuildingPinTop" class="w-8 h-8 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90 flex-shrink-0">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="buildingPinCoordsText" class="text-[11px] font-bold text-gray-400 -mt-2 ml-1">座標：--</div>
+            <div class="flex flex-col gap-1.5">
+                <label for="buildingPinNameInput" class="text-sm font-extrabold text-gray-700 ml-1">社區／大樓名稱（將常駐顯示於橘色水滴上方）</label>
+                <input type="text" id="buildingPinNameInput" maxlength="40" class="bg-orange-50/40 border-2 border-orange-300 focus:border-orange-500 text-gray-900 text-base font-black rounded-2xl p-3.5 w-full focus:ring-2 focus:ring-orange-200 outline-none" placeholder="例如：龍鳳呈祥、幸福社區">
+            </div>
+            <button type="button" id="btnSaveBuildingPin" class="bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-extrabold py-3.5 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-base shadow-md mt-1">
+                <i class="fa-solid fa-cloud-arrow-up"></i> <span id="btnSaveBuildingPinText">確認標記並同步全隊</span>
+            </button>
+            <button type="button" id="btnCancelBuildingPin" class="text-gray-500 font-extrabold py-1.5 active:scale-95 text-sm">取消</button>
+        </div>
+    </div>
+
+    <!-- 📸 開發者測速相機新增／校正／刪除彈窗 -->
+    <div id="speedCameraEditorModal" class="hidden fixed inset-0 bg-black/70 z-[100000] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 border-2 border-rose-500 max-h-[90dvh] overflow-y-auto">
+            <div class="flex items-center justify-between gap-2">
+                <h3 id="speedCamModalTitle" class="text-base sm:text-lg font-black text-rose-700">📸 新增固定式測速相機</h3>
+                <button type="button" id="btnCloseSpeedCamModalTop" class="w-8 h-8 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90 flex-shrink-0">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label for="speedCamRoadInput" class="text-xs font-extrabold text-gray-700 ml-1">路名／位置備註</label>
+                <input type="text" id="speedCamRoadInput" maxlength="60" class="bg-rose-50/40 border-2 border-rose-200 focus:border-rose-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none" placeholder="例如：鶯歌區 中正一路426號前">
+            </div>
+            <div class="flex flex-col gap-1">
+                <label for="speedCamDirectionInput" class="text-xs font-extrabold text-gray-700 ml-1">拍攝方向說明（選填）</label>
+                <input type="text" id="speedCamDirectionInput" maxlength="40" class="bg-gray-50 border border-gray-200 focus:border-rose-400 text-gray-900 text-xs font-bold rounded-xl p-2.5 w-full outline-none" placeholder="例如：往樹林方向／雙向">
+            </div>
+            <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between">
+                    <label for="speedCamLimitInput" class="text-xs font-extrabold text-gray-700 ml-1">速限（km/h）</label>
+                    <div class="flex items-center gap-1">
+                        <button type="button" data-limit="40" class="speed-cam-limit-preset px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-[11px] font-black active:scale-95">40</button>
+                        <button type="button" data-limit="50" class="speed-cam-limit-preset px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-[11px] font-black active:scale-95">50</button>
+                        <button type="button" data-limit="60" class="speed-cam-limit-preset px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-[11px] font-black active:scale-95">60</button>
+                        <button type="button" data-limit="70" class="speed-cam-limit-preset px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-[11px] font-black active:scale-95">70</button>
+                    </div>
+                </div>
+                <input type="number" id="speedCamLimitInput" min="20" max="120" step="10" value="50" class="bg-rose-50/40 border-2 border-rose-200 focus:border-rose-500 text-gray-900 text-base font-black rounded-xl p-2 w-full outline-none text-center">
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+                <div class="flex flex-col gap-1">
+                    <label for="speedCamLatInput" class="text-[11px] font-extrabold text-gray-600 ml-1">緯度 (Lat)</label>
+                    <input type="number" id="speedCamLatInput" step="0.000001" class="bg-slate-50 border border-slate-300 focus:border-rose-500 text-slate-900 text-xs font-mono font-black rounded-xl p-2 w-full outline-none text-center">
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label for="speedCamLngInput" class="text-[11px] font-extrabold text-gray-600 ml-1">經度 (Lng)</label>
+                    <input type="number" id="speedCamLngInput" step="0.000001" class="bg-slate-50 border border-slate-300 focus:border-rose-500 text-slate-900 text-xs font-mono font-black rounded-xl p-2 w-full outline-none text-center">
+                </div>
+            </div>
+            <button type="button" id="btnMoveSpeedCamToLongPress" class="hidden w-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-black text-[11px] py-2 px-3 rounded-xl active:scale-95 transition-all">
+                📍 移至目前長按位置
+            </button>
+            <button type="button" id="btnSaveSpeedCam" class="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white font-extrabold py-3 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-sm shadow-md mt-1">
+                <i class="fa-solid fa-cloud-arrow-up"></i> 儲存並同步全車隊
+            </button>
+            <button type="button" id="btnDeleteSpeedCam" class="hidden bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2.5 rounded-2xl active:scale-95 text-xs">
+                🗑️ 刪除此測速相機
+            </button>
+            <button type="button" id="btnCancelSpeedCam" class="text-gray-500 font-extrabold py-1 active:scale-95 text-xs">取消</button>
+        </div>
+    </div>
+
+    <!-- 📍 長按地圖：新增全車隊共享路段警示／現場地標彈窗 -->
+    <div id="createMapPinModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl flex flex-col gap-3 max-h-[90dvh] overflow-y-auto border-2 border-red-500">
+            <div class="flex items-center justify-between gap-2">
+                <h3 class="text-base sm:text-lg font-black text-gray-900 flex items-center gap-1.5">
+                    <span>⚠️ 新增路段警示／現場地標</span>
+                </h3>
+                <button type="button" id="btnCloseCreateMapPinTop" class="w-8 h-8 rounded-full bg-gray-100 text-gray-500 flex items-center justify-center active:scale-90 flex-shrink-0">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="createMapPinCoordsText" class="text-[11px] font-bold text-gray-400 -mt-2 ml-1">座標：--</div>
+
+            <!-- 一鍵點選路段問題類型（少打字） -->
+            <div class="flex flex-col gap-1.5">
+                <label class="text-xs font-extrabold text-gray-700 ml-1">路段問題類型（一鍵點選）</label>
+                <div id="roadAlertTypeSelector" class="grid grid-cols-3 gap-2">
+                    <button type="button" data-alert-type="closure" class="road-alert-type-btn flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl border-2 border-red-500 bg-red-50 text-red-700 font-black text-xs active:scale-95 transition-all">
+                        <span class="w-8 h-8 rounded-full bg-red-600 text-white flex items-center justify-center text-sm shadow-sm">
+                            <i class="fa-solid fa-triangle-exclamation"></i>
+                        </span>
+                        <span>封閉</span>
+                    </button>
+                    <button type="button" data-alert-type="construction" class="road-alert-type-btn flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl border-2 border-gray-200 bg-gray-50 text-gray-700 font-black text-xs active:scale-95 transition-all">
+                        <span class="w-8 h-8 rounded-full bg-yellow-400 text-gray-950 flex items-center justify-center text-sm shadow-sm">
+                            <i class="fa-solid fa-person-digging"></i>
+                        </span>
+                        <span>施工</span>
+                    </button>
+                    <button type="button" data-alert-type="ceremony" class="road-alert-type-btn flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl border-2 border-gray-200 bg-gray-50 text-gray-700 font-black text-xs active:scale-95 transition-all">
+                        <span class="w-8 h-8 rounded-full bg-purple-600 text-white flex items-center justify-center text-sm shadow-sm">
+                            <i class="fa-solid fa-ribbon"></i>
+                        </span>
+                        <span>喜喪</span>
+                    </button>
+                    <button type="button" data-alert-type="event" class="road-alert-type-btn flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl border-2 border-gray-200 bg-gray-50 text-gray-700 font-black text-xs active:scale-95 transition-all">
+                        <span class="w-8 h-8 rounded-full bg-sky-600 text-white flex items-center justify-center text-sm shadow-sm">
+                            <i class="fa-solid fa-bullhorn"></i>
+                        </span>
+                        <span>活動</span>
+                    </button>
+                    <button type="button" data-alert-type="other" class="road-alert-type-btn col-span-2 flex flex-row items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border-2 border-gray-200 bg-gray-50 text-gray-700 font-black text-xs active:scale-95 transition-all">
+                        <span class="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-sm shadow-sm flex-shrink-0">
+                            <i class="fa-solid fa-circle-exclamation"></i>
+                        </span>
+                        <span>其他警示／現場地標</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 有效時效選擇（避免過期狀況殘留） -->
+            <div class="flex flex-col gap-1.5">
+                <label class="text-xs font-extrabold text-gray-700 ml-1">預計有效時效（逾期自動隱藏）</label>
+                <div id="roadAlertExpirySelector" class="grid grid-cols-5 gap-1.5">
+                    <button type="button" data-expiry-hours="4" class="road-alert-expiry-btn py-1.5 px-1 rounded-xl border border-gray-200 bg-gray-50 text-gray-600 text-[11px] font-extrabold active:scale-95">4小時</button>
+                    <button type="button" data-expiry-hours="8" class="road-alert-expiry-btn py-1.5 px-1 rounded-xl border border-gray-200 bg-gray-50 text-gray-600 text-[11px] font-extrabold active:scale-95">8小時</button>
+                    <button type="button" data-expiry-hours="24" class="road-alert-expiry-btn py-1.5 px-1 rounded-xl border-2 border-blue-600 bg-blue-50 text-blue-700 text-[11px] font-black active:scale-95">24小時</button>
+                    <button type="button" data-expiry-hours="72" class="road-alert-expiry-btn py-1.5 px-1 rounded-xl border border-gray-200 bg-gray-50 text-gray-600 text-[11px] font-extrabold active:scale-95">3天</button>
+                    <button type="button" data-expiry-hours="0" class="road-alert-expiry-btn py-1.5 px-1 rounded-xl border border-gray-200 bg-gray-50 text-gray-600 text-[11px] font-extrabold active:scale-95">長期</button>
+                </div>
+            </div>
+
+            <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-gray-600 ml-1">補充備註（選填，留空將自動帶入類型名稱）</label>
+                <input type="text" id="mapPinTitleInput" maxlength="60" class="bg-gray-50 border border-gray-200 text-gray-900 text-sm font-bold rounded-2xl p-3 w-full focus:ring-2 focus:ring-blue-500 outline-none" placeholder="選填，例如：巷口封路改道、單線通車...">
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="text-sm font-bold text-gray-600 ml-1">現場照片（選填，自動縮放壓縮至 600px）</label>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <label class="bg-blue-50 hover:bg-blue-100 text-blue-700 border-2 border-dashed border-blue-300 font-extrabold py-3 px-2 rounded-2xl cursor-pointer active:scale-95 transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm shadow-sm text-center">
+                        <span>📷 相機拍照</span>
+                        <input type="file" id="mapPinCameraInput" accept="image/*" capture="environment" class="hidden">
+                    </label>
+                    <label class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-2 border-dashed border-indigo-300 font-extrabold py-3 px-2 rounded-2xl cursor-pointer active:scale-95 transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm shadow-sm text-center">
+                        <span>🖼️ 照片上傳</span>
+                        <input type="file" id="mapPinGalleryInput" accept="image/*" class="hidden">
+                    </label>
+                </div>
+                <div id="mapPinPhotoStatus" class="hidden text-xs font-bold text-emerald-600 text-center"></div>
+                <div id="mapPinPhotoPreviewWrap" class="hidden bg-gray-50 p-2.5 rounded-2xl border border-gray-200 flex flex-col items-center gap-2">
+                    <div class="relative w-full">
+                        <img id="mapPinPhotoPreviewImg" src="" alt="地標照片預覽" class="w-full max-h-44 object-cover rounded-xl shadow-sm cursor-pointer active:scale-[0.99]" title="點擊放大檢視">
+                        <span class="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] font-bold px-2 py-0.5 rounded-full pointer-events-none">🔍 點擊放大</span>
+                    </div>
+                    <button type="button" id="btnRemoveMapPinPhoto" class="w-full bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95">
+                        ❌ 移除照片
+                    </button>
+                </div>
+            </div>
+            <button type="button" id="btnSaveMapPin" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-3.5 rounded-2xl active:scale-95 flex items-center justify-center gap-2 text-base shadow-md mt-1">
+                <i class="fa-solid fa-cloud-arrow-up"></i> 確認發布至全車隊地圖
+            </button>
+            <button type="button" id="btnCancelCreateMapPin" class="text-gray-500 font-extrabold py-1.5 active:scale-95 text-sm">取消</button>
+        </div>
+    </div>
+
+    <!-- 👀 點擊藍色水滴地標／長按 0.5 秒橘色水滴社區大樓：檢視詳情、編輯備註、修改名稱與全隊同步銷案彈窗 -->
+    <div id="viewMapPinModal" class="hidden fixed inset-0 bg-black/70 z-[99999] flex items-center justify-center p-4 pointer-events-auto transition-opacity">
+        <div id="viewMapPinModalCard" class="bg-white w-full max-w-sm rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3 max-h-[90dvh] overflow-y-auto border-2 border-blue-500">
+            <div class="flex items-center justify-between">
+                <span id="viewMapPinCategoryBadge" class="bg-blue-100 text-blue-800 text-xs font-black px-3 py-1 rounded-full flex items-center gap-1.5">
+                    <i class="fa-solid fa-location-dot text-blue-600"></i> 全車隊共享現場地標
+                </span>
+                <button type="button" id="btnCloseViewMapPinTop" class="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 flex items-center justify-center active:scale-90">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="viewMapPinTitleText" class="text-lg sm:text-xl font-black text-gray-900 px-1 break-words leading-snug">現場地標說明</div>
+            <div class="flex items-center justify-between text-xs font-bold text-gray-500 bg-gray-50 px-3 py-1.5 rounded-xl border border-gray-100">
+                <span class="flex items-center gap-1.5 text-blue-700">
+                    <i class="fa-solid fa-user-check"></i>
+                    <span>標記人：</span>
+                    <span id="viewMapPinAuthorText" class="font-black">隊員</span>
+                </span>
+                <span id="viewMapPinTimeText" class="text-gray-400">--</span>
+            </div>
+            <div id="viewMapPinAlertMetaRow" class="hidden flex items-center justify-between text-xs font-extrabold bg-amber-50/80 text-amber-900 px-3 py-1.5 rounded-xl border border-amber-200">
+                <span id="viewMapPinAlertStatusText" class="flex items-center gap-1.5">🟢 有效中</span>
+                <span id="viewMapPinAlertExpiryText" class="text-amber-700">長期有效</span>
+            </div>
+            <div id="viewMapPinPhotoWrap" class="hidden flex flex-col gap-1.5">
+                <div class="relative">
+                    <img id="viewMapPinPhotoImg" src="" alt="現場地標完整照片" class="w-full max-h-60 object-cover rounded-2xl border border-gray-200 shadow-md cursor-pointer active:scale-[0.99]">
+                    <span class="absolute bottom-2.5 right-2.5 bg-black/65 text-white text-xs font-bold px-2.5 py-1 rounded-full pointer-events-none">🔍 點擊照片放大檢視</span>
+                </div>
+            </div>
+
+            <!-- 1. 上方行動按鈕：並排「Google 導航」與「距離指引」 -->
+            <div class="grid grid-cols-2 gap-2">
+                <button type="button" id="btnGoogleNavMapPin" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-2.5 px-2 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-1.5 text-xs sm:text-sm">
+                    🧭 Google 導航
+                </button>
+                <button type="button" id="btnDistanceGuideMapPin" class="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 px-2 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-1.5 text-xs sm:text-sm">
+                    🎯 距離指引
+                </button>
+            </div>
+            <!-- 一鍵標記「已解除／結束」（僅有效中之非社區路段警示顯示） -->
+            <button type="button" id="btnResolveMapPin" class="hidden w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black py-2.5 px-3 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-1.5 text-xs sm:text-sm">
+                <i class="fa-solid fa-circle-check"></i>
+                <span>已解除／結束（全隊同步移除警示）</span>
+            </button>
+
+            <!-- 2. 中間「備註編輯方塊」（社區大樓顯示，支援儲存後同步寫入 Firebase note 欄位供全車隊共享查看） -->
+            <div id="viewMapPinBuildingNoteWrap" class="hidden bg-orange-50/75 border border-orange-200 rounded-2xl p-3 flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                    <label for="viewMapPinBuildingNoteInput" class="text-xs font-black text-orange-900 flex items-center gap-1">
+                        <i class="fa-solid fa-clipboard-list text-orange-600"></i> 社區收運備註（全隊共享）
+                    </label>
+                    <span id="viewMapPinNoteSavedStatus" class="hidden text-[11px] font-black text-emerald-600">✅ 已同步</span>
+                </div>
+                <textarea id="viewMapPinBuildingNoteInput" rows="2" maxlength="160" class="w-full bg-white border border-orange-300 focus:border-orange-500 text-gray-900 text-xs sm:text-sm font-bold rounded-xl p-2.5 outline-none transition-colors leading-relaxed select-text pointer-events-auto" placeholder="輸入社區清運備註（如：後門進／地下室／純木頭）..."></textarea>
+                <button type="button" id="btnSaveMapPinBuildingNote" class="self-end bg-orange-600 hover:bg-orange-700 text-white font-black text-xs px-3.5 py-1.5 rounded-xl shadow-sm active:scale-95 transition-all flex items-center gap-1.5">
+                    <i class="fa-solid fa-floppy-disk"></i>
+                    <span id="btnSaveMapPinBuildingNoteText">儲存備註</span>
+                </button>
+            </div>
+
+            <!-- 3. 下方精簡操作圖示與關閉列 -->
+            <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-gray-100">
+                <div class="flex items-center gap-1.5">
+                    <button type="button" id="btnEditMapPinTitle" class="hidden bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-extrabold py-2 px-3 rounded-xl active:scale-95 transition-all flex items-center gap-1 text-xs">
+                        ✏️ 編輯名稱
+                    </button>
+                    <button type="button" id="btnDeleteMapPin" class="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2 px-3 rounded-xl active:scale-95 transition-all flex items-center gap-1 text-xs">
+                        🗑️ 刪除
+                    </button>
+                </div>
+                <button type="button" id="btnCloseViewMapPin" class="bg-gray-100 hover:bg-gray-200 text-gray-600 font-extrabold py-2 px-4 rounded-xl active:scale-95 text-xs ml-auto">
+                    關閉
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 🛠️ 開發者模式隱藏設定面板（僅保留開發者密碼驗證入口，路線管理員與社區標註員皆由 Device ID 自動辨識免密碼） -->
+    <div id="adminPasswordModal" class="hidden fixed inset-0 bg-black/70 z-[100004] flex items-center justify-center p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl flex flex-col gap-3.5 border border-gray-100">
+            <div class="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-2xl mx-auto shadow-sm">
+                🛠️
+            </div>
+            <h3 class="text-lg font-black text-gray-900 text-center">開發者模式驗證</h3>
+            <p class="text-xs text-gray-500 text-center font-bold -mt-1 leading-relaxed">
+                請輸入<span class="text-amber-700">開發者最高權限密碼</span>進入「⚙️ 系統與 AI 參數」與「👥 管理使用者」<br>
+                <span class="text-[11px] text-gray-400">（🛡️ 路線管理員與 🏢 社區標註員由雲端自動辨識解鎖，無需輸入密碼）</span>
+            </p>
+            <div class="bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 flex items-center justify-between">
+                <span class="text-[11px] font-extrabold text-gray-500">目前本機權限：</span>
+                <span id="adminCurrentRoleBadge" class="text-[11px] font-black px-2 py-0.5 rounded-lg bg-gray-200 text-gray-700">一般使用者（唯讀）</span>
+            </div>
+            <input type="password" id="adminPasswordInput" autocomplete="current-password" class="bg-gray-50 border-2 border-gray-200 focus:border-amber-500 text-gray-900 text-base font-bold rounded-2xl px-4 py-3 w-full outline-none transition-colors text-center" placeholder="請輸入驗證密碼">
+            <div id="adminPasswordError" class="hidden text-red-500 text-xs font-bold text-center">❌ 開發者密碼錯誤，請重新輸入</div>
+            <button type="button" id="btnVerifyAdminPassword" class="bg-amber-500 hover:bg-amber-600 text-white font-extrabold py-3.5 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-2 text-base">
+                <i class="fa-solid fa-unlock"></i> 驗證進入開發者模式
+            </button>
+            <div class="flex items-center justify-between gap-2">
+                <button type="button" id="btnLogoutAdminRole" class="hidden flex-1 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-extrabold py-2 rounded-xl active:scale-95 text-xs">
+                    退出開發者模式
+                </button>
+                <button type="button" id="btnCancelAdminPassword" class="flex-1 text-gray-400 hover:text-gray-600 font-extrabold py-2 active:scale-95 text-xs">
+                    取消
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 🚪 全站門禁與封鎖即時鎖定遮罩 (待核准授權 / 已封鎖全螢幕不透明屏蔽地圖) -->
+    <div id="deviceAccessGateOverlay" class="hidden fixed inset-0 bg-slate-950/92 backdrop-blur-md z-[100003] flex items-center justify-center p-5 pointer-events-auto">
+        <!-- 🚧 被封鎖裝置專用：全螢幕不透明遮罩，完全屏蔽地圖與下方畫面，中央僅顯示「施工中...請稍後」 -->
+        <div id="gateBlockedMaintenanceView" class="hidden text-center select-none px-6">
+            <p class="text-xl font-black text-white tracking-wider">施工中...請稍後</p>
+        </div>
+        <div id="gatePendingCardWrap" class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl border-2 border-amber-400 text-center relative">
+            <div id="gateOverlayIconWrap" class="w-16 h-16 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-3 text-3xl shadow-inner">
+                <i id="gateOverlayIcon" class="fa-solid fa-user-clock"></i>
+            </div>
+            <div id="gateOverlayStatusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 mb-2">
+                ⏳ 待開發者核准授權
+            </div>
+            <h3 id="gateOverlayTitle" class="text-lg font-black text-slate-900 mb-1.5">需核准授權才可使用</h3>
+            <p id="gateOverlayDesc" class="text-xs font-bold text-slate-500 leading-relaxed mb-4">
+                目前系統已開啟全站門禁管制。請輸入您的稱呼並送出申請，待開發者（凱哥）於後台按核准後即可自動放行。
+            </p>
+
+            <!-- 申請名稱表單（僅在待核准時顯示，封鎖時隱藏） -->
+            <div id="gateApplyFormWrap" class="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 mb-4 text-left">
+                <label for="gateApplyNameInput" class="block text-[11px] font-black text-slate-700 mb-1.5">您的顯示名稱／車號稱呼：</label>
+                <div class="flex gap-2">
+                    <input type="text" id="gateApplyNameInput" maxlength="16" placeholder="例如：阿明、3號車..."
+                        class="flex-1 px-3 py-2 border border-amber-300 rounded-xl text-xs font-black text-slate-900 focus:outline-none focus:border-amber-500 bg-white">
+                    <button type="button" id="btnSubmitGateApprovalRequest"
+                        class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-black px-3.5 py-2 rounded-xl shadow active:scale-95 transition whitespace-nowrap">
+                        送出申請
+                    </button>
+                </div>
+                <div id="gateApplyFeedback" class="text-[11px] font-bold text-emerald-700 mt-2 hidden">
+                    ✅ 已送出申請！等待開發者核准中（系統自動偵測放行）...
+                </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button type="button" id="btnGateCheckNow" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-black text-xs active:scale-95 transition">
+                    <i class="fa-solid fa-rotate mr-1"></i>立即檢查狀態
+                </button>
+                <button type="button" id="btnGateDeveloperUnlock" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 px-3 py-2.5 rounded-xl font-black text-xs active:scale-95 transition">
+                    <i class="fa-solid fa-key mr-1"></i>開發者登入
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 🛠️ 開發者模式：系統與 AI 參數設定 ＋ 👥 管理使用者 面板 -->
+    <div id="adminSettingsModal" class="hidden fixed inset-0 bg-black/75 z-[100005] flex items-center justify-center p-3 sm:p-4 pointer-events-auto">
+        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl flex flex-col border-2 border-amber-400 max-h-[90dvh] overflow-hidden">
+            <!-- 固定頂部標題列 -->
+            <div class="px-5 py-3 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between flex-shrink-0">
+                <div>
+                    <h3 class="text-base sm:text-lg font-black text-amber-700 flex items-center gap-2">
+                        <span>🛠️</span> 開發者模式控制中心
+                    </h3>
+                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v4.92)</p>
+                </div>
+                <button type="button" id="btnCloseAdminSettings" class="w-8 h-8 rounded-full bg-white text-gray-500 hover:bg-gray-100 flex items-center justify-center active:scale-90 shadow-sm border border-amber-200 flex-shrink-0">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <!-- 📑 頂部書籤頁切換列：系統與 AI 參數 | 👥 管理使用者 -->
+            <div class="px-4 pt-2.5 pb-2 bg-amber-50/40 border-b border-amber-200/70 flex-shrink-0">
+                <div class="grid grid-cols-2 gap-1.5 bg-amber-100/70 p-1 rounded-2xl">
+                    <button type="button" id="btnAdminTabSystem"
+                        class="py-2 px-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 bg-white text-amber-900 shadow-sm">
+                        <span>⚙️ 系統與 AI 參數</span>
+                    </button>
+                    <button type="button" id="btnAdminTabUsers"
+                        class="py-2 px-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 text-amber-800/75 hover:text-amber-950">
+                        <span>👥 管理使用者</span>
+                        <span id="adminUsersPendingBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white leading-none">0</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- ==================== 書籤頁 1：⚙️ 系統與 AI 參數 ==================== -->
+            <div id="adminTabPanelSystem" class="flex-1 flex flex-col min-h-0 overflow-hidden">
+            <!-- 可捲動內容區塊 -->
+            <div class="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+
+                <!-- 0. 🛋️ 開發者模式專屬：家具模式切換入口 -->
+                <div class="bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-400 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-sm">
+                    <div class="min-w-0">
+                        <div class="text-xs font-black text-amber-900 flex items-center gap-1.5">
+                            <span>🛋️ 家具模式（開發者模式）</span>
+                            <span class="bg-amber-200 text-amber-900 text-[10px] font-black px-1.5 py-0.5 rounded-md">AI 派工</span>
+                        </div>
+                        <div class="text-[11px] font-bold text-amber-700/90 mt-0.5">大型家具智慧派工插針 ＋ 純木頭垃圾車支援標記</div>
+                    </div>
+                    <button type="button" id="btnAdminLaunchFurnitureMode" class="bg-amber-600 hover:bg-amber-700 text-white font-black text-xs px-3.5 py-2.5 rounded-xl shadow-md active:scale-95 transition-all whitespace-nowrap flex-shrink-0 flex items-center gap-1.5">
+                        <span id="adminFurnitureBtnIcon">🛋️</span>
+                        <span id="adminFurnitureBtnLabel">切換家具模式</span>
+                    </button>
+                </div>
+
+                <!-- 0.2 📻 私人對講頻道設定（僅本機生效，嚴禁寫入全隊同步） -->
+                <div id="adminPrivateRadioCard" class="bg-indigo-50/75 border-2 border-indigo-200 rounded-2xl p-3.5 space-y-2.5 shadow-sm">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-black text-indigo-900 flex items-center gap-1.5">
+                            <span>📻 私人對講頻道設定（僅本機生效）</span>
+                        </span>
+                        <span class="text-[10px] font-extrabold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full border border-indigo-200 whitespace-nowrap">本機專屬</span>
+                    </div>
+                    <p class="text-[11px] font-bold text-indigo-700/85 leading-snug">僅存於本機 localStorage 並即時生效，絕不寫入全隊同步設定，確保各裝置獨立運作。</p>
+
+                    <div class="space-y-1.5">
+                        <label class="text-[11px] font-extrabold text-gray-700">1. 頻道模式選擇</label>
+                        <div class="flex flex-col gap-1.5">
+                            <label class="flex items-start gap-2 p-2.5 rounded-xl bg-white border-2 border-gray-200 cursor-pointer has-[:checked]:border-gray-700 has-[:checked]:bg-gray-50 transition-colors">
+                                <input type="radio" name="adminPrivateRadioMode" value="0" checked class="mt-0.5 w-4 h-4 accent-gray-800 flex-shrink-0">
+                                <div class="text-[11px] font-black text-gray-800 leading-snug">模式 0：關閉（一般隊員模式，僅清潔隊頻道）</div>
+                            </label>
+                            <label class="flex items-start gap-2 p-2.5 rounded-xl bg-white border-2 border-gray-200 cursor-pointer has-[:checked]:border-indigo-500 has-[:checked]:bg-indigo-50/60 transition-colors">
+                                <input type="radio" name="adminPrivateRadioMode" value="1" class="mt-0.5 w-4 h-4 accent-indigo-600 flex-shrink-0">
+                                <div class="text-[11px] font-black text-gray-800 leading-snug">模式 1：主頻道＋私人頻道雙守候（家長端，主鈕回同事＋小鈕回私人頻道）</div>
+                            </label>
+                            <label class="flex items-start gap-2 p-2.5 rounded-xl bg-white border-2 border-gray-200 cursor-pointer has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/60 transition-colors">
+                                <input type="radio" name="adminPrivateRadioMode" value="2" class="mt-0.5 w-4 h-4 accent-emerald-600 flex-shrink-0">
+                                <div class="text-[11px] font-black text-gray-800 leading-snug">模式 2：僅私人頻道（幼兒端，完全隔離清潔隊頻道）</div>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label for="adminPrivateRadioCodeInput" class="text-[11px] font-extrabold text-gray-700">2. 私人頻道密碼（雙機需輸入相同密語碼）</label>
+                        <input id="adminPrivateRadioCodeInput" type="text" maxlength="16" autocomplete="off" spellcheck="false"
+                            placeholder="例如：1234（建議 4 位數字或英數）"
+                            class="w-full px-3 py-2 rounded-xl border-2 border-gray-200 focus:border-indigo-500 bg-white text-gray-900 text-xs font-black tracking-wider outline-none transition-colors">
+                        <p id="adminPrivateRadioStatusText" class="text-[11px] font-bold text-indigo-700"></p>
+                    </div>
+                </div>
+
+                <!-- 0.5 🤖 AI 智慧派工設定（模型切換＋多組 API Key 管理） -->
+                <div class="bg-violet-50/75 border-2 border-violet-200 rounded-2xl p-3.5 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-black text-violet-900 flex items-center gap-1.5">
+                            <i class="fa-solid fa-robot text-violet-600"></i> 🤖 AI 智慧派工設定（模型切換）
+                        </span>
+                        <span class="text-[10px] font-extrabold bg-violet-100 text-violet-800 px-2 py-0.5 rounded-full border border-violet-200">全隊同步</span>
+                    </div>
+
+                    <!-- 模型選擇器 -->
+                    <div class="space-y-1.5">
+                        <label class="text-[11px] font-extrabold text-gray-700">1. Gemini 模型選擇器（全隊共用）</label>
+                        <div class="grid grid-cols-1 gap-1.5" id="adminAiModelOptions">
+                            <button type="button" data-ai-model="gemini-3.6-flash" class="admin-ai-model-btn bg-violet-600 text-white border-2 border-violet-600 rounded-xl p-2.5 text-left active:scale-[0.99] transition-all flex items-center justify-between shadow-sm">
+                                <div>
+                                    <div class="text-xs font-black">gemini-3.6-flash</div>
+                                    <div class="text-[10px] font-bold opacity-90">預設：極速輕量版（回應最快、省額度）</div>
+                                </div>
+                                <i class="fa-solid fa-circle-check text-sm"></i>
+                            </button>
+                            <button type="button" data-ai-model="gemini-4-hydrogen" class="admin-ai-model-btn bg-white hover:bg-violet-50 text-gray-800 border-2 border-gray-200 rounded-xl p-2.5 text-left active:scale-[0.99] transition-all flex items-center justify-between">
+                                <div>
+                                    <div class="text-xs font-black">gemini-4-hydrogen</div>
+                                    <div class="text-[10px] font-bold text-gray-500">進階：強理解力版（複雜派工單深度解析）</div>
+                                </div>
+                                <i class="fa-regular fa-circle text-sm text-gray-300"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Gemini 金鑰由 GAS 代理後台保管 -->
+                    <div class="space-y-2 pt-1 border-t border-violet-200/70">
+                        <div class="bg-white/90 border border-violet-200 rounded-xl p-2.5 text-[11px] font-bold text-gray-600 leading-relaxed">
+                            🔒 Gemini 金鑰已改放在後台代理保管，不再下發到手機，也不需要在這裡填金鑰。
+                        </div>
+                        <div id="adminAiKeyTestStatusBox" class="hidden rounded-xl p-2.5 text-[11px] font-extrabold leading-relaxed border"></div>
+                        <button type="button" id="btnTestGeminiProxy" class="w-full bg-white hover:bg-violet-100/70 text-violet-800 border-2 border-dashed border-violet-400 font-black py-2.5 px-3 rounded-xl text-xs active:scale-95 transition-all flex items-center justify-center gap-1.5 shadow-sm pointer-events-auto cursor-pointer">
+                            <span>⚡ 測試 AI 後台連線</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 1. 📢 全隊即時公告橫幅 -->
+                <div class="bg-orange-50/70 border border-orange-200 rounded-2xl p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-black text-orange-800 flex items-center gap-1.5">
+                            <i class="fa-solid fa-bullhorn text-orange-600"></i> 全隊即時公告橫幅
+                        </span>
+                        <button type="button" id="btnClearAdminAnnouncement" class="text-[11px] font-extrabold text-orange-600 hover:text-orange-800 bg-white px-2 py-0.5 rounded-lg border border-orange-200 active:scale-95">
+                            一鍵清空
+                        </button>
+                    </div>
+                    <div class="flex flex-col gap-1">
+                        <label for="adminAnnouncementInput" class="text-[11px] font-bold text-gray-600">全隊頂部公告文字（清空並儲存即自動隱藏）</label>
+                        <input type="text" id="adminAnnouncementInput" maxlength="80" class="bg-white border border-orange-300 focus:border-orange-500 text-gray-900 text-sm font-bold rounded-xl p-2.5 w-full outline-none transition-colors" placeholder="例如：今日大雨請注意行車安全、尖山線支援中...">
+                    </div>
+                </div>
+
+                <!-- 2. 🔊 語音與防誤報設定 -->
+                <div class="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-3.5 space-y-3">
+                    <div class="text-xs font-black text-indigo-800 flex items-center gap-1.5">
+                        <i class="fa-solid fa-volume-high text-indigo-600"></i> 語音與防誤報設定
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div class="flex flex-col gap-1">
+                            <label for="adminLookAheadDistInput" class="text-[11px] font-bold text-gray-600">第一層前瞻預警 (公尺)</label>
+                            <input type="number" id="adminLookAheadDistInput" min="30" max="500" step="5" value="100" class="bg-white border border-indigo-200 focus:border-indigo-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 100 m</span>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label for="adminConfirmDistInput" class="text-[11px] font-bold text-gray-600">第二層確認半徑 (公尺)</label>
+                            <input type="number" id="adminConfirmDistInput" min="15" max="150" step="5" value="45" class="bg-white border border-indigo-200 focus:border-indigo-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 45 m</span>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label for="adminBearingTolInput" class="text-[11px] font-bold text-gray-600">方向容許誤差 (度)</label>
+                            <input type="number" id="adminBearingTolInput" min="10" max="90" step="5" value="30" class="bg-white border border-indigo-200 focus:border-indigo-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 ±30°</span>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label for="adminVoiceRateInput" class="text-[11px] font-bold text-gray-600">語音播報語速 (0.8~1.5)</label>
+                            <input type="number" id="adminVoiceRateInput" min="0.8" max="1.5" step="0.05" value="1.1" class="bg-white border border-indigo-200 focus:border-indigo-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 1.1x</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3. 👁️ 視覺與縮放設定 -->
+                <div class="bg-blue-50/60 border border-blue-200 rounded-2xl p-3.5 space-y-3">
+                    <div class="text-xs font-black text-blue-800 flex items-center gap-1.5">
+                        <i class="fa-solid fa-eye text-blue-600"></i> 視覺與縮放設定
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div class="flex flex-col gap-1">
+                            <label for="adminLowSpeedZoomInput" class="text-[11px] font-bold text-gray-600">低速市區縮放倍率</label>
+                            <input type="number" id="adminLowSpeedZoomInput" min="14" max="21" step="0.1" value="18.5" class="bg-white border border-blue-200 focus:border-blue-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 18.5 / 巷弄 19.5 (&lt;20km/h)</span>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label for="adminHighSpeedZoomInput" class="text-[11px] font-bold text-gray-600">高速巡航縮放倍率</label>
+                            <input type="number" id="adminHighSpeedZoomInput" min="11" max="18" step="0.1" value="14.5" class="bg-white border border-blue-200 focus:border-blue-500 text-gray-900 text-sm font-black rounded-xl p-2.5 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 14.5 (&gt;60km/h)</span>
+                        </div>
+                    </div>
+                    <div class="space-y-2 pt-1">
+                        <label class="flex items-center justify-between gap-2 bg-white px-3 py-2.5 rounded-xl border border-blue-100 cursor-pointer">
+                            <div class="min-w-0">
+                                <div class="text-xs font-extrabold text-gray-800">車速動態縮放</div>
+                                <div class="text-[10px] font-bold text-gray-400">依車速自動平滑放大／拉遠視野</div>
+                            </div>
+                            <span class="admin-toggle-wrap">
+                                <input type="checkbox" id="adminEnableDynamicZoomInput" checked class="admin-toggle-input">
+                                <span class="admin-toggle-track" aria-hidden="true"></span>
+                                <span class="admin-toggle-status" aria-hidden="true"></span>
+                            </span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- 4. 🛡️ GPS 過濾與防抖設定 -->
+                <div class="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-3.5 space-y-3">
+                    <div class="text-xs font-black text-emerald-800 flex items-center gap-1.5">
+                        <i class="fa-solid fa-satellite text-emerald-600"></i> GPS 過濾與防抖設定
+                    </div>
+                    <div class="grid grid-cols-3 gap-2">
+                        <div class="flex flex-col gap-1">
+                            <label for="adminMaxAccuracyInput" class="text-[11px] font-bold text-gray-600 text-center">精度上限(m)</label>
+                            <input type="number" id="adminMaxAccuracyInput" min="10" max="150" step="5" value="45" class="bg-white border border-emerald-200 focus:border-emerald-500 text-gray-900 text-sm font-black rounded-xl p-2 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 45m</span>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label for="adminMaxSpeedInput" class="text-[11px] font-bold text-gray-600 text-center">時速上限</label>
+                            <input type="number" id="adminMaxSpeedInput" min="60" max="250" step="10" value="160" class="bg-white border border-emerald-200 focus:border-emerald-500 text-gray-900 text-sm font-black rounded-xl p-2 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 160km/h</span>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label for="adminMinLockSpeedInput" class="text-[11px] font-bold text-gray-600 text-center">鎖頭門檻</label>
+                            <input type="number" id="adminMinLockSpeedInput" min="1" max="15" step="0.5" value="4" class="bg-white border border-emerald-200 focus:border-emerald-500 text-gray-900 text-sm font-black rounded-xl p-2 w-full outline-none text-center">
+                            <span class="text-[10px] font-bold text-gray-400 text-center">預設 4km/h</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4.5 📸 測速相機定位校正（僅開發者本機開關） -->
+                <div class="bg-rose-50/70 border border-rose-200 rounded-2xl p-3.5 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-black text-rose-800 flex items-center gap-1.5">
+                            <span>📸</span> 測速相機定位校正
+                        </span>
+                        <span id="adminSpeedCamCalStatusBadge" class="text-[10px] font-black px-2 py-0.5 rounded-full bg-gray-200 text-gray-600">已關閉</span>
+                    </div>
+                    <label class="flex items-center justify-between bg-white px-3 py-2.5 rounded-xl border border-rose-200 cursor-pointer gap-2">
+                        <div class="min-w-0">
+                            <div class="text-xs font-extrabold text-gray-800">測速相機定位校正（地圖長按顯示經緯度與調整相機）</div>
+                            <div class="text-[10px] font-bold text-gray-400 mt-0.5">開啟後長按地圖可一鍵複製經緯度／新增測速相機，點擊現有圖標可移位、改速限或刪除</div>
+                        </div>
+                        <span class="admin-toggle-wrap">
+                            <input type="checkbox" id="adminSpeedCameraCalibrationInput" class="admin-toggle-input">
+                            <span class="admin-toggle-track" aria-hidden="true"></span>
+                            <span class="admin-toggle-status" aria-hidden="true"></span>
+                        </span>
+                    </label>
+                </div>
+
+                <!-- 5. 📡 車隊雷達與在線名單設定 -->
+                <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-black text-amber-800 flex items-center gap-1.5">
+                            <i class="fa-solid fa-tower-broadcast text-amber-600"></i> 車隊雷達與在線名單設定
+                        </span>
+                        <span id="adminCurrentIntervalDisplay" class="text-xs font-black bg-amber-200/80 text-amber-900 px-2.5 py-0.5 rounded-full">同步中</span>
+                    </div>
+                    <!-- 🛰️ 雷達與在線人員資料來源切換開關（GAS / Firebase） -->
+                    <div class="bg-white/95 border-2 border-indigo-200 rounded-xl p-3 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="text-xs font-black text-indigo-950">🛰️ 雷達與在線人員資料來源</div>
+                                <div class="text-[10px] font-bold text-gray-500">可即時切換 GAS 通道或 Firebase 通道（不影響既有開關）</div>
+                            </div>
+                            <span id="adminRadarSourceBadge" class="text-[10px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full whitespace-nowrap">Firebase</span>
+                        </div>
+                        <input type="hidden" id="adminRadarDataSourceInput" value="firebase">
+                        <div class="grid grid-cols-2 gap-2" id="adminRadarSourceToggleGroup">
+                            <button type="button" data-radar-source="gas" class="admin-radar-source-btn py-2 px-2.5 rounded-xl border border-gray-200 bg-gray-50 text-gray-700 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all">
+                                <span>☁️</span>
+                                <span>GAS 通道</span>
+                            </button>
+                            <button type="button" data-radar-source="firebase" class="admin-radar-source-btn py-2 px-2.5 rounded-xl border-2 border-amber-500 bg-amber-50 text-amber-900 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all">
+                                <span>🔥</span>
+                                <span>Firebase 通道</span>
+                            </button>
+                        </div>
+                        <div id="adminGasRadarSourceHint" class="hidden text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                            ☁️ 目前使用 GAS 通道：已自動隱藏秒數設定，依請求週期自然運作（切背景／鎖屏自動暫停）；雷達關閉時若需顯示在線人員亦由 GAS 讀取，不再讀取 Firebase online_roster.json。
+                        </div>
+                    </div>
+                    <label class="flex items-center justify-between gap-2 bg-amber-100/70 px-3 py-2.5 rounded-xl border-2 border-amber-300 cursor-pointer">
+                        <div class="min-w-0">
+                            <div class="text-xs font-black text-amber-950">📡 啟用車隊雷達同步（總開關）</div>
+                            <div class="text-[10px] font-bold text-amber-800/80">關閉並儲存同步後立即停止拉取 live_fleet.json 與隱藏地圖友車／在線名單以節省流量</div>
+                        </div>
+                        <span class="admin-toggle-wrap">
+                            <input type="checkbox" id="adminEnableFleetRadarInput" checked class="admin-toggle-input">
+                            <span class="admin-toggle-track" aria-hidden="true"></span>
+                            <span class="admin-toggle-status" aria-hidden="true"></span>
+                        </span>
+                    </label>
+                    <label class="flex items-center justify-between gap-2 bg-sky-50/90 px-3 py-2.5 rounded-xl border-2 border-sky-300 cursor-pointer">
+                        <div class="min-w-0">
+                            <div class="text-xs font-black text-sky-950">📻 啟用車隊對講機（語音功能總開關）</div>
+                            <div class="text-[10px] font-bold text-sky-800/80">關閉並儲存同步後立即停止公頻／私頻 meta.json 輪詢與語音下載，並隱藏對講機按鈕與頻道面板</div>
+                        </div>
+                        <span class="admin-toggle-wrap">
+                            <input type="checkbox" id="adminEnableFleetRadioInput" checked class="admin-toggle-input">
+                            <span class="admin-toggle-track" aria-hidden="true"></span>
+                            <span class="admin-toggle-status" aria-hidden="true"></span>
+                        </span>
+                    </label>
+                    <label class="flex items-center justify-between gap-2 bg-white px-3 py-2.5 rounded-xl border border-amber-200 cursor-pointer">
+                        <div class="min-w-0">
+                            <div class="text-xs font-extrabold text-gray-800">顯示左上角車隊在線名單</div>
+                            <div class="text-[10px] font-bold text-gray-400">於個人名稱下方顯示在線同事與即時時速</div>
+                        </div>
+                        <span class="admin-toggle-wrap">
+                            <input type="checkbox" id="adminShowOnlineFleetListInput" checked class="admin-toggle-input">
+                            <span class="admin-toggle-track" aria-hidden="true"></span>
+                            <span class="admin-toggle-status" aria-hidden="true"></span>
+                        </span>
+                    </label>
+                    <label class="flex items-center justify-between gap-2 bg-white px-3 py-2.5 rounded-xl border border-amber-200 cursor-pointer">
+                        <div class="min-w-0">
+                            <div class="text-xs font-extrabold text-gray-800">僅開發者可見在線名單</div>
+                            <div class="text-[10px] font-bold text-gray-400">開啟後僅已登入開發者模式的裝置會顯示左上角在線名單，其他一般隊員一律隱藏</div>
+                        </div>
+                        <span class="admin-toggle-wrap">
+                            <input type="checkbox" id="adminOnlineFleetListDevOnlyInput" class="admin-toggle-input">
+                            <span class="admin-toggle-track" aria-hidden="true"></span>
+                            <span class="admin-toggle-status" aria-hidden="true"></span>
+                        </span>
+                    </label>
+
+                    <!-- 車隊休眠狀態顯示開關與超過分鐘數自動屏蔽設定 -->
+                    <div class="bg-white/95 border border-amber-200 rounded-xl p-3 space-y-2.5">
+                        <label class="flex items-center justify-between gap-2 cursor-pointer">
+                            <div class="min-w-0">
+                                <div class="text-xs font-extrabold text-gray-800">顯示車隊休眠狀態提示</div>
+                                <div class="text-[10px] font-bold text-gray-400">超過 30 秒未更新時顯示（X分前・休眠），關閉則一律不顯示</div>
+                            </div>
+                            <span class="admin-toggle-wrap">
+                                <input type="checkbox" id="adminShowFleetSleepStatusInput" checked class="admin-toggle-input">
+                                <span class="admin-toggle-track" aria-hidden="true"></span>
+                                <span class="admin-toggle-status" aria-hidden="true"></span>
+                            </span>
+                        </label>
+                        <div class="pt-2 border-t border-amber-100 space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <div>
+                                    <label for="adminFleetSleepMaxMinutesInput" class="text-[11px] font-extrabold text-gray-700">休眠顯示上限分鐘數（超過自動屏蔽）</label>
+                                    <div class="text-[10px] font-bold text-gray-400">預設 3 分鐘（設為 0 代表不屏蔽上限）</div>
+                                </div>
+                                <div class="flex items-center gap-1">
+                                    <input type="number" id="adminFleetSleepMaxMinutesInput" min="0" max="60" step="1" value="3" class="w-16 bg-amber-50/70 border border-amber-300 focus:border-amber-500 text-gray-900 text-xs font-black rounded-lg p-1.5 outline-none text-center">
+                                    <span class="text-[11px] font-extrabold text-gray-600">分</span>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-4 gap-1.5" id="adminSleepMaxMinQuickOptions">
+                                <button type="button" data-sleep-max-min="3" class="admin-sleep-max-min-btn bg-amber-100 border-2 border-amber-500 text-amber-900 font-extrabold py-1.5 px-1 rounded-lg active:scale-95 transition-all text-[11px]">
+                                    ✅ 3分鐘
+                                </button>
+                                <button type="button" data-sleep-max-min="5" class="admin-sleep-max-min-btn bg-white hover:bg-amber-50 border border-gray-200 text-gray-700 font-extrabold py-1.5 px-1 rounded-lg active:scale-95 transition-all text-[11px]">
+                                    5分鐘
+                                </button>
+                                <button type="button" data-sleep-max-min="10" class="admin-sleep-max-min-btn bg-white hover:bg-amber-50 border border-gray-200 text-gray-700 font-extrabold py-1.5 px-1 rounded-lg active:scale-95 transition-all text-[11px]">
+                                    10分鐘
+                                </button>
+                                <button type="button" data-sleep-max-min="0" class="admin-sleep-max-min-btn bg-white hover:bg-amber-50 border border-gray-200 text-gray-700 font-extrabold py-1.5 px-1 rounded-lg active:scale-95 transition-all text-[11px]">
+                                    不屏蔽(0)
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ⏱️ 秒數間隔設定區（切換至 GAS 通道時自動隱藏，切回 Firebase 時恢復顯示） -->
+                    <div id="adminRadarIntervalSettingsWrap" class="space-y-2.5">
+                    <!-- 區塊 A：車隊雷達開啟時（地圖友車／即時定位更新） -->
+                    <div class="bg-white rounded-xl border border-amber-200 p-3 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="text-xs font-black text-amber-900">📡 區塊 A｜車隊雷達開啟時</div>
+                                <div class="text-[10px] font-bold text-gray-500">地圖友車座標與即時定位更新間隔（預設 10 秒，最低 2 秒）</div>
+                            </div>
+                            <div class="flex items-center gap-1 flex-shrink-0">
+                                <input type="number" id="adminRadarIntervalInput" min="2" max="300" step="1" value="10" class="w-16 bg-amber-50 border border-amber-300 rounded-lg px-2 py-1 text-center text-xs font-black text-amber-900 focus:outline-none focus:ring-2 focus:ring-amber-400">
+                                <span class="text-xs font-extrabold text-gray-600">秒</span>
+                            </div>
+                        </div>
+                        <div id="adminRadarEffectiveStatus" class="text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                            讀取目前系統實際生效狀態中...
+                        </div>
+                    </div>
+
+                    <!-- 區塊 B：車隊雷達關閉時（省流管道讀取 online_roster 線上人數與上線時間） -->
+                    <div class="bg-white rounded-xl border border-emerald-200 p-3 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="text-xs font-black text-emerald-900">🔋 區塊 B｜車隊雷達關閉時（省流在線名單）</div>
+                                <div class="text-[10px] font-bold text-gray-500">省流管道讀取 online_roster 線上人數與上線時間（預設 30 秒，最低 2 秒）</div>
+                            </div>
+                            <div class="flex items-center gap-1 flex-shrink-0">
+                                <input type="number" id="adminRosterIntervalInput" min="2" max="300" step="1" value="30" class="w-16 bg-emerald-50 border border-emerald-300 rounded-lg px-2 py-1 text-center text-xs font-black text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+                                <span class="text-xs font-extrabold text-gray-600">秒</span>
+                            </div>
+                        </div>
+                        <div id="adminRosterEffectiveStatus" class="text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                            讀取目前系統實際生效狀態中...
+                        </div>
+                    </div>
+                    </div>
+                </div>
+
+                <!-- 6. 🎄 全隊節慶主題設定（開發者全隊開啟／選定主題，隊員可於圖層選單自行關閉） -->
+                <div class="bg-red-50/75 border border-red-200 rounded-2xl p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-black text-red-800 flex items-center gap-1.5">
+                            <span>🎄</span> 全隊節慶主題設定
+                        </span>
+                        <span id="adminFestivalThemeStatusBadge" class="text-[10px] font-black bg-gray-200 text-gray-700 px-2 py-0.5 rounded-full">未開啟</span>
+                    </div>
+                    <label class="flex items-center justify-between gap-2 bg-white px-3 py-2.5 rounded-xl border border-red-200 cursor-pointer">
+                        <div class="min-w-0">
+                            <div class="text-xs font-extrabold text-gray-800">全隊開啟節慶主題</div>
+                            <div class="text-[10px] font-bold text-gray-400">開啟後全隊預設顯示主題特效，隊員仍可於「圖層」選單第一項自行關閉</div>
+                        </div>
+                        <span class="admin-toggle-wrap">
+                            <input type="checkbox" id="adminFestivalThemeEnabledInput" class="admin-toggle-input">
+                            <span class="admin-toggle-track" aria-hidden="true"></span>
+                            <span class="admin-toggle-status" aria-hidden="true"></span>
+                        </span>
+                    </label>
+                    <div class="bg-white px-3 py-2.5 rounded-xl border border-red-200 flex items-center justify-between gap-2">
+                        <label for="adminFestivalThemeSelect" class="text-xs font-extrabold text-gray-800 whitespace-nowrap">選定節慶主題</label>
+                        <select id="adminFestivalThemeSelect" class="bg-red-50/70 border border-red-300 focus:border-red-500 text-gray-900 text-xs font-black rounded-lg px-2.5 py-1.5 outline-none cursor-pointer">
+                            <option value="christmas">🎄 耶誕節主題（滿版下雪＋按鈕裝飾）</option>
+                            <option value="night">🌙 夜間暗色主題（高對比深色＋舒緩音樂）</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 固定底部操作按鈕列 -->
+            <div class="px-4 py-3 bg-gray-50 border-t border-gray-200 flex flex-col gap-2 flex-shrink-0">
+                <div class="grid grid-cols-3 gap-2">
+                    <button type="button" id="btnResetAdminDefaults" class="col-span-1 bg-white hover:bg-gray-100 text-gray-600 border border-gray-300 font-extrabold py-3 rounded-2xl active:scale-95 text-xs flex items-center justify-center gap-1">
+                        <i class="fa-solid fa-rotate-left"></i> 預設值
+                    </button>
+                    <button type="button" id="btnSaveAdminSettings" class="col-span-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-3 rounded-2xl shadow-md active:scale-95 flex items-center justify-center gap-2 text-sm sm:text-base">
+                        <i class="fa-solid fa-cloud-arrow-up"></i> 儲存並同步
+                    </button>
+                </div>
+                <p class="text-[10px] text-gray-400 text-center font-bold">儲存後即時寫入 Firebase 並同步套用至全車隊所有連線裝置</p>
+            </div>
+            </div>
+
+            <!-- ==================== 書籤頁 2：👥 管理使用者 ==================== -->
+            <div id="adminTabPanelUsers" class="hidden flex-1 flex flex-col min-h-0 overflow-hidden">
+                <div class="p-4 sm:p-5 overflow-y-auto space-y-3.5 flex-1">
+                    <!-- 1. 全站門禁總開關 & Device ID 免密碼角色授權說明 -->
+                    <div class="bg-amber-50/80 border-2 border-amber-300 rounded-2xl p-3.5 space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-black text-amber-900 flex items-center gap-1.5">
+                                <i class="fa-solid fa-shield-halved text-amber-600"></i> 全站門禁總開關與免密碼角色授權
+                            </span>
+                            <span id="adminGateStatusBadge" class="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">自由進入</span>
+                        </div>
+
+                        <!-- 全站門禁總開關：需核准授權才可使用 -->
+                        <label class="flex items-center justify-between gap-2 bg-white px-3 py-2.5 rounded-xl border border-amber-200 cursor-pointer shadow-sm">
+                            <div class="min-w-0 pr-1">
+                                <div class="text-xs font-black text-gray-900">🔒 需核准授權才可使用</div>
+                                <div class="text-[10px] font-bold text-gray-500 mt-0.5">開啟時，未核准裝置輸入名稱送出申請後進入待核准狀態；若將裝置設為「封鎖（關閉准許使用）」，即時鎖定畫面並停止雷達廣播</div>
+                            </div>
+                            <span class="admin-toggle-wrap">
+                                <input type="checkbox" id="adminRequireUserApprovalInput" class="admin-toggle-input">
+                                <span class="admin-toggle-track" aria-hidden="true"></span>
+                                <span class="admin-toggle-status" aria-hidden="true"></span>
+                            </span>
+                        </label>
+
+                        <div class="bg-white px-3 py-2.5 rounded-xl border border-amber-200 space-y-1 shadow-sm text-[10px] font-bold text-gray-600 leading-relaxed">
+                            <div class="text-[11px] font-black text-gray-900">📌 裝置角色自動辨識（免輸入管理員密碼）：</div>
+                            <div>• <span class="text-indigo-700 font-black">🛡️ 路線管理（含社區）</span>：自動解鎖路線審核／核准／編輯／刪除 ＋ 社區大樓新增／修改／刪除。</div>
+                            <div>• <span class="text-emerald-700 font-black">🏢 僅社區標註</span>：僅解鎖社區大樓新增／修改／刪除（路線審核與編輯刪除維持隱藏鎖定）。</div>
+                            <div>• <span class="text-gray-700 font-black">一般使用者</span>：兩項皆關閉時為唯讀瀏覽、搜尋、路線播放與循跡導航。</div>
+                        </div>
+                    </div>
+
+                    <!-- 2. 使用者名單標題與重新整理列 -->
+                    <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-1.5">
+                        <div class="flex items-center justify-between">
+                            <div class="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                                <i class="fa-solid fa-users-gear text-amber-600"></i> 車隊裝置與人員權限清單
+                                <span id="adminUsersCountSummary" class="text-[11px] font-extrabold text-slate-500">(0)</span>
+                            </div>
+                            <button type="button" id="btnRefreshFleetUsers"
+                                class="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-2.5 py-1 rounded-xl font-black text-[11px] active:scale-95 transition flex items-center gap-1 shadow-sm">
+                                <i class="fa-solid fa-rotate"></i> 重新整理
+                            </button>
+                        </div>
+                        <p class="text-[10px] font-bold text-slate-500 leading-relaxed">
+                            💡 支援單向標註「原名」（僅開發者可見，絕不覆蓋對方自取名稱，對方改名仍保留原名對照）；封鎖時即時鎖定對方畫面並停止同步與雷達廣播。
+                        </p>
+                    </div>
+
+                    <!-- 3. 使用者列表容器（完全不顯示裝置 ID 亂碼） -->
+                    <div id="adminUsersListContainer" class="space-y-2.5 pb-2">
+                        <div class="p-6 text-center text-gray-400 font-bold text-xs">
+                            <i class="fa-solid fa-spinner fa-spin mr-1"></i> 正在載入車隊使用者清單...
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 模組化核心腳本（依相依順序載入，避免循環依賴） -->
+    <script src="src/config-state.js?v=4.92"></script>
+    <script src="src/cat-run-frames.js?v=4.92"></script>
+    <script src="src/carModels.js?v=4.92"></script>
+    <script src="src/map-core.js?v=4.92"></script>
+    <script src="src/photo-motion-box.js?v=4.67"></script>
+    <script src="src/caution-editor.js?v=4.03"></script>
+    <script src="src/route-editor.js?v=4.92"></script>
+    <script src="src/navigation.js?v=4.92"></script>
+    <script src="src/calibration.js?v=4.92"></script>
+    <script src="src/approach-nav.js?v=4.51"></script>
+    <script src="src/firebase-fleet.js?v=4.92"></script>
+    <script src="src/fleet-board.js?v=4.58"></script>
+    <script src="src/shared-pins.js?v=4.47"></script>
+    <script src="src/firebase-auth.js?v=4.92"></script>
+    <script src="src/ai-settings.js?v=4.92"></script>
+    <script src="src/furniture-osrm.js?v=4.92"></script>
+    <script src="src/bgm-player.js?v=4.92"></script>
+    <script src="src/speed-cameras.js?v=4.30"></script>
+    <script src="src/fleet-radio-ptt.js?v=4.30"></script>
+    <script src="src/main.js?v=4.60"></script>
+</body>
+</html>

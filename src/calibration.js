@@ -274,7 +274,7 @@
             ? `<div class="text-amber-700 font-bold">⚠️ ${result.replaceSegments.length} 段連續大偏移（&gt;25m，疑似長期改道），已標示為建議替換區段，未自動拉正，請人工確認。</div>` : '';
         const modal = document.createElement('div');
         modal.id = 'calibrationPreviewModal';
-        modal.className = 'fixed inset-x-3 bottom-3 z-[9999] bg-white rounded-2xl shadow-2xl border-2 border-emerald-300 p-4 text-sm';
+        modal.className = 'pointer-events-auto fixed inset-x-3 bottom-3 z-[9999] bg-white rounded-2xl shadow-2xl border-2 border-emerald-300 p-4 text-sm';
         modal.innerHTML = `
             <div class="font-black text-base mb-1">✨ 共識校準預覽（已蒐集 ${result.stats.trips} 趟）</div>
             <div class="text-gray-600 mb-1">灰色虛線＝舊路線，綠色＝共識修正線。共 ${result.stats.shiftedCount} 個節點一致偏移 3~25m 將平滑拉正，最大偏移 ${result.stats.maxShiftM}m。音樂點、提醒、照片、停靠排程全部保留。</div>
@@ -324,7 +324,7 @@
                 if (!host || document.getElementById('calibrationCheckBtn')) return;
                 const btn = document.createElement('button');
                 btn.id = 'calibrationCheckBtn';
-                btn.className = 'absolute -top-11 left-1/2 -translate-x-1/2 bg-emerald-600 text-white text-xs font-black px-3 py-2 rounded-full shadow-lg active:scale-95 whitespace-nowrap z-[9998]';
+                btn.className = 'pointer-events-auto absolute -top-11 left-1/2 -translate-x-1/2 bg-emerald-600 text-white text-xs font-black px-3 py-2 rounded-full shadow-lg active:scale-95 whitespace-nowrap z-[9998]';
                 btn.textContent = `✨ 可校準（已蒐集 ${samples.length} 趟）`;
                 btn.onclick = () => openPreview(route, routeIdx, samples);
                 host.appendChild(btn);

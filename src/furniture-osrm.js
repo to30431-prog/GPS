@@ -326,7 +326,7 @@ function updateFurniturePanelUI() {
             if (manualConnectText) manualConnectText.textContent = `✅ 完成手拉 (${furnitureManualSelectedPinIndices.length}/${pinsCount})`;
         } else {
             manualConnectBtn.className = 'bg-orange-600/95 hover:bg-orange-700 backdrop-blur text-white font-extrabold py-1.5 px-2.5 rounded-xl text-[11px] shadow-md border border-orange-300/80 active:scale-95 transition-all flex items-center gap-1 disabled:opacity-45 whitespace-nowrap';
-            if (manualConnectText) manualConnectText.textContent = '✍️ 手動拉線串';
+            if (manualConnectText) manualConnectText.textContent = (isFurnitureModeActive && isCommunityModeVariant()) ? '✍️ 手動排' : '✍️ 手動拉線串';
         }
     }
 
@@ -345,6 +345,22 @@ function updateFurniturePanelUI() {
     if (templatesBtn) {
         templatesBtn.classList.toggle('hidden', !isCommunity);
         templatesBtn.classList.toggle('flex', isCommunity);
+    }
+    // v4.98：按鈕名稱只在社區模式改（循序排／智慧排／手動排三顆同一排），家具模式維持原名原排版
+    const autoConnectText = document.getElementById('furnitureAutoConnectBtnText');
+    if (autoConnectText) autoConnectText.textContent = isCommunity ? '🤖 循序排' : '🤖 自動沿路串（OSRM）';
+    const smartSortText = document.getElementById('furnitureSmartSortBtnText');
+    if (smartSortText) smartSortText.textContent = isCommunity ? '⚡ 智慧排' : '⚡ 順排';
+    if (manualConnectBtn) {
+        manualConnectBtn.style.flexBasis = isCommunity ? '' : '100%';
+        manualConnectBtn.style.width = isCommunity ? '' : 'fit-content';
+        if (manualConnectBtn.parentElement) manualConnectBtn.parentElement.style.flexWrap = isCommunity ? 'nowrap' : 'wrap';
+    }
+    // v4.98：社區模式拿掉 AI 派工，範本按鈕佔原位；家具模式保留 AI 派工
+    const aiDispatchBtn = document.getElementById('btnOpenAiDispatchModal');
+    if (aiDispatchBtn) {
+        aiDispatchBtn.classList.toggle('hidden', isCommunity);
+        aiDispatchBtn.classList.toggle('flex', !isCommunity);
     }
     const saveLibraryBtn = document.getElementById('btnSaveCommunityRouteToLibrary');
     if (saveLibraryBtn) {
@@ -1925,7 +1941,7 @@ function startFurnitureManualConnectMode() {
     isFurnitureDrawingStroke = false;
 
     furnitureActiveData.routeCoords = [];
-    showFurnitureToast('✍️ 手動拉線串：請依序點選插針（A ➔ B ➔ C），將自動依附道路最短路徑繪製');
+    showFurnitureToast(isCommunityModeVariant() ? '✍️ 手動排：請依序點選插針（A ➔ B ➔ C），將自動依附道路最短路徑繪製' : '✍️ 手動拉線串：請依序點選插針（A ➔ B ➔ C），將自動依附道路最短路徑繪製');
     renderAllFurnitureMapElements();
 }
 
@@ -2074,7 +2090,7 @@ function handleFurnitureManualClickPoint(lng, lat) {
 document.getElementById('btnFurnitureManualConnect')?.addEventListener('click', () => {
     if (isFurnitureManualConnecting) {
         stopFurnitureManualConnectMode(true);
-        showFurnitureToast('✅ 已完成手動拉線串聯並同步雲端');
+        showFurnitureToast(isCommunityModeVariant() ? '✅ 已完成手動排串聯並同步雲端' : '✅ 已完成手動拉線串聯並同步雲端');
     } else {
         startFurnitureManualConnectMode();
     }
@@ -2177,7 +2193,7 @@ document.getElementById('btnFurnitureStartFollowNav')?.addEventListener('click',
     }
     const syntheticRoute = buildSyntheticRouteFromActiveFurniture();
     if (!syntheticRoute) {
-        showFurnitureToast('⚠️ 請先透過「自動沿路串」或「手動拉線串」建立家具路線');
+        showFurnitureToast(isCommunityModeVariant() ? '⚠️ 請先透過「循序排」「智慧排」或「手動排」建立路線' : '⚠️ 請先透過「自動沿路串」或「手動拉線串」建立家具路線');
         return;
     }
     closeFurniturePinPopup();
@@ -2193,7 +2209,7 @@ document.getElementById('btnFurnitureStartReplay')?.addEventListener('click', ()
     }
     const syntheticRoute = buildSyntheticRouteFromActiveFurniture();
     if (!syntheticRoute) {
-        showFurnitureToast('⚠️ 請先透過「自動沿路串」或「手動拉線串」建立家具路線');
+        showFurnitureToast(isCommunityModeVariant() ? '⚠️ 請先透過「循序排」「智慧排」或「手動排」建立路線' : '⚠️ 請先透過「自動沿路串」或「手動拉線串」建立家具路線');
         return;
     }
     closeFurniturePinPopup();
@@ -3174,6 +3190,7 @@ function syncAdminFurnitureEntryButtonUI() {
     }
 }
 
+let communityPrevBuildingPinsVisible = null; // v4.98：進社區模式前的社區名稱開關狀態，離開時恢復
 function setFurnitureModeActive(enable, options = {}) {
     const furnitureUI = document.getElementById('furnitureModeUI');
     const furnitureLeftConnectControls = document.getElementById('furnitureLeftConnectControls');
@@ -3202,6 +3219,13 @@ function setFurnitureModeActive(enable, options = {}) {
         window.isFurnitureModeActive = true;
         if (isCommunityModeVariant()) {
             isFurnitureSharedDataLoaded = false;
+            // v4.98：社區模式預設打開社區名稱（原本關的，離開社區模式恢復關閉）
+            communityPrevBuildingPinsVisible = (window.BuildingPinManager && typeof window.BuildingPinManager.isVisible === 'function')
+                ? Boolean(window.BuildingPinManager.isVisible())
+                : (localStorage.getItem('yingge_show_building_pins_v1') !== 'false');
+            if (window.BuildingPinManager && typeof window.BuildingPinManager.setVisibleTemporary === 'function') {
+                window.BuildingPinManager.setVisibleTemporary(true);
+            }
             // 社區模式載入個人本機資料（與家具共享資料完全分開）
             furnitureActiveData = loadLocalFurnitureBackup('community', currentFurnitureDateStr)
                 || { pins: [], routeCoords: [], distanceKm: '0.00', updatedAt: 0, author: '' };
@@ -3315,6 +3339,12 @@ function setFurnitureModeActive(enable, options = {}) {
 
         // 3. 家具模式暫存插針收起／清空；社區模式完全跳過清空，個人插針與路線保留在本機，下次進來還在
         if (isCommunityModeVariant() && furnitureActiveData) {
+            // v4.98：離開社區模式，社區名稱開關恢復進來前的狀態
+            if (communityPrevBuildingPinsVisible !== null
+                && window.BuildingPinManager && typeof window.BuildingPinManager.setVisibleTemporary === 'function') {
+                window.BuildingPinManager.setVisibleTemporary(communityPrevBuildingPinsVisible);
+            }
+            communityPrevBuildingPinsVisible = null;
             saveLocalFurnitureBackup('community', furnitureActiveData, currentFurnitureDateStr);
             furnitureActiveData = { pins: [], routeCoords: [], distanceKm: '0.00', updatedAt: 0, author: '' };
             furnitureModeVariant = 'furniture';

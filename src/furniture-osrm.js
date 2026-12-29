@@ -12,6 +12,23 @@
 // ==========================================
 let isFurnitureModeActive = false;
 window.isFurnitureModeActive = false;
+// 模式分流（v4.96）：'furniture'＝開發者模式內的家具模式（全隊共享插針）；'community'＝右上角公開的社區模式（個人插針，只存本機）
+let furnitureModeVariant = 'furniture';
+window.furnitureModeVariant = furnitureModeVariant;
+function isCommunityModeVariant() { return furnitureModeVariant === 'community'; }
+// 非同步防串資料（v4.96 紅燈修復）：每次進出／直切模式都換 generation。
+// async 開始時捕捉 context，完成寫入／存檔／上傳後處理／render 前先確認仍是同一代，
+// 若使用者已切換模式就丟棄舊回應，避免共享針寫進社區 key、或社區路線被上傳共享。
+let furnitureModeGeneration = 0;
+// 目前記憶體中的家具資料是否已確認載入雲端共享版；未載入前禁止 PUT，避免空／舊資料覆寫全隊空間
+let isFurnitureSharedDataLoaded = false;
+let furnitureFetchQueued = false;
+function captureFurnitureModeContext() {
+    return { generation: furnitureModeGeneration, variant: furnitureModeVariant, dateStr: currentFurnitureDateStr };
+}
+function isFurnitureModeContextCurrent(ctx) {
+    return Boolean(ctx) && ctx.generation === furnitureModeGeneration && ctx.variant === furnitureModeVariant;
+}
 
 function getTodayDateString() {
     const now = new Date();
@@ -56,26 +73,72 @@ let woodSupportAlertCycleIdx = 0;
 // 記錄切換進家具模式前的一般收運介面與路線圖層快照，以便切回時 100% 完整還原
 let normalModeRestoreSnapshot = null;
 
-function getLocalFurnitureStorageKey(dateStr = currentFurnitureDateStr) {
-    return `yingge_furniture_active_${dateStr}`;
+function getLocalFurnitureStorageKey(dateStr = currentFurnitureDateStr, variant = furnitureModeVariant) {
+    // 社區個人針跨日保留（使用者定案）：不帶日期的固定 key；家具共享仍以日期分空間
+    return variant === 'community'
+        ? 'yingge_community_active'
+        : `yingge_furniture_active_${dateStr}`;
 }
 
-function saveLocalFurnitureBackup() {
+function saveLocalFurnitureBackup(variant = furnitureModeVariant, data = furnitureActiveData, dateStr = currentFurnitureDateStr) {
     try {
         localStorage.setItem(
-            getLocalFurnitureStorageKey(currentFurnitureDateStr),
-            JSON.stringify(furnitureActiveData)
+            getLocalFurnitureStorageKey(dateStr, variant),
+            JSON.stringify(data)
         );
     } catch (e) {}
 }
 
-function loadLocalFurnitureBackup() {
+function loadLocalFurnitureBackup(variant = furnitureModeVariant, dateStr = currentFurnitureDateStr) {
     try {
-        const raw = localStorage.getItem(getLocalFurnitureStorageKey(currentFurnitureDateStr));
+        let raw = localStorage.getItem(getLocalFurnitureStorageKey(dateStr, variant));
+        if (raw === null && variant === 'community') {
+            // 舊版帶日期 key 遷移：由新到舊找第一份可解析且有針／路線的，
+            // 空資料或 JSON 壞掉的跳過，不讓空的吃掉較舊的針；新 key 已存在（含已清空）絕不從舊 key 復活
+            const datedKeys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && /^yingge_community_active_\d{4}-\d{2}-\d{2}$/.test(k)) datedKeys.push(k);
+            }
+            datedKeys.sort().reverse();
+            for (const k of datedKeys) {
+                try {
+                    const candidateRaw = localStorage.getItem(k);
+                    const candidate = candidateRaw ? JSON.parse(candidateRaw) : null;
+                    const hasData = candidate && typeof candidate === 'object'
+                        && ((Array.isArray(candidate.pins) && candidate.pins.length > 0)
+                            || (Array.isArray(candidate.routeCoords) && candidate.routeCoords.length > 0));
+                    if (hasData) {
+                        raw = candidateRaw;
+                        break;
+                    }
+                } catch (e) {}
+            }
+            let migrationPersisted = !raw;
+            if (raw) {
+                try {
+                    localStorage.setItem(getLocalFurnitureStorageKey(dateStr, variant), raw);
+                    migrationPersisted = true;
+                } catch (e) {
+                    // 寫入失敗（容量滿等）：保留舊 key，下次 load 再遷移，絕不先刪
+                    showFurnitureToast('⚠️ 本機儲存空間不足，社區針先保留在舊資料，下次再遷移');
+                }
+            }
+            if (migrationPersisted) {
+                datedKeys.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+            }
+        }
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-            return normalizeFurniturePayload(parsed);
+            const normalized = normalizeFurniturePayload(parsed);
+            if (variant === 'community') {
+                normalized.pins.forEach(pin => {
+                    pin.needsWoodTruckSupport = false;
+                    pin.collected = false;
+                });
+            }
+            return normalized;
         }
     } catch (e) {}
     return null;
@@ -173,6 +236,8 @@ function clearFurnitureSearchPreviewMarker() {
 // 收集當日所有未處理的「🔥 需垃圾車支援（純木頭）」點位
 function getActiveWoodSupportPinsList() {
     const list = [];
+    // 純木頭支援提醒只認家具共享資料；社區模式的個人針絕不進一般模式支援提醒
+    if (isFurnitureModeActive && isCommunityModeVariant()) return list;
     if (!furnitureActiveData || !Array.isArray(furnitureActiveData.pins)) return list;
     furnitureActiveData.pins.forEach((pin, idx) => {
         if (pin && pin.needsWoodTruckSupport && !pin.collected) {
@@ -274,6 +339,19 @@ function updateFurniturePanelUI() {
         }
     }
 
+    // 社區模式專屬：範本按鈕常駐、「存路線庫」在串好路線後出現
+    const isCommunity = isFurnitureModeActive && isCommunityModeVariant();
+    const templatesBtn = document.getElementById('btnCommunityTemplates');
+    if (templatesBtn) {
+        templatesBtn.classList.toggle('hidden', !isCommunity);
+        templatesBtn.classList.toggle('flex', isCommunity);
+    }
+    const saveLibraryBtn = document.getElementById('btnSaveCommunityRouteToLibrary');
+    if (saveLibraryBtn) {
+        saveLibraryBtn.classList.toggle('hidden', !isCommunity);
+        saveLibraryBtn.classList.toggle('flex', isCommunity);
+    }
+
     updateWoodSupportTopLeftAlertUI();
 }
 
@@ -281,9 +359,11 @@ function updateFurniturePanelUI() {
 async function refreshFurnitureRouteAfterPinDragged() {
     if (!Array.isArray(furnitureActiveData.routeCoords) || furnitureActiveData.routeCoords.length < 2) return;
     if (!Array.isArray(furnitureActiveData.pins) || furnitureActiveData.pins.length < 1) return;
+    const modeCtx = captureFurnitureModeContext();
 
     try {
         const origin = await resolveVehicleOriginForFurnitureOsrm();
+        if (!isFurnitureModeContextCurrent(modeCtx)) return;
         const waypoints = [];
         const p0 = furnitureActiveData.pins[0];
         const distOriginToFirstM = getDistanceKm(origin.lng, origin.lat, p0.lng, p0.lat) * 1000;
@@ -296,6 +376,7 @@ async function refreshFurnitureRouteAfterPinDragged() {
 
         if (waypoints.length >= 2) {
             const updatedCoords = await fetchOsrmMultiWaypointRoute(waypoints, origin.heading);
+            if (!isFurnitureModeContextCurrent(modeCtx)) return;
             if (Array.isArray(updatedCoords) && updatedCoords.length >= 2) {
                 furnitureActiveData.routeCoords = updatedCoords;
                 furnitureActiveData.distanceKm = computeCoordsDistanceKm(updatedCoords);
@@ -373,8 +454,9 @@ function renderAllFurnitureMapElements() {
 }
 
 function createFurniturePinDomMarker(pin, pinIdx) {
-    const isUrgentWood = Boolean(pin.needsWoodTruckSupport && !pin.collected);
-    const isCollected = Boolean(pin.collected);
+    const isCommunity = isFurnitureModeActive && isCommunityModeVariant();
+    const isUrgentWood = !isCommunity && Boolean(pin.needsWoodTruckSupport && !pin.collected);
+    const isCollected = !isCommunity && Boolean(pin.collected);
     const pinNumber = pinIdx + 1;
 
     // 外層 wrapper 嚴禁設 CSS transform
@@ -595,7 +677,8 @@ function openFurniturePinActionPopup(pinIdx) {
     const pin = furnitureActiveData?.pins?.[pinIdx];
     if (!pin) return;
 
-    const isUrgentWood = Boolean(pin.needsWoodTruckSupport && !pin.collected);
+    const isCommunity = isFurnitureModeActive && isCommunityModeVariant();
+    const isUrgentWood = !isCommunity && Boolean(pin.needsWoodTruckSupport && !pin.collected);
     const pinNumber = pinIdx + 1;
 
     const wrapper = document.createElement('div');
@@ -610,8 +693,8 @@ function openFurniturePinActionPopup(pinIdx) {
     headerRow.className = 'flex items-center justify-between gap-2 pb-1.5 border-b border-gray-100';
     headerRow.innerHTML = `
         <div class="flex items-center gap-1.5 min-w-0">
-            <span class="bg-violet-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full whitespace-nowrap">家具點位 #${pinNumber}</span>
-            ${isUrgentWood ? '<span class="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap">🔥 待垃圾車支援</span>' : (pin.collected ? '<span class="bg-emerald-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap">✅ 已收運</span>' : '')}
+            <span class="bg-violet-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full whitespace-nowrap">${isCommunity ? '社區' : '家具'}點位 #${pinNumber}</span>
+            ${!isCommunity && isUrgentWood ? '<span class="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap">🔥 待垃圾車支援</span>' : (!isCommunity && pin.collected ? '<span class="bg-emerald-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap">✅ 已收運</span>' : '')}
         </div>
     `;
     const closeBtn = document.createElement('button');
@@ -624,13 +707,13 @@ function openFurniturePinActionPopup(pinIdx) {
 
     const addrDiv = document.createElement('div');
     addrDiv.className = 'text-xs font-extrabold text-gray-800 mt-1.5 break-words leading-snug';
-    addrDiv.textContent = pin.label || `大型家具點位 #${pinNumber}`;
+    addrDiv.textContent = pin.label || `${isCommunity ? '社區' : '大型家具'}點位 #${pinNumber}`;
     card.appendChild(addrDiv);
 
     const noteInput = document.createElement('input');
     noteInput.type = 'text';
     noteInput.value = pin.note || '';
-    noteInput.placeholder = '備註（如：純木衣櫃3件、巷口電線桿旁）...';
+    noteInput.placeholder = isCommunity ? '備註...' : '備註（如：純木衣櫃3件、巷口電線桿旁）...';
     noteInput.className = 'mt-1.5 w-full bg-gray-50 border border-gray-200 focus:border-amber-500 rounded-xl px-2.5 py-1.5 text-xs font-bold text-gray-800 outline-none';
     noteInput.addEventListener('change', async () => {
         pin.note = noteInput.value.trim();
@@ -643,6 +726,8 @@ function openFurniturePinActionPopup(pinIdx) {
     const actionsCol = document.createElement('div');
     actionsCol.className = 'flex flex-col gap-1.5 mt-2.5 pt-2 border-t border-gray-100';
 
+    // 社區模式不需要垃圾車支援與已收運標記，兩顆按鈕只在家具模式顯示
+    if (!isCommunity) {
     // 按鈕 1：🔥 需垃圾車支援（純木頭）
     const woodBtn = document.createElement('button');
     woodBtn.type = 'button';
@@ -694,6 +779,7 @@ function openFurniturePinActionPopup(pinIdx) {
         await syncActiveFurnitureToFirebase(true);
     };
     actionsCol.appendChild(collectedBtn);
+    }
 
     // 底部列：Google 導航 ＋ 刪除此針
     const bottomRow = document.createElement('div');
@@ -758,9 +844,9 @@ function addFurniturePinToWorkspace(lng, lat, labelText = '', options = {}) {
         id: `fpin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         lng: cleanLng,
         lat: cleanLat,
-        label: labelText ? String(labelText).trim() : `家具點位 #${nextNum}`,
+        label: labelText ? String(labelText).trim() : `${isCommunityModeVariant() ? '社區' : '家具'}點位 #${nextNum}`,
         note: options.note ? String(options.note).trim() : '',
-        needsWoodTruckSupport: Boolean(options.needsWoodTruckSupport),
+        needsWoodTruckSupport: !isCommunityModeVariant() && Boolean(options.needsWoodTruckSupport),
         collected: false,
         updatedAt: Date.now()
     });
@@ -1729,6 +1815,7 @@ async function executeFurnitureOsrmConnect(options = {}) {
     }
 
     isFurnitureOsrmBusy = true;
+    const modeCtx = captureFurnitureModeContext();
     const autoBtn = document.getElementById('btnFurnitureAutoOsrmConnect');
     const sortBtn = document.getElementById('btnFurnitureSmartSortConnect');
     const origAutoHtml = autoBtn ? autoBtn.innerHTML : '';
@@ -1747,6 +1834,7 @@ async function executeFurnitureOsrmConnect(options = {}) {
 
     try {
         const origin = await resolveVehicleOriginForFurnitureOsrm();
+        if (!isFurnitureModeContextCurrent(modeCtx)) return;
         const hasGpsOrigin = Boolean(
             origin &&
             typeof origin.lng === 'number' &&
@@ -1758,6 +1846,7 @@ async function executeFurnitureOsrmConnect(options = {}) {
         // 僅在使用者主動點擊「⚡ 順排」時才重新排列 furnitureActiveData.pins；未點擊時完全維持原本手動順序
         if (shouldSortNearestNeighbor && furnitureActiveData.pins.length >= 2) {
             sortResult = await sortFurniturePinsWithOsrmTable(furnitureActiveData.pins, origin);
+            if (!isFurnitureModeContextCurrent(modeCtx)) return;
             furnitureActiveData.pins = sortResult.sortedPins;
             renderAllFurnitureMapElements();
         }
@@ -1778,6 +1867,7 @@ async function executeFurnitureOsrmConnect(options = {}) {
         });
 
         const combinedCoords = await fetchOsrmMultiWaypointRoute(waypoints, origin.heading);
+        if (!isFurnitureModeContextCurrent(modeCtx)) return;
 
         furnitureActiveData.routeCoords = combinedCoords;
         furnitureActiveData.distanceKm = computeCoordsDistanceKm(combinedCoords);
@@ -1797,14 +1887,16 @@ async function executeFurnitureOsrmConnect(options = {}) {
         );
     } finally {
         isFurnitureOsrmBusy = false;
-        const hasPins = Array.isArray(furnitureActiveData.pins) && furnitureActiveData.pins.length >= 1;
-        if (autoBtn) {
-            autoBtn.innerHTML = origAutoHtml;
-            autoBtn.disabled = !hasPins;
-        }
-        if (sortBtn) {
-            sortBtn.innerHTML = origSortHtml;
-            sortBtn.disabled = !hasPins;
+        if (isFurnitureModeContextCurrent(modeCtx)) {
+            const hasPins = Array.isArray(furnitureActiveData.pins) && furnitureActiveData.pins.length >= 1;
+            if (autoBtn) {
+                autoBtn.innerHTML = origAutoHtml;
+                autoBtn.disabled = !hasPins;
+            }
+            if (sortBtn) {
+                sortBtn.innerHTML = origSortHtml;
+                sortBtn.disabled = !hasPins;
+            }
         }
     }
 }
@@ -1888,6 +1980,7 @@ async function handleManualConnectSnapToPin(targetIdx) {
     }
 
     const prevPin = furnitureActiveData.pins[prevIdx];
+    const modeCtx = captureFurnitureModeContext();
     isFurnitureManualRouting = true;
     showFurnitureToast(`🛣️ 正在依附道路串接 #${prevIdx + 1} ➔ #${targetIdx + 1}...`);
 
@@ -1904,8 +1997,8 @@ async function handleManualConnectSnapToPin(targetIdx) {
             }
         );
 
-        // 若等待 OSRM 回傳期間使用者已結束手動模式，安全中止不覆寫
-        if (!isFurnitureManualConnecting) return;
+        // 若等待 OSRM 回傳期間使用者已結束手動模式或切換模式，安全中止不覆寫
+        if (!isFurnitureManualConnecting || !isFurnitureModeContextCurrent(modeCtx)) return;
 
         if (typeof endHeading === 'number' && !isNaN(endHeading)) {
             furnitureManualRollingHeading = endHeading;
@@ -2011,20 +2104,29 @@ function buildSyntheticRouteFromActiveFurniture() {
             type: 'alert',
             lng: Number(pin.lng),
             lat: Number(pin.lat),
-            note: `第 ${idx + 1} 站家具清運點：${cleanAddr}${notePart}${woodPart}`,
+            // v4.96：社區模式播報只報站號＋社區名；家具模式維持原播報
+            note: isCommunityModeVariant()
+                ? `第 ${idx + 1} 站，${cleanAddr}`
+                : `第 ${idx + 1} 站家具清運點：${cleanAddr}${notePart}${woodPart}`,
             played: false,
             prePlayed: false
         };
     });
 
     const pinsCount = Array.isArray(furnitureActiveData.pins) ? furnitureActiveData.pins.length : 0;
+    const isCommunity = isCommunityModeVariant();
     return {
         id: `furniture_active_${currentFurnitureDateStr}`,
-        name: `家具清運路線（${pinsCount} 站 · ${furnitureActiveData.distanceKm || '0.00'} km）`,
+        name: isCommunity
+            ? `社區路線（${pinsCount} 站 · ${furnitureActiveData.distanceKm || '0.00'} km）`
+            : `家具清運路線（${pinsCount} 站 · ${furnitureActiveData.distanceKm || '0.00'} km）`,
         date: currentFurnitureDateStr,
         distance: furnitureActiveData.distanceKm || computeCoordsDistanceKm(furnitureActiveData.routeCoords),
-        timeStr: `${pinsCount} 站家具點位`,
-        author: furnitureActiveData.author || '家具清運隊員',
+        timeStr: isCommunity ? `${pinsCount} 站社區點位` : `${pinsCount} 站家具點位`,
+        author: furnitureActiveData.author
+            || localStorage.getItem('fleet_user_name')
+            || localStorage.getItem('yinggeRouteLastAuthor')
+            || (isCommunity ? '社區清運隊員' : '家具清運隊員'),
         points,
         events,
         callouts: []
@@ -2061,7 +2163,7 @@ function restoreFurnitureModeAfterNavOrReplay() {
     }
     const appStatusTitle = document.getElementById('appStatusTitle');
     if (appStatusTitle) {
-        appStatusTitle.innerText = '🛋️ 家具模式';
+        appStatusTitle.innerText = isCommunityModeVariant() ? '🏢 社區模式' : '🛋️ 家具模式';
     }
 
     document.getElementById('furnitureModeUI')?.classList.remove('hidden');
@@ -2101,6 +2203,196 @@ document.getElementById('btnFurnitureStartReplay')?.addEventListener('click', ()
     document.getElementById('startReplayBtn')?.click();
 });
 
+// ==========================================
+// 📂 社區範本＋💾 存一般路線庫（v4.96）
+// 範本：針＋路線存本機多條，載入回社區模式可改針重串。
+// 路線庫：串好的社區路線存進一般模式 savedRoutes，之後直接載入跑。
+// ==========================================
+const COMMUNITY_TEMPLATES_STORAGE_KEY = 'yingge_community_templates';
+
+function loadCommunityTemplates() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(COMMUNITY_TEMPLATES_STORAGE_KEY) || '[]');
+        return Array.isArray(parsed) ? parsed.filter(t => t && t.id && t.name) : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function persistCommunityTemplates(templates) {
+    try {
+        localStorage.setItem(COMMUNITY_TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function renderCommunityTemplateList() {
+    const listEl = document.getElementById('communityTemplateList');
+    if (!listEl) return;
+    const templates = loadCommunityTemplates();
+    listEl.innerHTML = '';
+    if (templates.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'text-xs font-bold text-gray-400 text-center py-4';
+        empty.textContent = '還沒有範本，先插針串好路線再存第一條。';
+        listEl.appendChild(empty);
+        return;
+    }
+    templates.forEach(tpl => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-2 bg-teal-50 border border-teal-200 rounded-2xl px-3 py-2.5';
+        const info = document.createElement('div');
+        info.className = 'flex-1 min-w-0';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'text-sm font-black text-gray-800 truncate';
+        nameEl.textContent = tpl.name;
+        const metaEl = document.createElement('div');
+        metaEl.className = 'text-[11px] font-bold text-gray-500';
+        const pinsCount = Array.isArray(tpl.pins) ? tpl.pins.length : 0;
+        metaEl.textContent = `${pinsCount} 站 · ${tpl.distanceKm || '0.00'} km`;
+        info.appendChild(nameEl);
+        info.appendChild(metaEl);
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'bg-teal-600 hover:bg-teal-700 text-white font-black text-xs px-3 py-2 rounded-xl active:scale-95 transition-all whitespace-nowrap';
+        loadBtn.textContent = '載入';
+        loadBtn.onclick = () => {
+            if ((furnitureActiveData?.pins?.length || 0) > 0
+                && !confirm(`載入範本「${tpl.name}」會取代目前社區模式的針與路線，確定嗎？`)) return;
+            if (isFurnitureManualConnecting) stopFurnitureManualConnectMode(false);
+            furnitureActiveData = normalizeFurniturePayload({
+                pins: JSON.parse(JSON.stringify(tpl.pins || [])),
+                routeCoords: JSON.parse(JSON.stringify(tpl.routeCoords || [])),
+                updatedAt: Date.now(),
+                author: furnitureActiveData?.author || ''
+            });
+            furnitureActiveData.pins.forEach(pin => {
+                pin.needsWoodTruckSupport = false;
+                pin.collected = false;
+            });
+            isLocalFurnitureDirty = false;
+            saveLocalFurnitureBackup('community', furnitureActiveData, currentFurnitureDateStr);
+            closeFurniturePinPopup();
+            document.getElementById('communityTemplateModal')?.classList.add('hidden');
+            renderAllFurnitureMapElements();
+            showFurnitureToast(`📂 已載入範本「${tpl.name}」`);
+        };
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'bg-white hover:bg-red-50 text-red-600 border border-red-200 font-black text-xs px-2.5 py-2 rounded-xl active:scale-95 transition-all whitespace-nowrap';
+        delBtn.textContent = '刪除';
+        delBtn.onclick = () => {
+            if (!confirm(`確定刪除範本「${tpl.name}」嗎？`)) return;
+            persistCommunityTemplates(loadCommunityTemplates().filter(t => t.id !== tpl.id));
+            renderCommunityTemplateList();
+        };
+        row.appendChild(info);
+        row.appendChild(loadBtn);
+        row.appendChild(delBtn);
+        listEl.appendChild(row);
+    });
+}
+
+document.getElementById('btnCommunityTemplates')?.addEventListener('click', () => {
+    renderCommunityTemplateList();
+    document.getElementById('communityTemplateModal')?.classList.remove('hidden');
+});
+
+document.getElementById('btnCloseCommunityTemplates')?.addEventListener('click', () => {
+    document.getElementById('communityTemplateModal')?.classList.add('hidden');
+});
+
+document.getElementById('btnSaveCommunityTemplate')?.addEventListener('click', () => {
+    if (!isCommunityModeVariant()) return;
+    const pinsCount = furnitureActiveData?.pins?.length || 0;
+    if (pinsCount === 0) {
+        showFurnitureToast('⚠️ 先插針再存範本');
+        return;
+    }
+    const defaultName = `社區範本（${pinsCount} 站 · ${furnitureActiveData.distanceKm || '0.00'} km）`;
+    const rawName = prompt('範本名稱（例如：垃圾、資收、廚餘）', defaultName);
+    if (rawName === null) return;
+    const name = String(rawName).trim() || defaultName;
+    const templates = loadCommunityTemplates();
+    const existingIdx = templates.findIndex(t => t.name === name);
+    const tpl = {
+        id: existingIdx >= 0 ? templates[existingIdx].id : `ctpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        pins: JSON.parse(JSON.stringify(furnitureActiveData.pins || [])),
+        routeCoords: JSON.parse(JSON.stringify(furnitureActiveData.routeCoords || [])),
+        distanceKm: furnitureActiveData.distanceKm || '0.00',
+        updatedAt: Date.now()
+    };
+    if (existingIdx >= 0) {
+        if (!confirm(`已有同名範本「${name}」，覆寫嗎？`)) return;
+        templates[existingIdx] = tpl;
+    } else {
+        templates.unshift(tpl);
+    }
+    if (!persistCommunityTemplates(templates)) {
+        showFurnitureToast('⚠️ 本機儲存空間不足，範本沒存成功');
+        return;
+    }
+    renderCommunityTemplateList();
+    showFurnitureToast(`💾 已存範本「${name}」`);
+});
+
+document.getElementById('btnSaveCommunityRouteToLibrary')?.addEventListener('click', () => {
+    if (!isCommunityModeVariant()) return;
+    const syntheticRoute = buildSyntheticRouteFromActiveFurniture();
+    if (!syntheticRoute) {
+        showFurnitureToast('⚠️ 請先串好社區路線再存路線庫');
+        return;
+    }
+    const rawName = prompt('存到一般模式路線庫的名稱', syntheticRoute.name);
+    if (rawName === null) return;
+    const identity = generateUniqueRouteIdentity(savedRoutes);
+    // 播放時間依距離分配（假設均速 30 km/h），不用每點固定 1 秒
+    const totalDistKm = parseFloat(syntheticRoute.distance) || 0;
+    const totalDurationMs = Math.max(60000, (totalDistKm / 30) * 3600000);
+    const startTime = Date.now();
+    let cumulativeKm = 0;
+    const timedPoints = syntheticRoute.points.map((pt, idx) => {
+        if (idx > 0) {
+            const prev = syntheticRoute.points[idx - 1];
+            cumulativeKm += getDistanceKm(prev.lng, prev.lat, pt.lng, pt.lat);
+        }
+        const ratio = totalDistKm > 0 ? Math.min(1, cumulativeKm / totalDistKm) : 0;
+        return { ...pt, time: startTime + Math.round(totalDurationMs * ratio) };
+    });
+    const durationMin = Math.max(1, Math.round(totalDurationMs / 60000));
+    const routeToSave = {
+        ...syntheticRoute,
+        id: identity.id,
+        originId: identity.originId,
+        routeId: identity.routeId,
+        name: resolveUniqueNewRouteName(String(rawName).trim() || syntheticRoute.name, savedRoutes, '社區路線'),
+        date: new Date().toLocaleDateString('zh-TW'),
+        distance: syntheticRoute.distance,
+        timeStr: `約 ${durationMin} 分鐘 · ${(furnitureActiveData.pins || []).length} 站社區點位`,
+        points: timedPoints,
+        events: syntheticRoute.events,
+        alerts: [],
+        warnings: [],
+        callouts: [],
+        brushStrokes: [],
+        customPins: [],
+        textLabels: [],
+        routeVersion: 1,
+        baseVersion: 1,
+        hasLocalEdit: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    };
+    savedRoutes.unshift(routeToSave);
+    // unshift 後原選中路線索引後移一格，修正避免回一般模式開錯路線
+    if (typeof selectedRouteIdx === 'number' && selectedRouteIdx >= 0) selectedRouteIdx += 1;
+    persistSavedRoutesToStorage();
+    showFurnitureToast(`💾 已存到路線庫「${routeToSave.name}」，回一般模式直接載入就好`);
+});
+
 // 撤銷上一支針與清空全部家具定位針按鈕
 document.getElementById('btnFurnitureUndoPin')?.addEventListener('click', () => {
     if (!Array.isArray(furnitureActiveData.pins) || furnitureActiveData.pins.length === 0) return;
@@ -2121,7 +2413,7 @@ document.getElementById('btnFurnitureUndoPin')?.addEventListener('click', () => 
 
 document.getElementById('btnFurnitureClearPins')?.addEventListener('click', async () => {
     if (!furnitureActiveData) return;
-    if (!confirm('確定要清空今日的家具定位針與路線嗎？')) return;
+    if (!confirm(isCommunityModeVariant() ? '確定要清空你的社區定位針與路線嗎？' : '確定要清空今日的家具定位針與路線嗎？')) return;
     if (isFurnitureManualConnecting) stopFurnitureManualConnectMode(false);
     furnitureActiveData.pins = [];
     furnitureActiveData.routeCoords = [];
@@ -2131,11 +2423,12 @@ document.getElementById('btnFurnitureClearPins')?.addEventListener('click', asyn
     saveLocalFurnitureBackup();
     renderAllFurnitureMapElements();
     await syncActiveFurnitureToFirebase(false);
-    showFurnitureToast('🗑️ 已清空家具定位針與路線');
+    showFurnitureToast(isCommunityModeVariant() ? '🗑️ 已清空社區定位針與路線' : '🗑️ 已清空家具定位針與路線');
 });
 
 // ==========================================
-// ☁️ Firebase 當日家具單一共用作業空間雙向同步：furniture_collab/{YYYY-MM-DD}/active
+// ☁️ 家具模式（開發者）：Firebase 當日單一共用作業空間雙向同步 furniture_collab/{YYYY-MM-DD}/active
+// 🏢 社區模式（公開）：插針個人專屬，只存本機 localStorage，不上傳也不下載共用空間
 // ==========================================
 function getFurnitureActiveFirebaseUrl(dateStr = currentFurnitureDateStr) {
     return `${FIREBASE_BASE_URL}/furniture_collab/${dateStr}/active.json`;
@@ -2143,6 +2436,22 @@ function getFurnitureActiveFirebaseUrl(dateStr = currentFurnitureDateStr) {
 
 async function syncActiveFurnitureToFirebase(showToast = false) {
     if (!furnitureActiveData) return false;
+    const modeCtx = captureFurnitureModeContext();
+    if (modeCtx.variant === 'community') {
+        furnitureActiveData.updatedAt = Date.now();
+        furnitureActiveData.distanceKm = computeCoordsDistanceKm(furnitureActiveData.routeCoords);
+        isLocalFurnitureDirty = false;
+        saveLocalFurnitureBackup('community', furnitureActiveData, modeCtx.dateStr);
+        updateWoodSupportTopLeftAlertUI();
+        if (showToast) showFurnitureToast('📍 已保存在本機（個人專屬）');
+        return true;
+    }
+    if (!isFurnitureSharedDataLoaded) {
+        isLocalFurnitureDirty = true;
+        fetchAndSyncTodayFurnitureCollab();
+        if (showToast) showFurnitureToast('⏳ 家具共享資料載入中，載入完成後自動同步');
+        return false;
+    }
     const authorName = localStorage.getItem('fleet_user_name') || localStorage.getItem('yinggeRouteLastAuthor') || '家具清運隊員';
     const payload = {
         author: authorName,
@@ -2151,29 +2460,24 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
         pins: furnitureActiveData.pins || [],
         routeCoords: furnitureActiveData.routeCoords || []
     };
-
     try {
-        const res = await fetchWithTimeout(`${getFurnitureActiveFirebaseUrl(currentFurnitureDateStr)}?print=silent`, {
+        const res = await fetchWithTimeout(`${getFurnitureActiveFirebaseUrl(modeCtx.dateStr)}?print=silent`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         }, 5000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
+        // 上傳的是開始當下的家具快照；若期間已切模式，不再碰目前模式的資料／本機 key
+        if (!isFurnitureModeContextCurrent(modeCtx)) return true;
         furnitureActiveData.updatedAt = payload.updatedAt;
         furnitureActiveData.author = authorName;
         isLocalFurnitureDirty = false;
-        saveLocalFurnitureBackup();
+        saveLocalFurnitureBackup('furniture', furnitureActiveData, modeCtx.dateStr);
         updateWoodSupportTopLeftAlertUI();
-
-        if (showToast) {
-            showFurnitureToast('☁️ 已同步家具定位針與路線至全車隊');
-        }
+        if (showToast) showFurnitureToast('☁️ 已同步家具定位針與路線至全車隊');
         return true;
     } catch (e) {
-        if (showToast) {
-            showFurnitureToast('⚠️ 網路訊號不佳，已先自動保存在本機');
-        }
+        if (showToast && isFurnitureModeContextCurrent(modeCtx)) showFurnitureToast('⚠️ 網路訊號不佳，已先自動保存在本機');
         return false;
     }
 }
@@ -2181,48 +2485,86 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
 let isFetchingFurnitureCloud = false;
 let furnitureCollabBlockedUntil = 0;
 async function fetchAndSyncTodayFurnitureCollab() {
-    if (isFetchingFurnitureCloud || !navigator.onLine) return;
+    const todayStr = getTodayDateString();
+    if (todayStr !== currentFurnitureDateStr) {
+        if (isFurnitureModeActive && isCommunityModeVariant()) {
+            // 社區針跨日保留：只換日期標記，針與路線原地保留
+            saveLocalFurnitureBackup('community', furnitureActiveData, currentFurnitureDateStr);
+            currentFurnitureDateStr = todayStr;
+        } else {
+            currentFurnitureDateStr = todayStr;
+            furnitureActiveData = { pins: [], routeCoords: [], distanceKm: '0.00', updatedAt: 0, author: '' };
+            isLocalFurnitureDirty = false;
+            isFurnitureSharedDataLoaded = false;
+            furnitureModeGeneration++;
+        }
+    }
+    const modeCtx = captureFurnitureModeContext();
+    // 社區模式：只讀本機個人備份，絕不下載共用針
+    if (isFurnitureModeActive && isCommunityModeVariant()) {
+        if ((furnitureActiveData?.pins?.length || 0) === 0) {
+            const backup = loadLocalFurnitureBackup('community', modeCtx.dateStr);
+            if (backup && backup.pins.length > 0) {
+                furnitureActiveData = backup;
+                renderAllFurnitureMapElements();
+                return;
+            }
+        }
+        updateWoodSupportTopLeftAlertUI();
+        return;
+    }
+    if (isFetchingFurnitureCloud) {
+        // 已有 GET 在飛（例如社區 exit 的重抓）：排隊，舊回應丟棄後立即重跑，不等定時 fetch
+        furnitureFetchQueued = true;
+        return;
+    }
+    if (!navigator.onLine) return;
     if (document.visibilityState === 'hidden') return;
     if (Date.now() < furnitureCollabBlockedUntil) return;
     isFetchingFurnitureCloud = true;
-
-    const todayStr = getTodayDateString();
-    if (todayStr !== currentFurnitureDateStr) {
-        currentFurnitureDateStr = todayStr;
-        furnitureActiveData = {
-            pins: [],
-            routeCoords: [],
-            distanceKm: '0.00',
-            updatedAt: 0,
-            author: ''
-        };
-        isLocalFurnitureDirty = false;
-    }
-
+    let fetchDiscarded = false;
     try {
-        if (isFurnitureModeActive && isLocalFurnitureDirty) {
-            return;
-        }
-        const res = await fetchWithTimeout(getFurnitureActiveFirebaseUrl(currentFurnitureDateStr), { cache: 'no-store' }, 5000);
+        if (isFurnitureModeActive && isLocalFurnitureDirty && isFurnitureSharedDataLoaded) return;
+        const res = await fetchWithTimeout(getFurnitureActiveFirebaseUrl(modeCtx.dateStr), { cache: 'no-store' }, 5000);
+        // GET 期間若已切換模式，共享回應直接丟棄，絕不寫進社區資料／key；finally 會視需要重跑
+        if (!isFurnitureModeContextCurrent(modeCtx)) { fetchDiscarded = true; return; }
         if (res.status === 401 || res.status === 403 || res.status === 423 || res.status === 429) {
-            // 遇權限不足或鎖定立即熔斷 10 分鐘，杜絕 Permission Denied 死迴圈
             furnitureCollabBlockedUntil = Date.now() + 10 * 60 * 1000;
             return;
         }
         if (!res.ok) return;
         const rawActive = await res.json();
-
+        if (!isFurnitureModeContextCurrent(modeCtx)) { fetchDiscarded = true; return; }
         let hasAnyChange = false;
+        let mergedLocalEdits = false;
         if (rawActive && typeof rawActive === 'object') {
             const normalized = normalizeFurniturePayload(rawActive);
-            const curUpdated = furnitureActiveData?.updatedAt || 0;
-            if (normalized.updatedAt !== curUpdated || JSON.stringify(normalized.pins) !== JSON.stringify(furnitureActiveData?.pins)) {
-                furnitureActiveData = normalized;
-                saveLocalFurnitureBackup();
+            if (!isFurnitureSharedDataLoaded && isLocalFurnitureDirty && (furnitureActiveData?.pins?.length || 0) > 0) {
+                // 載入完成前就插的針：保留本機新針併入雲端版，路線以不完整資料算的先丟棄，避免覆寫全隊
+                const cloudIds = new Set(normalized.pins.map(pin => pin.id));
+                const localOnlyPins = furnitureActiveData.pins.filter(pin => pin && !cloudIds.has(pin.id));
+                furnitureActiveData = {
+                    ...normalized,
+                    pins: [...normalized.pins, ...localOnlyPins],
+                    routeCoords: [],
+                    distanceKm: '0.00'
+                };
+                mergedLocalEdits = localOnlyPins.length > 0;
                 hasAnyChange = true;
+            } else {
+                const curUpdated = furnitureActiveData?.updatedAt || 0;
+                if (normalized.updatedAt !== curUpdated || JSON.stringify(normalized.pins) !== JSON.stringify(furnitureActiveData?.pins)) {
+                    furnitureActiveData = normalized;
+                    hasAnyChange = true;
+                }
             }
+            saveLocalFurnitureBackup('furniture', furnitureActiveData, modeCtx.dateStr);
+        } else if (!isFurnitureSharedDataLoaded && isLocalFurnitureDirty && (furnitureActiveData?.pins?.length || 0) > 0) {
+            // 雲端確認為空、但載入期間已插針：保留本機針，載入完成後上傳
+            mergedLocalEdits = true;
+            hasAnyChange = true;
         } else {
-            const localBackup = loadLocalFurnitureBackup();
+            const localBackup = loadLocalFurnitureBackup('furniture', modeCtx.dateStr);
             if (localBackup && (furnitureActiveData?.pins?.length || 0) === 0 && localBackup.pins.length > 0) {
                 furnitureActiveData = localBackup;
                 hasAnyChange = true;
@@ -2231,20 +2573,25 @@ async function fetchAndSyncTodayFurnitureCollab() {
                 hasAnyChange = true;
             }
         }
-
-        if (hasAnyChange) {
-            renderAllFurnitureMapElements();
-        } else {
-            updateWoodSupportTopLeftAlertUI();
-        }
+        isFurnitureSharedDataLoaded = true;
+        if (hasAnyChange) renderAllFurnitureMapElements();
+        else updateWoodSupportTopLeftAlertUI();
+        if (mergedLocalEdits) syncActiveFurnitureToFirebase(false);
     } catch (e) {
+        if (!isFurnitureModeContextCurrent(modeCtx)) { fetchDiscarded = true; return; }
         if ((furnitureActiveData?.pins?.length || 0) === 0) {
-            const backup = loadLocalFurnitureBackup();
+            const backup = loadLocalFurnitureBackup('furniture', modeCtx.dateStr);
             if (backup) furnitureActiveData = backup;
         }
         updateWoodSupportTopLeftAlertUI();
     } finally {
         isFetchingFurnitureCloud = false;
+        const shouldRerunFetch = furnitureFetchQueued
+            || (fetchDiscarded && furnitureModeVariant === 'furniture');
+        furnitureFetchQueued = false;
+        if (shouldRerunFetch && !(isFurnitureModeActive && isCommunityModeVariant())) {
+            setTimeout(() => fetchAndSyncTodayFurnitureCollab(), 0);
+        }
     }
 }
 
@@ -2587,6 +2934,7 @@ function closeAiDispatchModal() {
             return;
         }
 
+        const modeCtx = captureFurnitureModeContext();
         const origBtnHtml = runBtn.innerHTML;
         runBtn.disabled = true;
         runBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>AI 正在整理地址並精準定位...</span>';
@@ -2620,6 +2968,7 @@ function closeAiDispatchModal() {
                     showProgressStatus(rotMsg, 'info');
                 }
             );
+            if (!isFurnitureModeContextCurrent(modeCtx)) return;
 
             if (!Array.isArray(parsedItems) || parsedItems.length === 0) {
                 showProgressStatus(
@@ -2644,11 +2993,12 @@ function closeAiDispatchModal() {
             let woodCount = 0;
 
             for (let i = 0; i < parsedItems.length; i++) {
+                if (!isFurnitureModeContextCurrent(modeCtx)) return;
                 const item = parsedItems[i];
                 const rawLabel = String(item.name || item.matchedCommunity || item.fullAddress || item.rawName || item.normalizedAddress || `派工點 #${i + 1}`).trim();
                 const fullAddrForGeocode = String(item.fullAddress || item.normalizedAddress || rawLabel).trim();
                 const noteText = String(item.note || '').trim();
-                const isWood = Boolean(
+                const isWood = modeCtx.variant !== 'community' && Boolean(
                     item.isPureWood ||
                     /純木|全木|木頭|垃圾車支援/.test(rawLabel) ||
                     /純木|全木|木頭|垃圾車支援/.test(noteText)
@@ -2726,8 +3076,10 @@ function closeAiDispatchModal() {
                 unresolvedItems.push(`${rawLabel}（查無鶯歌區對應社區或門牌座標）`);
             }
 
+            if (!isFurnitureModeContextCurrent(modeCtx)) return;
             renderAllFurnitureMapElements();
             await syncActiveFurnitureToFirebase(false);
+            if (!isFurnitureModeContextCurrent(modeCtx)) return;
             vibrate([40, 30, 50]);
 
             // 自動將地圖視野縮放涵蓋所有新插的定位針
@@ -2799,6 +3151,13 @@ function syncAdminFurnitureEntryButtonUI() {
     const adminLaunchBtn = document.getElementById('btnAdminLaunchFurnitureMode');
     const adminBtnIcon = document.getElementById('adminFurnitureBtnIcon');
     const adminBtnLabel = document.getElementById('adminFurnitureBtnLabel');
+    // 🏢 右上角「社區模式」公開切換按鈕狀態同步（啟用中加深色＋白圈標示）
+    const communityBtn = document.getElementById('btnCommunityModeToggle');
+    if (communityBtn) {
+        communityBtn.className = (isFurnitureModeActive && isCommunityModeVariant())
+            ? 'bg-orange-800 hover:bg-orange-900 text-white h-11 px-3 rounded-2xl shadow-lg border-2 border-white ring-2 ring-orange-300 font-black text-xs flex items-center gap-1 pointer-events-auto flex-shrink-0 active:scale-95 transition-all whitespace-nowrap'
+            : 'bg-orange-600 hover:bg-orange-700 text-white h-11 px-3 rounded-2xl shadow-lg border-2 border-white font-black text-xs flex items-center gap-1 pointer-events-auto flex-shrink-0 active:scale-95 transition-all whitespace-nowrap';
+    }
 
     if (isFurnitureModeActive) {
         if (adminLaunchBtn) {
@@ -2830,8 +3189,27 @@ function setFurnitureModeActive(enable, options = {}) {
     const appStatusTitle = document.getElementById('appStatusTitle');
 
     if (enable) {
+        const targetVariant = options.variant || furnitureModeVariant;
+        if (isFurnitureModeActive) {
+            if (targetVariant === furnitureModeVariant) return;
+            // 模式直切：先完整退出目前模式（社區先存個人針／家具照原邏輯收起暫存），再載入目標模式，絕不沿用同一份資料
+            setFurnitureModeActive(false, { clearTemporaryFurnitureState: true });
+        }
+        furnitureModeGeneration++;
+        furnitureModeVariant = targetVariant;
+        window.furnitureModeVariant = furnitureModeVariant;
         isFurnitureModeActive = true;
         window.isFurnitureModeActive = true;
+        if (isCommunityModeVariant()) {
+            isFurnitureSharedDataLoaded = false;
+            // 社區模式載入個人本機資料（與家具共享資料完全分開）
+            furnitureActiveData = loadLocalFurnitureBackup('community', currentFurnitureDateStr)
+                || { pins: [], routeCoords: [], distanceKm: '0.00', updatedAt: 0, author: '' };
+            isLocalFurnitureDirty = false;
+        } else {
+            // 每次進家具模式都等本次共享資料確認載入後才准 PUT，避免用舊資料覆寫全隊
+            isFurnitureSharedDataLoaded = false;
+        }
 
         normalModeRestoreSnapshot = {
             mainHidden: mainUI ? mainUI.classList.contains('hidden') : false,
@@ -2869,7 +3247,7 @@ function setFurnitureModeActive(enable, options = {}) {
         } catch (e) {}
 
         if (appStatusTitle) {
-            appStatusTitle.innerText = '🛋️ 家具模式';
+            appStatusTitle.innerText = isCommunityModeVariant() ? '🏢 社區模式' : '🛋️ 家具模式';
         }
         // 往下移至 top-16 (64px)，徹底避開頂部搜尋框與右側「✨ AI 派工」按鈕，確保手機窄螢幕絕不重疊遮擋
         if (topNavHeaderBar) {
@@ -2884,6 +3262,7 @@ function setFurnitureModeActive(enable, options = {}) {
         fetchAndSyncTodayFurnitureCollab();
         renderAllFurnitureMapElements();
     } else {
+        furnitureModeGeneration++;
         // 1. 自動結束家具模式的循跡導航或路線播放狀態
         if (window.isFurnitureNavOrReplayActive) {
             window.isFurnitureNavOrReplayActive = false;
@@ -2934,8 +3313,14 @@ function setFurnitureModeActive(enable, options = {}) {
         document.getElementById('btnQuickDropSearchPin')?.classList.add('hidden');
         document.getElementById('furnitureSearchResultsPanel')?.classList.add('hidden');
 
-        // 3. 將家具模式的暫存插針與未完成路線收起／清空
-        if (options.clearTemporaryFurnitureState && furnitureActiveData) {
+        // 3. 家具模式暫存插針收起／清空；社區模式完全跳過清空，個人插針與路線保留在本機，下次進來還在
+        if (isCommunityModeVariant() && furnitureActiveData) {
+            saveLocalFurnitureBackup('community', furnitureActiveData, currentFurnitureDateStr);
+            furnitureActiveData = { pins: [], routeCoords: [], distanceKm: '0.00', updatedAt: 0, author: '' };
+            furnitureModeVariant = 'furniture';
+            window.furnitureModeVariant = furnitureModeVariant;
+            fetchAndSyncTodayFurnitureCollab();
+        } else if (options.clearTemporaryFurnitureState && furnitureActiveData) {
             // 保留已標記「🔥 需垃圾車支援（純木頭）」且未收運的點位供一般垃圾車檢視，其餘暫存插針與未完成路線全部清空收起
             const keptWoodSupportPins = Array.isArray(furnitureActiveData.pins)
                 ? furnitureActiveData.pins.filter(p => p && p.needsWoodTruckSupport && !p.collected)
@@ -3005,12 +3390,24 @@ function setFurnitureModeActive(enable, options = {}) {
 document.getElementById('btnAdminLaunchFurnitureMode')?.addEventListener('click', (e) => {
     e.stopPropagation();
     document.getElementById('adminSettingsModal')?.classList.add('hidden');
-    if (isFurnitureModeActive) {
-        vibrate(30);
+    vibrate(30);
+    if (isFurnitureModeActive && !isCommunityModeVariant()) {
         setFurnitureModeActive(false, { clearTemporaryFurnitureState: true });
     } else {
-        vibrate(30);
-        setFurnitureModeActive(true);
+        // 社區模式中點此＝直切家具模式（先存個人針再載入共享資料）
+        setFurnitureModeActive(true, { variant: 'furniture' });
+    }
+});
+
+// 🏢 右上角「社區模式」公開切換按鈕（新增模式，個人插針；家具共享模式仍藏開發者模式）
+document.getElementById('btnCommunityModeToggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    vibrate(30);
+    if (isFurnitureModeActive && isCommunityModeVariant()) {
+        setFurnitureModeActive(false, { clearTemporaryFurnitureState: true });
+    } else {
+        // 家具模式中點此＝直切社區模式（先收起家具暫存再載入個人針）
+        setFurnitureModeActive(true, { variant: 'community' });
     }
 });
 

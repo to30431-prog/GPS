@@ -2937,10 +2937,12 @@ document.getElementById('startFollowBtn').onclick = async () => {
                     currentMatchIdx = nextMatchIdx;
                     currentTrackIndex = Math.max(currentTrackIndex, matchResult.origIdx);
 
-                    // 逐段實際經過驗證：只有車輛實際靠近（<= 35m）且順向通過的線段才標記為已通過 (1)
-                    if (visitedSegFlags && matchResult.distMeters <= FOLLOW_VISIT_RADIUS_METERS) {
+                    // 逐段實際經過驗證：凡在合理吸附半徑內（<= 45m）順向推進即標記通過，避免 35~45m 夾縫造成假漏段；
+                    // 非繞路重接（!didDetourReattach）時，中間段回補上限對齊單步視窗上限（maxSingleStepForwardM + 10），防止 GPS 延遲跳步誤報
+                    if (visitedSegFlags) {
                         markSegmentActuallyVisited(currentMatchIdx);
-                        if (!didDetourReattach && advanceM <= 45) {
+                        const normalBackfillMaxM = Math.max(45, maxSingleStepForwardM + 10);
+                        if (!didDetourReattach && advanceM <= normalBackfillMaxM) {
                             for (let k = prevMatchIdx; k <= currentMatchIdx; k++) {
                                 if (visitedSegFlags[k] === 0) markSegmentActuallyVisited(k);
                             }
@@ -2978,7 +2980,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
                         gapMeters += followMatchSegments[k].lenM;
                     } else {
                         if (gapMeters > FOLLOW_SKIP_WARN_MIN_METERS) {
-                            const gapKey = `${gapStartIdx}_${k}`;
+                            const gapKey = String(gapStartIdx);
                             if (!warnedSkipGapKeys.has(gapKey) && (nowGpsMs - lastSkipWarnTimeMs) > 20000) {
                                 warnedSkipGapKeys.add(gapKey);
                                 lastSkipWarnTimeMs = nowGpsMs;
@@ -2994,7 +2996,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
                     }
                 }
                 if (gapMeters > FOLLOW_SKIP_WARN_MIN_METERS && gapStartIdx !== -1) {
-                    const gapKey = `${gapStartIdx}_${currentMatchIdx}`;
+                    const gapKey = String(gapStartIdx);
                     if (!warnedSkipGapKeys.has(gapKey) && (nowGpsMs - lastSkipWarnTimeMs) > 20000) {
                         warnedSkipGapKeys.add(gapKey);
                         lastSkipWarnTimeMs = nowGpsMs;
@@ -3054,9 +3056,15 @@ document.getElementById('startFollowBtn').onclick = async () => {
                     if (lockedMatch) {
                         matchResult = lockedMatch;
                         if (lockedMatch.matchIdx >= currentMatchIdx && (lockedMatch.matchIdx - currentMatchIdx) <= 40) {
+                            const prevLockedMatchIdx = currentMatchIdx;
                             currentMatchIdx = lockedMatch.matchIdx;
                             currentTrackIndex = Math.max(currentTrackIndex, lockedMatch.origIdx);
                             window.activeFollowCurrentTrackIndex = currentTrackIndex;
+                            if (visitedSegFlags) {
+                                for (let k = prevLockedMatchIdx; k <= currentMatchIdx; k++) {
+                                    if (visitedSegFlags[k] === 0) markSegmentActuallyVisited(k);
+                                }
+                            }
                         }
                     }
                 }

@@ -362,7 +362,8 @@ function updateFurniturePanelUI() {
         if (isCommunity) {
             connectControls.style.position = 'fixed';
             connectControls.style.right = '8px';
-            connectControls.style.top = '58%';
+            connectControls.style.top = 'auto';
+            connectControls.style.bottom = '122px'; // v5.00：剛好在「存路線庫」那排上面
             connectControls.style.zIndex = '70';
             connectControls.style.marginTop = '0';
             if (manualConnectBtn && manualConnectBtn.parentElement) {
@@ -374,6 +375,7 @@ function updateFurniturePanelUI() {
             connectControls.style.position = '';
             connectControls.style.right = '';
             connectControls.style.top = '';
+            connectControls.style.bottom = '';
             connectControls.style.zIndex = '';
             connectControls.style.marginTop = '';
             if (manualConnectBtn && manualConnectBtn.parentElement) {

@@ -322,10 +322,10 @@ function updateFurniturePanelUI() {
     if (manualConnectBtn) {
         manualConnectBtn.disabled = (pinsCount < 2);
         if (isFurnitureManualConnecting) {
-            manualConnectBtn.className = 'bg-amber-500/95 hover:bg-amber-600 backdrop-blur text-white font-black py-2.5 px-3.5 rounded-2xl text-xs shadow-lg border border-amber-200 active:scale-95 transition-all flex items-center gap-1.5 ring-2 ring-amber-300 whitespace-nowrap';
+            manualConnectBtn.className = 'bg-amber-500/95 hover:bg-amber-600 backdrop-blur text-white font-black py-1.5 px-2.5 rounded-xl text-[11px] shadow-md border border-amber-200 active:scale-95 transition-all flex items-center gap-1 ring-2 ring-amber-300 whitespace-nowrap';
             if (manualConnectText) manualConnectText.textContent = `✅ 完成手拉 (${furnitureManualSelectedPinIndices.length}/${pinsCount})`;
         } else {
-            manualConnectBtn.className = 'bg-orange-600/95 hover:bg-orange-700 backdrop-blur text-white font-extrabold py-2.5 px-3.5 rounded-2xl text-xs shadow-lg border border-orange-300/80 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-45 whitespace-nowrap';
+            manualConnectBtn.className = 'bg-orange-600/95 hover:bg-orange-700 backdrop-blur text-white font-extrabold py-1.5 px-2.5 rounded-xl text-[11px] shadow-md border border-orange-300/80 active:scale-95 transition-all flex items-center gap-1 disabled:opacity-45 whitespace-nowrap';
             if (manualConnectText) manualConnectText.textContent = '✍️ 手動拉線串';
         }
     }
@@ -3151,12 +3151,12 @@ function syncAdminFurnitureEntryButtonUI() {
     const adminLaunchBtn = document.getElementById('btnAdminLaunchFurnitureMode');
     const adminBtnIcon = document.getElementById('adminFurnitureBtnIcon');
     const adminBtnLabel = document.getElementById('adminFurnitureBtnLabel');
-    // 🏢 右上角「社區模式」公開切換按鈕狀態同步（啟用中加深色＋白圈標示）
+    // 🏢 右上角「社區模式」公開切換按鈕（v4.97：縮小一半；進社區模式後隱藏不擋地圖，離開用「返回一般清運」）
     const communityBtn = document.getElementById('btnCommunityModeToggle');
     if (communityBtn) {
         communityBtn.className = (isFurnitureModeActive && isCommunityModeVariant())
-            ? 'bg-orange-800 hover:bg-orange-900 text-white h-11 px-3 rounded-2xl shadow-lg border-2 border-white ring-2 ring-orange-300 font-black text-xs flex items-center gap-1 pointer-events-auto flex-shrink-0 active:scale-95 transition-all whitespace-nowrap'
-            : 'bg-orange-600 hover:bg-orange-700 text-white h-11 px-3 rounded-2xl shadow-lg border-2 border-white font-black text-xs flex items-center gap-1 pointer-events-auto flex-shrink-0 active:scale-95 transition-all whitespace-nowrap';
+            ? 'hidden'
+            : 'bg-orange-600 hover:bg-orange-700 text-white h-8 px-2 rounded-xl shadow-md border border-white font-black text-[11px] flex items-center gap-1 pointer-events-auto flex-shrink-0 active:scale-95 transition-all whitespace-nowrap';
     }
 
     if (isFurnitureModeActive) {

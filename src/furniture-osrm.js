@@ -1164,9 +1164,9 @@ function parseFurnitureOsrmRoutePayload(data, startLng, startLat, fallbackHeadin
     if (data?.code !== 'Ok' || !Array.isArray(coords) || coords.length < 2) {
         return null;
     }
-    const alignedCoords = (typeof startLng === 'number' && typeof startLat === 'number')
-        ? [[startLng, startLat], ...coords.slice(1)]
-        : coords;
+    // 路線本體保留 OSRM 吸附到馬路的座標，不換回插針原座標（大樓中心），
+    // 否則第一段會從建築物裡直線切到路口、紫線拐離馬路（v4.95）
+    const alignedCoords = coords;
     const distM = (typeof routeObj.distance === 'number' && isFinite(routeObj.distance) && routeObj.distance > 0)
         ? Number(routeObj.distance)
         : (computeCoordsDistanceKm(alignedCoords) * 1000);
@@ -1336,7 +1336,7 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
     const validHeading = normalizeFurnitureHeadingDeg(originHeading);
 
     // 依序逐段拆解計算：每段皆攜帶前一段抵達時的真實車頭航向 rollingHeading，並執行「路徑A (continue_straight=true + bearings) vs 路徑B (無強制直行)」雙軌 400 公尺門檻比對
-    const combinedCoords = [[waypoints[0].lng, waypoints[0].lat]];
+    const combinedCoords = [];
     let rollingHeading = validHeading;
     for (let i = 0; i < waypoints.length - 1; i++) {
         const pA = waypoints[i];
@@ -1349,8 +1349,13 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
             rollingHeading = endHeading;
         }
         const densified = densifyRoadCoordinates(coords, 8);
-        for (let k = 1; k < densified.length; k++) {
-            combinedCoords.push(densified[k]);
+        // 每段完整接上（含吸附起點），只去重幾乎重合的接縫點，
+        // 避免跳過吸附起點造成段間直線切角（v4.95）
+        for (let k = 0; k < densified.length; k++) {
+            const pt = densified[k];
+            const last = combinedCoords[combinedCoords.length - 1];
+            if (last && getDistanceKm(last[0], last[1], pt[0], pt[1]) < 0.001) continue;
+            combinedCoords.push(pt);
         }
     }
     return combinedCoords;
@@ -1907,11 +1912,12 @@ async function handleManualConnectSnapToPin(targetIdx) {
         }
 
         const densified = densifyRoadCoordinates(coords, 8);
-        if (furnitureManualConnectedCoords.length === 0 && densified.length > 0) {
-            furnitureManualConnectedCoords.push(densified[0]);
-        }
-        for (let i = 1; i < densified.length; i++) {
-            furnitureManualConnectedCoords.push(densified[i]);
+        // 同自動串：每段完整接上吸附座標，只去重接縫重合點（v4.95）
+        for (let i = 0; i < densified.length; i++) {
+            const pt = densified[i];
+            const lastPt = furnitureManualConnectedCoords[furnitureManualConnectedCoords.length - 1];
+            if (lastPt && getDistanceKm(lastPt[0], lastPt[1], pt[0], pt[1]) < 0.001) continue;
+            furnitureManualConnectedCoords.push(pt);
         }
 
         furnitureManualSelectedPinIndices.push(targetIdx);

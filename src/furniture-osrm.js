@@ -356,6 +356,33 @@ function updateFurniturePanelUI() {
         manualConnectBtn.style.width = isCommunity ? '' : 'fit-content';
         if (manualConnectBtn.parentElement) manualConnectBtn.parentElement.style.flexWrap = isCommunity ? 'nowrap' : 'wrap';
     }
+    // v4.99：社區模式三顆排按鈕移到右側直排（使用者紅圈位置），家具模式維持左上原位
+    const connectControls = document.getElementById('furnitureLeftConnectControls');
+    if (connectControls) {
+        if (isCommunity) {
+            connectControls.style.position = 'fixed';
+            connectControls.style.right = '8px';
+            connectControls.style.top = '58%';
+            connectControls.style.zIndex = '70';
+            connectControls.style.marginTop = '0';
+            if (manualConnectBtn && manualConnectBtn.parentElement) {
+                manualConnectBtn.parentElement.style.flexDirection = 'column';
+                manualConnectBtn.parentElement.style.alignItems = 'flex-end';
+                manualConnectBtn.parentElement.style.gap = '8px';
+            }
+        } else {
+            connectControls.style.position = '';
+            connectControls.style.right = '';
+            connectControls.style.top = '';
+            connectControls.style.zIndex = '';
+            connectControls.style.marginTop = '';
+            if (manualConnectBtn && manualConnectBtn.parentElement) {
+                manualConnectBtn.parentElement.style.flexDirection = '';
+                manualConnectBtn.parentElement.style.alignItems = '';
+                manualConnectBtn.parentElement.style.gap = '';
+            }
+        }
+    }
     // v4.98：社區模式拿掉 AI 派工，範本按鈕佔原位；家具模式保留 AI 派工
     const aiDispatchBtn = document.getElementById('btnOpenAiDispatchModal');
     if (aiDispatchBtn) {

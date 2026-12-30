@@ -6079,7 +6079,17 @@ const STICKER_TYPES = [
     { key: 'cone', label: '三角錐' },
     { key: 'caution', label: '注意' },
     { key: 'flag', label: '旗幟' },
-    { key: 'check', label: '完成' }
+    { key: 'check', label: '完成' },
+    { key: 'recycle-bin', label: '資收桶' },
+    { key: 'food-bucket', label: '廚餘桶' },
+    { key: 'bulky', label: '大型廢棄' },
+    { key: 'glass', label: '玻璃' },
+    { key: 'paper', label: '紙類' },
+    { key: 'can', label: '鐵鋁罐' },
+    { key: 'battery', label: '電池' },
+    { key: 'tube', label: '燈管' },
+    { key: 'clothes', label: '舊衣' },
+    { key: 'tire', label: '輪胎' }
 ];
 let selectedStickerType = 'trashbin-green';
 function stickerSVG(type) {
@@ -6101,6 +6111,16 @@ function stickerSVG(type) {
         case 'caution': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M17 3 L32 29 H2 Z" fill="#facc15" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/><text x="17" y="26" text-anchor="middle" font-size="17" fill="#713f12" font-weight="900">!</text></svg>`;
         case 'flag': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M8 3v28" stroke="#334155" stroke-width="3.4" stroke-linecap="round"/><path d="M8 4h19l-5 6 5 6H8Z" fill="#dc2626" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg>`;
         case 'check': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><circle cx="17" cy="17" r="15" fill="#16a34a" stroke="#ffffff" stroke-width="2.5"/><path d="M10 17.5l5 5L24 12" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+        case 'recycle-bin': return `<svg viewBox="0 0 30 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M12 2.5h6" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/><path d="M12 2.5h6" stroke="#14532d" stroke-width="2.6" stroke-linecap="round"/><path d="M4 6.5h22" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round"/><path d="M4 6.5h22" stroke="#14532d" stroke-width="3.2" stroke-linecap="round"/><path d="M6 10h18l-1.6 17.5a3 3 0 0 1-3 2.7h-8.8a3 3 0 0 1-3-2.7L6 10Z" fill="#22c55e" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><text x="15" y="25" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="900">♻</text></svg>`;
+        case 'food-bucket': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><ellipse cx="17" cy="7" rx="11" ry="3.4" fill="#9a3412" stroke="#ffffff" stroke-width="2"/><path d="M6 7h22l-2 20a3 3 0 0 1-3 2.7H11a3 3 0 0 1-3-2.7L6 7Z" fill="#f97316" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><path d="M8 13h18" stroke="#ffffff" stroke-width="2"/><text x="17" y="24" text-anchor="middle" font-size="9.5" fill="#ffffff" font-weight="900">廚餘</text></svg>`;
+        case 'bulky': return `<svg viewBox="0 0 36 30" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><rect x="7" y="6" width="22" height="11" rx="3" fill="#8b5cf6" stroke="#ffffff" stroke-width="2.2"/><rect x="3" y="13" width="8" height="10" rx="3" fill="#7c3aed" stroke="#ffffff" stroke-width="2.2"/><rect x="25" y="13" width="8" height="10" rx="3" fill="#7c3aed" stroke="#ffffff" stroke-width="2.2"/><rect x="9" y="16" width="18" height="7" rx="2" fill="#a78bfa" stroke="#ffffff" stroke-width="2"/><path d="M9 25v3M27 25v3" stroke="#4c1d95" stroke-width="3" stroke-linecap="round"/></svg>`;
+        case 'glass': return `<svg viewBox="0 0 30 36" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M13 2h4v7l3.5 4v18a3 3 0 0 1-3 3h-5a3 3 0 0 1-3-3V13L13 9Z" fill="#0ea5e9" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><rect x="12" y="1" width="6" height="4" rx="1" fill="#0369a1" stroke="#ffffff" stroke-width="1.6"/><path d="M11 18h8" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+        case 'paper': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M5 12l12-6 12 6v15l-12 5-12-5Z" fill="#d97706" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><path d="M5 12l12 6 12-6M17 18v14" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><path d="M11 9l12 6" stroke="#92400e" stroke-width="2.4"/></svg>`;
+        case 'can': return `<svg viewBox="0 0 30 36" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><ellipse cx="15" cy="6" rx="8" ry="3" fill="#e2e8f0" stroke="#ffffff" stroke-width="2"/><path d="M7 6v22a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V6" fill="#94a3b8" stroke="#ffffff" stroke-width="2.2"/><rect x="7" y="14" width="16" height="9" fill="#dc2626"/><text x="15" y="21" text-anchor="middle" font-size="8" fill="#ffffff" font-weight="900">罐</text></svg>`;
+        case 'battery': return `<svg viewBox="0 0 36 26" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="5" width="27" height="16" rx="3" fill="#334155" stroke="#ffffff" stroke-width="2.2"/><rect x="30" y="10" width="4" height="6" rx="1.5" fill="#64748b" stroke="#ffffff" stroke-width="1.6"/><rect x="6" y="8" width="15" height="10" rx="1.5" fill="#22c55e"/><text x="13.5" y="17" text-anchor="middle" font-size="9" fill="#ffffff" font-weight="900">＋</text></svg>`;
+        case 'tube': return `<svg viewBox="0 0 38 24" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="8" width="30" height="8" rx="4" fill="#fef9c3" stroke="#ffffff" stroke-width="2.2"/><rect x="1" y="9.5" width="5" height="5" rx="1" fill="#94a3b8" stroke="#ffffff" stroke-width="1.4"/><rect x="32" y="9.5" width="5" height="5" rx="1" fill="#94a3b8" stroke="#ffffff" stroke-width="1.4"/><path d="M10 12h18" stroke="#facc15" stroke-width="2.6" stroke-linecap="round"/></svg>`;
+        case 'clothes': return `<svg viewBox="0 0 36 32" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M13 4a5 5 0 0 0 10 0l9 6-4 6-3-2v14H11V14l-3 2-4-6Z" fill="#ec4899" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/></svg>`;
+        case 'tire': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><circle cx="17" cy="17" r="15" fill="#1f2937" stroke="#ffffff" stroke-width="2.4"/><circle cx="17" cy="17" r="8" fill="#e5e7eb" stroke="#9ca3af" stroke-width="2"/><circle cx="17" cy="17" r="2.6" fill="#374151"/><path d="M17 9v4M17 21v4M9 17h4M21 17h4" stroke="#9ca3af" stroke-width="2.4" stroke-linecap="round"/></svg>`;
         default: return bin('#16a34a', '#14532d');
     }
 }

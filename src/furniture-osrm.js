@@ -50,6 +50,50 @@ let furnitureActiveData = {
 };
 
 let isLocalFurnitureDirty = false;
+// 🔄 手動同步開關：預設開（每 15 秒自動同步，行為不變）；關閉後只存本機，按「立即同步」才更新共享。
+// 設定存 localStorage（每台裝置各自），社區模式不受影響。
+const FURNITURE_AUTO_SYNC_STORAGE_KEY = 'yingge_furniture_auto_sync_v1';
+const FURNITURE_LAST_SYNC_STORAGE_KEY = 'yingge_furniture_last_sync_at_v1';
+let isFurnitureAutoSyncEnabled = true;
+let furnitureLastSyncAt = 0;
+try {
+    isFurnitureAutoSyncEnabled = localStorage.getItem(FURNITURE_AUTO_SYNC_STORAGE_KEY) !== 'false';
+    furnitureLastSyncAt = Number(localStorage.getItem(FURNITURE_LAST_SYNC_STORAGE_KEY)) || 0;
+} catch (e) {}
+let isFurnitureManualSyncInProgress = false;
+function updateFurnitureSyncUI() {
+    const bar = document.getElementById('furnitureSyncBar');
+    if (bar) bar.classList.toggle('hidden', isCommunityModeVariant());
+    const toggle = document.getElementById('furnitureAutoSyncToggle');
+    if (toggle) toggle.checked = isFurnitureAutoSyncEnabled;
+    const btn = document.getElementById('btnFurnitureManualSync');
+    if (btn) {
+        btn.disabled = isFurnitureManualSyncInProgress;
+        btn.textContent = isFurnitureManualSyncInProgress ? '⏳ 同步中...' : '🔄 立即同步';
+        btn.classList.toggle('opacity-50', isFurnitureManualSyncInProgress);
+    }
+    const status = document.getElementById('furnitureSyncStatusText');
+    if (status) {
+        if (isLocalFurnitureDirty) {
+            status.textContent = '● 有未同步修改';
+            status.className = 'text-[10px] font-black text-red-400';
+        } else if (furnitureLastSyncAt > 0) {
+            const d = new Date(furnitureLastSyncAt);
+            const hh = String(d.getHours()).padStart(2, '0');
+            const mm = String(d.getMinutes()).padStart(2, '0');
+            status.textContent = `上次同步 ${hh}:${mm}`;
+            status.className = 'text-[10px] font-bold text-white/70';
+        } else {
+            status.textContent = '尚未同步';
+            status.className = 'text-[10px] font-bold text-white/70';
+        }
+    }
+}
+function markFurnitureSyncedNow() {
+    furnitureLastSyncAt = Date.now();
+    try { localStorage.setItem(FURNITURE_LAST_SYNC_STORAGE_KEY, String(furnitureLastSyncAt)); } catch (e) {}
+    updateFurnitureSyncUI();
+}
 let furnitureDomMarkers = [];
 let activeFurniturePopupMarker = null;
 let furnitureSearchPreviewMarker = null;
@@ -453,6 +497,7 @@ function updateFurniturePanelUI() {
         saveLibraryBtn.classList.toggle('flex', isCommunity);
     }
 
+    updateFurnitureSyncUI();
     updateWoodSupportTopLeftAlertUI();
 }
 
@@ -2535,7 +2580,7 @@ function getFurnitureActiveFirebaseUrl(dateStr = currentFurnitureDateStr) {
     return `${FIREBASE_BASE_URL}/furniture_collab/${dateStr}/active.json`;
 }
 
-async function syncActiveFurnitureToFirebase(showToast = false) {
+async function syncActiveFurnitureToFirebase(showToast = false, options = {}) {
     if (!furnitureActiveData) return false;
     const modeCtx = captureFurnitureModeContext();
     if (modeCtx.variant === 'community') {
@@ -2547,7 +2592,17 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
         if (showToast) showFurnitureToast('📍 已保存在本機（個人專屬）');
         return true;
     }
-    if (!isFurnitureSharedDataLoaded) {
+    if (!isFurnitureAutoSyncEnabled && !options.force) {
+        // 手動同步模式：只存本機並標記未同步，不上傳；updatedAt 保留雲端基準版號供衝突比對
+        furnitureActiveData.distanceKm = computeCoordsDistanceKm(furnitureActiveData.routeCoords);
+        isLocalFurnitureDirty = true;
+        saveLocalFurnitureBackup('furniture', furnitureActiveData, modeCtx.dateStr);
+        updateFurnitureSyncUI();
+        updateWoodSupportTopLeftAlertUI();
+        if (showToast) showFurnitureToast('📍 已存本機，按「立即同步」才上傳共享');
+        return true;
+    }
+    if (!isFurnitureSharedDataLoaded && !options.force) {
         isLocalFurnitureDirty = true;
         fetchAndSyncTodayFurnitureCollab();
         if (showToast) showFurnitureToast('⏳ 家具共享資料載入中，載入完成後自動同步');
@@ -2573,11 +2628,18 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
         furnitureActiveData.updatedAt = payload.updatedAt;
         furnitureActiveData.author = authorName;
         isLocalFurnitureDirty = false;
+        isFurnitureSharedDataLoaded = true;
         saveLocalFurnitureBackup('furniture', furnitureActiveData, modeCtx.dateStr);
+        markFurnitureSyncedNow();
         updateWoodSupportTopLeftAlertUI();
         if (showToast) showFurnitureToast('☁️ 已同步家具定位針與路線至全車隊');
         return true;
     } catch (e) {
+        if (isFurnitureModeContextCurrent(modeCtx)) {
+            isLocalFurnitureDirty = true;
+            saveLocalFurnitureBackup('furniture', furnitureActiveData, modeCtx.dateStr);
+            updateFurnitureSyncUI();
+        }
         if (showToast && isFurnitureModeContextCurrent(modeCtx)) showFurnitureToast('⚠️ 網路訊號不佳，已先自動保存在本機');
         return false;
     }
@@ -2585,7 +2647,7 @@ async function syncActiveFurnitureToFirebase(showToast = false) {
 
 let isFetchingFurnitureCloud = false;
 let furnitureCollabBlockedUntil = 0;
-async function fetchAndSyncTodayFurnitureCollab() {
+async function fetchAndSyncTodayFurnitureCollab(options = {}) {
     const todayStr = getTodayDateString();
     if (todayStr !== currentFurnitureDateStr) {
         if (isFurnitureModeActive && isCommunityModeVariant()) {
@@ -2611,6 +2673,19 @@ async function fetchAndSyncTodayFurnitureCollab() {
                 return;
             }
         }
+        updateWoodSupportTopLeftAlertUI();
+        return;
+    }
+    // 🔄 手動同步模式：不自動下載共享資料（進模式／定時／其他呼叫都擋），只載本機備份顯示
+    if (!isFurnitureAutoSyncEnabled && !options.force) {
+        if ((furnitureActiveData?.pins?.length || 0) === 0) {
+            const backup = loadLocalFurnitureBackup('furniture', modeCtx.dateStr);
+            if (backup && backup.pins.length > 0) {
+                furnitureActiveData = backup;
+                if (isFurnitureModeActive) renderAllFurnitureMapElements();
+            }
+        }
+        updateFurnitureSyncUI();
         updateWoodSupportTopLeftAlertUI();
         return;
     }
@@ -2675,6 +2750,7 @@ async function fetchAndSyncTodayFurnitureCollab() {
             }
         }
         isFurnitureSharedDataLoaded = true;
+        if (!mergedLocalEdits) markFurnitureSyncedNow();
         if (hasAnyChange) renderAllFurnitureMapElements();
         else updateWoodSupportTopLeftAlertUI();
         if (mergedLocalEdits) syncActiveFurnitureToFirebase(false);
@@ -2687,14 +2763,96 @@ async function fetchAndSyncTodayFurnitureCollab() {
         updateWoodSupportTopLeftAlertUI();
     } finally {
         isFetchingFurnitureCloud = false;
-        const shouldRerunFetch = furnitureFetchQueued
-            || (fetchDiscarded && furnitureModeVariant === 'furniture');
+        const shouldRerunFetch = isFurnitureAutoSyncEnabled && (furnitureFetchQueued
+            || (fetchDiscarded && furnitureModeVariant === 'furniture'));
         furnitureFetchQueued = false;
         if (shouldRerunFetch && !(isFurnitureModeActive && isCommunityModeVariant())) {
             setTimeout(() => fetchAndSyncTodayFurnitureCollab(), 0);
         }
     }
 }
+
+// 🔄 立即同步：先下載雲端比對，再依衝突／本機修改／雲端更新決定上傳或套用
+async function manualFurnitureSyncNow() {
+    if (isCommunityModeVariant() || isFurnitureManualSyncInProgress) return;
+    const modeCtx = captureFurnitureModeContext();
+    isFurnitureManualSyncInProgress = true;
+    updateFurnitureSyncUI();
+    try {
+        const res = await fetchWithTimeout(getFurnitureActiveFirebaseUrl(modeCtx.dateStr), { cache: 'no-store' }, 5000);
+        if (!isFurnitureModeContextCurrent(modeCtx)) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rawActive = await res.json();
+        if (!isFurnitureModeContextCurrent(modeCtx)) return;
+        const cloud = (rawActive && typeof rawActive === 'object') ? normalizeFurniturePayload(rawActive) : null;
+        const cloudUpdatedAt = cloud ? cloud.updatedAt : 0;
+        const localUpdatedAt = furnitureActiveData?.updatedAt || 0;
+        const applyCloud = () => {
+            furnitureActiveData = cloud;
+            isLocalFurnitureDirty = false;
+            isFurnitureSharedDataLoaded = true;
+            saveLocalFurnitureBackup('furniture', furnitureActiveData, modeCtx.dateStr);
+            markFurnitureSyncedNow();
+            renderAllFurnitureMapElements();
+        };
+        if (cloud && cloudUpdatedAt > localUpdatedAt && isLocalFurnitureDirty) {
+            const useCloud = confirm('雲端有更新的共享資料，你本機也有未上傳修改。\n\n確定＝用雲端覆蓋本機\n取消＝用本機上傳覆蓋雲端');
+            if (!isFurnitureModeContextCurrent(modeCtx)) return;
+            if (useCloud) {
+                applyCloud();
+                showFurnitureToast('☁️ 已用雲端最新資料覆蓋本機');
+            } else {
+                await syncActiveFurnitureToFirebase(true, { force: true });
+            }
+        } else if (isLocalFurnitureDirty) {
+            await syncActiveFurnitureToFirebase(true, { force: true });
+        } else if (cloud && (cloudUpdatedAt !== localUpdatedAt
+            || JSON.stringify(cloud.pins) !== JSON.stringify(furnitureActiveData?.pins || []))) {
+            applyCloud();
+            showFurnitureToast('☁️ 已下載雲端最新共享資料');
+        } else {
+            isFurnitureSharedDataLoaded = true;
+            markFurnitureSyncedNow();
+            showFurnitureToast('✅ 已是最新，不用更新');
+        }
+    } catch (e) {
+        if (isFurnitureModeContextCurrent(modeCtx)) showFurnitureToast('⚠️ 同步失敗，網路訊號不佳，請稍後再按一次');
+    } finally {
+        isFurnitureManualSyncInProgress = false;
+        updateFurnitureSyncUI();
+    }
+}
+
+// 🔄 同步開關／立即同步按鈕綁定（家具模式專屬，社區模式隱藏）
+(function initFurnitureSyncControls() {
+    const bind = () => {
+        const toggle = document.getElementById('furnitureAutoSyncToggle');
+        const btn = document.getElementById('btnFurnitureManualSync');
+        if (toggle && !toggle.dataset.syncBound) {
+            toggle.dataset.syncBound = '1';
+            toggle.addEventListener('change', () => {
+                isFurnitureAutoSyncEnabled = toggle.checked;
+                try { localStorage.setItem(FURNITURE_AUTO_SYNC_STORAGE_KEY, isFurnitureAutoSyncEnabled ? 'true' : 'false'); } catch (e) {}
+                updateFurnitureSyncUI();
+                if (isFurnitureAutoSyncEnabled) {
+                    showFurnitureToast('☁️ 自動同步已開啟');
+                    // 有未上傳修改先走衝突比對，避免自動下載蓋掉本機修改
+                    if (isLocalFurnitureDirty) manualFurnitureSyncNow();
+                    else fetchAndSyncTodayFurnitureCollab();
+                } else {
+                    showFurnitureToast('📍 自動同步已關閉，按「立即同步」才更新共享');
+                }
+            });
+        }
+        if (btn && !btn.dataset.syncBound) {
+            btn.dataset.syncBound = '1';
+            btn.addEventListener('click', () => manualFurnitureSyncNow());
+        }
+        updateFurnitureSyncUI();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+    else bind();
+})();
 
 // ==========================================
 // ✨ 11.5 家具模式「✨ AI 批次派工自動插針」（結合全隊已標註橘色水滴社區大樓＋門牌定位＋純木頭火紅標記）
@@ -3435,7 +3593,9 @@ function setFurnitureModeActive(enable, options = {}) {
             furnitureModeVariant = 'furniture';
             window.furnitureModeVariant = furnitureModeVariant;
             fetchAndSyncTodayFurnitureCollab();
-        } else if (options.clearTemporaryFurnitureState && furnitureActiveData) {
+        } else if (options.clearTemporaryFurnitureState && furnitureActiveData
+            && !(!isFurnitureAutoSyncEnabled && isLocalFurnitureDirty)) {
+            // 手動同步模式且有未上傳修改：不清針，保留本機資料下次進來繼續／按立即同步上傳
             // 保留已標記「🔥 需垃圾車支援（純木頭）」且未收運的點位供一般垃圾車檢視，其餘暫存插針與未完成路線全部清空收起
             const keptWoodSupportPins = Array.isArray(furnitureActiveData.pins)
                 ? furnitureActiveData.pins.filter(p => p && p.needsWoodTruckSupport && !p.collected)

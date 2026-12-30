@@ -171,7 +171,8 @@ if (map.loaded()) {
     }
     updateFurniturePanelUI();
     setInterval(() => {
-        if (typeof isFurnitureModeActive !== 'undefined' && isFurnitureModeActive && document.visibilityState === 'visible') {
+        if (typeof isFurnitureModeActive !== 'undefined' && isFurnitureModeActive && document.visibilityState === 'visible'
+            && (typeof isFurnitureAutoSyncEnabled === 'undefined' || isFurnitureAutoSyncEnabled)) {
             fetchAndSyncTodayFurnitureCollab();
         }
     }, 15000);

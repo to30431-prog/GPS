@@ -46,7 +46,34 @@
     const APPROACH_ARROWS_LAYER_ID = 'approach-nav-arrows-layer';
     const APPROACH_UTURN_SOURCE_ID = 'approach-nav-uturn-source';
     const APPROACH_UTURN_LAYER_ID = 'approach-nav-uturn-layer';
-    const APPROACH_AHEAD_HIGHLIGHT_METERS = 350;
+    // v5.07：前方發亮段隨地圖縮放等比（螢幕長度比例大致固定）：
+    // 發亮公尺數 ≈ 可視高度公尺 × 0.45，夾在 150m～2500m。
+    // zoom 17（約舊固定值）≈350m；高速拉遠變長、巷弄拉近變短。
+    const APPROACH_AHEAD_HIGHLIGHT_MIN_M = 150;
+    const APPROACH_AHEAD_HIGHLIGHT_MAX_M = 2500;
+    const APPROACH_AHEAD_HIGHLIGHT_SCREEN_RATIO = 0.45;
+    function calcApproachAheadHighlightMeters(zoom, latDeg, viewportHeightPx) {
+        const z = (typeof zoom === 'number' && isFinite(zoom)) ? zoom : 17;
+        const lat = (typeof latDeg === 'number' && isFinite(latDeg)) ? Math.min(85, Math.abs(latDeg)) : 25;
+        const h = (typeof viewportHeightPx === 'number' && viewportHeightPx > 0) ? viewportHeightPx : 800;
+        const metersPerPixel = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z);
+        const meters = metersPerPixel * h * APPROACH_AHEAD_HIGHLIGHT_SCREEN_RATIO;
+        return Math.min(APPROACH_AHEAD_HIGHLIGHT_MAX_M, Math.max(APPROACH_AHEAD_HIGHLIGHT_MIN_M, meters));
+    }
+    function getApproachAheadHighlightMeters() {
+        try {
+            if (typeof map !== 'undefined' && map && typeof map.getZoom === 'function') {
+                const center = (typeof map.getCenter === 'function') ? map.getCenter() : null;
+                const canvas = (typeof map.getCanvas === 'function') ? map.getCanvas() : null;
+                const h = canvas ? (canvas.clientHeight || canvas.height) : 0;
+                return calcApproachAheadHighlightMeters(map.getZoom(), center ? center.lat : 25, h);
+            }
+        } catch (e) {}
+        return calcApproachAheadHighlightMeters(17, 25, 800);
+    }
+    let lastApproachLineCoords = null;
+    let lastApproachLineIsFallback = false;
+    let isApproachZoomListenerAttached = false;
 
     // --- 模組私有狀態（完全獨立，不汙染正式路線狀態） ---
     let activeNavMode = null; // null | 'approach' | 'free' | 'station'
@@ -650,6 +677,8 @@
     }
 
     function setApproachMapLine(coords, isFallback = false, keepTraveled = false) {
+        lastApproachLineCoords = (Array.isArray(coords) && coords.length >= 2) ? coords : null;
+        lastApproachLineIsFallback = Boolean(isFallback);
         if (!keepTraveled) {
             approachTraveledSegIdx = 0;
             approachSnappedState = null;
@@ -664,7 +693,8 @@
             let futureCoords = null;
             let activeAheadUTurn = null;
 
-            // 導航進行中嚴格遵守「前方點亮距離（350m）」與「遇大角度迴轉於頂點截斷停住」
+            // 導航進行中遵守「前方點亮距離（隨 zoom 等比，見 getApproachAheadHighlightMeters）」與「遇大角度迴轉於頂點截斷停住」
+            const aheadHighlightMeters = getApproachAheadHighlightMeters();
             if (isApproachActive && !isFallback) {
                 let splitIdx = coords.length - 1;
                 let cutCoord = null;
@@ -672,9 +702,9 @@
                 for (let k = 1; k < coords.length; k++) {
                     const segM = calcDistMeters(coords[k - 1][0], coords[k - 1][1], coords[k][0], coords[k][1]);
                     const nextAccumM = accumM + segM;
-                    if (nextAccumM >= APPROACH_AHEAD_HIGHLIGHT_METERS) {
-                        if (segM > 0.5 && accumM < APPROACH_AHEAD_HIGHLIGHT_METERS && nextAccumM > APPROACH_AHEAD_HIGHLIGHT_METERS) {
-                            const ratio = Math.min(1, Math.max(0, (APPROACH_AHEAD_HIGHLIGHT_METERS - accumM) / segM));
+                    if (nextAccumM >= aheadHighlightMeters) {
+                        if (segM > 0.5 && accumM < aheadHighlightMeters && nextAccumM > aheadHighlightMeters) {
+                            const ratio = Math.min(1, Math.max(0, (aheadHighlightMeters - accumM) / segM));
                             cutCoord = [
                                 coords[k - 1][0] + (coords[k][0] - coords[k - 1][0]) * ratio,
                                 coords[k - 1][1] + (coords[k][1] - coords[k - 1][1]) * ratio
@@ -770,6 +800,7 @@
     }
 
     function clearApproachMapLine() {
+        lastApproachLineCoords = null;
         approachTraveledSegIdx = 0;
         approachSnappedState = null;
         cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
@@ -818,6 +849,15 @@
 
     function attachStyleDataListener() {
         if (typeof map === 'undefined' || !map) return;
+        // v5.07：zoom 改變即時重切發亮段（靜止縮放也生效；行駛中 GPS 更新本來就會重切）
+        if (!isApproachZoomListenerAttached) {
+            isApproachZoomListenerAttached = true;
+            map.on('zoomend', () => {
+                if (isApproachActive && !lastApproachLineIsFallback && lastApproachLineCoords) {
+                    setApproachMapLine(lastApproachLineCoords, false, true);
+                }
+            });
+        }
         map.on('styledata', () => {
             if ((isApproachActive || freeNavPreviewRoute) && (cachedApproachGeoJSON.features.length > 0 || cachedApproachTraveledGeoJSON.features.length > 0 || cachedApproachFutureGeoJSON.features.length > 0)) {
                 setTimeout(() => {

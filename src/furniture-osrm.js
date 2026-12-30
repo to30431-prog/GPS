@@ -1582,33 +1582,23 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
 
     const validHeading = normalizeFurnitureHeadingDeg(originHeading);
 
-    // 社區模式：A 點到 B 點最短路徑逐段串（不強制順向、不靠右、不帶車頭方向），
-    // 每段就是兩站之間最短的馬路；家具模式維持逐段雙軌＋靠右
+    // 社區模式：整條 A→B→C 最短路徑一次算，continue_straight 避免到站直接調頭，
+    // 不強制靠右、不帶車頭方向；家具模式維持逐段雙軌＋靠右
     if (isCommunityModeVariant()) {
-        const combined = [];
-        let allOk = true;
-        for (let i = 0; i < waypoints.length - 1; i++) {
-            const pA = waypoints[i], pB = waypoints[i + 1];
-            let segCoords = null;
-            for (const extra of ['&radiuses=200;200', '']) {
-                try {
-                    const url = `https://router.project-osrm.org/route/v1/driving/${pA.lng},${pA.lat};${pB.lng},${pB.lat}?overview=full&geometries=geojson${extra}`;
-                    const res = await fetchWithTimeout(url, {}, 8000);
-                    if (!res.ok) continue;
-                    const data = await res.json();
-                    const coords = data?.routes?.[0]?.geometry?.coordinates;
-                    if (data?.code === 'Ok' && Array.isArray(coords) && coords.length >= 2) { segCoords = coords; break; }
-                } catch (e) {}
+        try {
+            const coordStr = waypoints.map(w => `${w.lng},${w.lat}`).join(';');
+            const radiusStr = waypoints.map(() => '200').join(';');
+            const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&continue_straight=true&radiuses=${radiusStr}`;
+            const res = await fetchWithTimeout(url, {}, 10000);
+            if (res.ok) {
+                const data = await res.json();
+                const coords = data?.routes?.[0]?.geometry?.coordinates;
+                if (data?.code === 'Ok' && Array.isArray(coords) && coords.length >= 2) {
+                    return densifyRoadCoordinates(coords, 8);
+                }
             }
-            if (!segCoords) { allOk = false; break; }
-            const densified = densifyRoadCoordinates(segCoords, 8);
-            densified.forEach(c => {
-                const last = combined[combined.length - 1];
-                if (!last || Math.abs(last[0] - c[0]) > 0.00001 || Math.abs(last[1] - c[1]) > 0.00001) combined.push(c);
-            });
-        }
-        if (allOk && combined.length >= 2) return combined;
-        // 有段算不出才退回下方逐段雙軌
+        } catch (e) {}
+        // 整條算不出才退回下方逐段雙軌
     }
 
     // 依序逐段拆解計算：每段皆攜帶前一段抵達時的真實車頭航向 rollingHeading，並執行「路徑A (continue_straight=true + bearings) vs 路徑B (無強制直行)」雙軌 400 公尺門檻比對

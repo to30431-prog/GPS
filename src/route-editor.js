@@ -4747,6 +4747,7 @@ function setEditSubMode(mode) {
     }
 
     const promptEl = document.getElementById('editPromptText');
+    if (typeof ensureStickerPalette === 'function') ensureStickerPalette().classList.toggle('hidden', mode !== 'sticker');
     if (tempMarkerA) { tempMarkerA.remove(); tempMarkerA = null; }
     if (typeof clearEditorMarkerSegmentHighlight === 'function') {
         clearEditorMarkerSegmentHighlight();
@@ -6068,15 +6069,66 @@ function bindStickerZoom() {
     stickerZoomBound = true;
     map.on('zoom', updateAllStickerSizes);
 }
-function trashbinStickerSVG() {
-    return `<svg viewBox="0 0 30 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+const STICKER_TYPES = [
+    { key: 'trashbin-green', label: '垃圾桶' },
+    { key: 'trashbin-gray', label: '灰桶' },
+    { key: 'trashbin-blue', label: '藍桶' },
+    { key: 'trashbin-red', label: '紅桶' },
+    { key: 'recycle', label: '回收' },
+    { key: 'foodwaste', label: '廚餘' },
+    { key: 'cone', label: '三角錐' },
+    { key: 'caution', label: '注意' },
+    { key: 'flag', label: '旗幟' },
+    { key: 'check', label: '完成' }
+];
+let selectedStickerType = 'trashbin-green';
+function stickerSVG(type) {
+    const bin = (fill, stroke) => `<svg viewBox="0 0 30 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
         <path d="M12 2.5h6" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>
-        <path d="M12 2.5h6" stroke="#14532d" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M12 2.5h6" stroke="${stroke}" stroke-width="2.6" stroke-linecap="round"/>
         <path d="M4 6.5h22" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round"/>
-        <path d="M4 6.5h22" stroke="#14532d" stroke-width="3.2" stroke-linecap="round"/>
-        <path d="M6 10h18l-1.6 17.5a3 3 0 0 1-3 2.7h-8.8a3 3 0 0 1-3-2.7L6 10Z" fill="#16a34a" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M4 6.5h22" stroke="${stroke}" stroke-width="3.2" stroke-linecap="round"/>
+        <path d="M6 10h18l-1.6 17.5a3 3 0 0 1-3 2.7h-8.8a3 3 0 0 1-3-2.7L6 10Z" fill="${fill}" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
         <path d="M11 14.5v10.5M15 14.5v10.5M19 14.5v10.5" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
     </svg>`;
+    switch (type) {
+        case 'trashbin-gray': return bin('#64748b', '#334155');
+        case 'trashbin-blue': return bin('#2563eb', '#1e3a8a');
+        case 'trashbin-red': return bin('#dc2626', '#7f1d1d');
+        case 'recycle': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><circle cx="17" cy="17" r="15" fill="#16a34a" stroke="#ffffff" stroke-width="2.5"/><text x="17" y="24" text-anchor="middle" font-size="19" fill="#ffffff" font-weight="900">♻</text></svg>`;
+        case 'foodwaste': return `<svg viewBox="0 0 30 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M12 2.5h6" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/><path d="M12 2.5h6" stroke="#9a3412" stroke-width="2.6" stroke-linecap="round"/><path d="M4 6.5h22" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round"/><path d="M4 6.5h22" stroke="#9a3412" stroke-width="3.2" stroke-linecap="round"/><path d="M6 10h18l-1.6 17.5a3 3 0 0 1-3 2.7h-8.8a3 3 0 0 1-3-2.7L6 10Z" fill="#f97316" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><text x="15" y="24" text-anchor="middle" font-size="11" fill="#ffffff" font-weight="900">廚</text></svg>`;
+        case 'cone': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M17 3 L26 27 H8 Z" fill="#f97316" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><path d="M12.5 16h9l1.8 5H10.7Z" fill="#ffffff"/><rect x="4" y="27" width="26" height="4" rx="2" fill="#c2410c" stroke="#ffffff" stroke-width="1.6"/></svg>`;
+        case 'caution': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M17 3 L32 29 H2 Z" fill="#facc15" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/><text x="17" y="26" text-anchor="middle" font-size="17" fill="#713f12" font-weight="900">!</text></svg>`;
+        case 'flag': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><path d="M8 3v28" stroke="#334155" stroke-width="3.4" stroke-linecap="round"/><path d="M8 4h19l-5 6 5 6H8Z" fill="#dc2626" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg>`;
+        case 'check': return `<svg viewBox="0 0 34 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><circle cx="17" cy="17" r="15" fill="#16a34a" stroke="#ffffff" stroke-width="2.5"/><path d="M10 17.5l5 5L24 12" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+        default: return bin('#16a34a', '#14532d');
+    }
+}
+function ensureStickerPalette() {
+    let pal = document.getElementById('stickerPalette');
+    if (pal) return pal;
+    pal = document.createElement('div');
+    pal.id = 'stickerPalette';
+    pal.className = 'hidden fixed z-[100000] flex flex-col gap-1.5 overflow-y-auto py-1';
+    pal.style.cssText = 'right:8px;top:24%;max-height:52vh;width:56px;scrollbar-width:none;-webkit-overflow-scrolling:touch;';
+    pal.innerHTML = STICKER_TYPES.map(s => `
+        <button type="button" data-sticker-type="${s.key}" class="sticker-palette-btn shrink-0 bg-white/95 rounded-2xl shadow-lg border-2 ${s.key === selectedStickerType ? 'border-green-600' : 'border-transparent'} flex flex-col items-center py-1.5 active:scale-95">
+            <span style="width:30px;height:32px;display:block">${stickerSVG(s.key)}</span>
+            <span class="text-[10px] font-black text-gray-700 leading-tight">${s.label}</span>
+        </button>`).join('');
+    document.body.appendChild(pal);
+    pal.querySelectorAll('.sticker-palette-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            selectedStickerType = btn.getAttribute('data-sticker-type');
+            pal.querySelectorAll('.sticker-palette-btn').forEach(b => {
+                b.classList.toggle('border-green-600', b === btn);
+                b.classList.toggle('border-transparent', b !== btn);
+            });
+            vibrate(15);
+        });
+    });
+    return pal;
 }
 function ensureStickerBar() {
     let bar = document.getElementById('stickerEditBar');
@@ -6138,7 +6190,7 @@ function renderRouteStickers(route, editable = false) {
         el.dataset.lat = stk.lat;
         el.style.pointerEvents = editable ? 'auto' : 'none';
         el.style.touchAction = 'none';
-        el.innerHTML = trashbinStickerSVG();
+        el.innerHTML = stickerSVG(stk.type || 'trashbin-green');
         const m = new maplibregl.Marker({ element: el, anchor: 'center', rotationAlignment: 'viewport', pitchAlignment: 'viewport' })
             .setLngLat([stk.lng, stk.lat]).addTo(map);
         if (editable) {
@@ -8068,7 +8120,7 @@ map.on('click', (e) => {
         const clickLat = Number(e.lngLat.lat.toFixed(6));
         if (!Array.isArray(route.stickers)) route.stickers = [];
         pushEditUndoSnapshot(route);
-        route.stickers.push({ id: 'stk_' + Date.now(), type: 'trashbin', lng: clickLng, lat: clickLat, sizeM: 24 });
+        route.stickers.push({ id: 'stk_' + Date.now(), type: selectedStickerType, lng: clickLng, lat: clickLat, sizeM: 24 });
         vibrate(25);
         renderEditableRouteMarkers(route);
         selectRouteSticker(route, route.stickers.length - 1);

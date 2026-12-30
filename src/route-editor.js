@@ -6190,12 +6190,64 @@ function syncCustomPinModalSelectionUI(shapeKey, colorKey) {
     });
 }
 
-function closeCustomRoutePinModal() {
-    document.getElementById('customRoutePinModal')?.classList.add('hidden');
-    pendingCustomPinEditState = null;
-    if (typeof clearLockedRoutePointPreviewMarker === 'function') {
-        clearLockedRoutePointPreviewMarker();
+function clearLockedRoutePointPreviewMarker() {
+    if (typeof tempMarkerA !== 'undefined' && tempMarkerA) {
+        try { tempMarkerA.remove(); } catch (e) {}
+        tempMarkerA = null;
     }
+}
+
+// 插釘設定卡收合列：關閉設定卡不丟掉落點，改收成底部小列，
+// 可長按準星拖曳調整，放開自動回到設定卡選形狀（垃圾桶等）
+function ensureCustomPinCollapseBar() {
+    let bar = document.getElementById('customPinCollapseBar');
+    if (bar) return bar;
+    bar = document.createElement('div');
+    bar.id = 'customPinCollapseBar';
+    bar.className = 'hidden fixed left-3 right-3 z-[100001] bg-slate-900/95 text-white rounded-2xl shadow-2xl px-3 py-2.5 flex items-center gap-2';
+    bar.style.bottom = 'calc(env(safe-area-inset-bottom, 0px) + 118px)';
+    bar.innerHTML = `
+        <div class="flex-1 min-w-0">
+            <div class="text-[13px] font-black leading-tight">📍 落點已鎖定</div>
+            <div class="text-[11px] opacity-80 leading-tight">長按準星拖曳調整，放開回到設定</div>
+        </div>
+        <button id="btnCustomPinResume" class="shrink-0 bg-indigo-600 active:scale-95 text-white text-[13px] font-black rounded-xl px-3 py-2">繼續設定</button>
+        <button id="btnCustomPinAbandon" class="shrink-0 bg-white/15 active:scale-95 text-white text-[13px] font-black rounded-xl px-3 py-2">放棄</button>`;
+    document.body.appendChild(bar);
+    bar.querySelector('#btnCustomPinResume').addEventListener('click', () => reopenCustomRoutePinModal());
+    bar.querySelector('#btnCustomPinAbandon').addEventListener('click', () => closeCustomRoutePinModal(true));
+    return bar;
+}
+
+function hideCustomPinCollapseBar() {
+    document.getElementById('customPinCollapseBar')?.classList.add('hidden');
+}
+
+function reopenCustomRoutePinModal() {
+    if (!pendingCustomPinEditState) return;
+    hideCustomPinCollapseBar();
+    const titleInput = document.getElementById('customRoutePinTitleInput');
+    const descInput = document.getElementById('customRoutePinDescInput');
+    if (titleInput) titleInput.value = pendingCustomPinEditState.title || '';
+    if (descInput) descInput.value = pendingCustomPinEditState.desc || '';
+    syncCustomPinModalSelectionUI(pendingCustomPinEditState.shape, pendingCustomPinEditState.color);
+    document.getElementById('customRoutePinModal')?.classList.remove('hidden');
+}
+
+function closeCustomRoutePinModal(force = false) {
+    document.getElementById('customRoutePinModal')?.classList.add('hidden');
+    if (!force && pendingCustomPinEditState) {
+        // 收合不丟棄：保留落點、形狀、顏色、文字，顯示底部小列
+        const titleInput = document.getElementById('customRoutePinTitleInput');
+        const descInput = document.getElementById('customRoutePinDescInput');
+        pendingCustomPinEditState.title = titleInput ? titleInput.value : '';
+        pendingCustomPinEditState.desc = descInput ? descInput.value : '';
+        ensureCustomPinCollapseBar().classList.remove('hidden');
+        return;
+    }
+    hideCustomPinCollapseBar();
+    pendingCustomPinEditState = null;
+    clearLockedRoutePointPreviewMarker();
 }
 
 function openCustomRoutePinModal(route, pinIdx = null, lngLat = null) {
@@ -6227,7 +6279,12 @@ function openCustomRoutePinModal(route, pinIdx = null, lngLat = null) {
             'alert',
             existingPin ? `📍 修改自訂插釘：${existingPin.title || '提醒'}（長按準星可拖）` : '📍 已鎖定自訂插釘落點（長按準星可拖）',
             (newLngLat) => {
-                if (pendingCustomPinEditState) pendingCustomPinEditState.lngLat = newLngLat;
+                if (!pendingCustomPinEditState) return;
+                pendingCustomPinEditState.lngLat = newLngLat;
+                const modal = document.getElementById('customRoutePinModal');
+                if (modal && modal.classList.contains('hidden')) {
+                    setTimeout(() => reopenCustomRoutePinModal(), 250);
+                }
             }
         );
     }
@@ -6249,6 +6306,7 @@ function openCustomRoutePinModal(route, pinIdx = null, lngLat = null) {
     if (delBtn) delBtn.classList.toggle('hidden', !existingPin);
 
     syncCustomPinModalSelectionUI(shape, color);
+    hideCustomPinCollapseBar();
     document.getElementById('customRoutePinModal')?.classList.remove('hidden');
 }
 
@@ -6286,8 +6344,8 @@ document.querySelectorAll('.custom-pin-preset-chip').forEach(chip => {
     });
 });
 
-document.getElementById('btnCloseCustomRoutePinTop')?.addEventListener('click', closeCustomRoutePinModal);
-document.getElementById('btnCancelCustomRoutePin')?.addEventListener('click', closeCustomRoutePinModal);
+document.getElementById('btnCloseCustomRoutePinTop')?.addEventListener('click', () => closeCustomRoutePinModal(false));
+document.getElementById('btnCancelCustomRoutePin')?.addEventListener('click', () => closeCustomRoutePinModal(false));
 
 document.getElementById('btnDeleteCustomRoutePin')?.addEventListener('click', () => {
     if (!pendingCustomPinEditState) return;
@@ -6300,7 +6358,7 @@ document.getElementById('btnDeleteCustomRoutePin')?.addEventListener('click', ()
     if (!confirm(`確定要刪除插釘【${targetPin?.title || '提醒'}】嗎？`)) return;
     if (isEditingMode) pushEditUndoSnapshot(route);
     route.customPins.splice(pinIdx, 1);
-    closeCustomRoutePinModal();
+    closeCustomRoutePinModal(true);
     vibrate(25);
     if (!isEditingMode) persistSavedRoutesToStorage();
     refreshCurrentRouteMarkers(route);
@@ -6355,7 +6413,7 @@ document.getElementById('btnSaveCustomRoutePin')?.addEventListener('click', () =
         });
     }
 
-    closeCustomRoutePinModal();
+    closeCustomRoutePinModal(true);
     vibrate([25, 20, 25]);
     if (!isEditingMode) {
         persistSavedRoutesToStorage();

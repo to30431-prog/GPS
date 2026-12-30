@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v5.00';
+const APP_VERSION = 'v5.01';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v5.00
+// 確保畫面上所有版本號膠囊同步顯示為 v5.01
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -338,7 +338,7 @@ let isFollowingCamera = true;
 let isTemporarilyPanning = false;
 let isHeadingUpMode = true; 
 let currentHeading = 0;
-let lastKnownLngLat = [121.346, 25.004];
+let lastKnownLngLat = [121.346, 25.014];
 let isRecording = false, watchId = null, wakeLock = null;
 let followWatchId = null; 
 let musicActive = false;

@@ -297,6 +297,60 @@ document.getElementById('furnitureWoodSupportAlertBtn')?.addEventListener('click
 });
 
 // 更新家具模式左下角插針統計小膠囊（📍 0 支針 ｜ 0.00 km）與各邊角按鈕啟用狀態
+// 🏢 v5.01 社區模式標籤碰撞避讓：密集區重疊的社區名稱先隱藏（水滴保留），已插針的站優先顯示，其次離畫面中心近的
+function syncLabelDeclutterMode() {
+    // v5.01：三種模式同一套社區標記，全部啟用縮小＋碰撞避讓，不擋道路
+    document.body.classList.add('label-declutter-active');
+}
+let communityDeclutterRaf = null;
+let communityDeclutterMapHooked = false;
+function scheduleCommunityLabelDeclutter() {
+    if (!communityDeclutterMapHooked && typeof map !== 'undefined' && map && typeof map.on === 'function') {
+        communityDeclutterMapHooked = true;
+        map.on('moveend', scheduleCommunityLabelDeclutter);
+        map.on('zoomend', scheduleCommunityLabelDeclutter);
+    }
+    if (communityDeclutterRaf) return;
+    communityDeclutterRaf = requestAnimationFrame(() => {
+        communityDeclutterRaf = null;
+        declutterCommunityLabels();
+    });
+}
+function declutterCommunityLabels() {
+    if (!document.body.classList.contains('label-declutter-active')) return;
+    if (typeof pinsLayerGroup !== 'object' || !pinsLayerGroup) return;
+    const mapEl = document.getElementById('map');
+    if (!mapEl || mapEl.classList.contains('zoom-tier-far') || mapEl.classList.contains('zoom-tier-mid')) return;
+    const pinnedTitles = new Set((furnitureActiveData.pins || []).map(p => String(p.label || '').trim()));
+    const cx = window.innerWidth / 2;
+    const cy = window.innerHeight / 2;
+    const entries = Object.values(pinsLayerGroup)
+        .filter(e => e && e.el && e.data && e.data.pinType === 'building' && e.el.style.display !== 'none')
+        .map(e => {
+            e.el.classList.remove('label-collided');
+            const label = e.el.querySelector('.shared-pin-label.is-building');
+            if (!label) return null;
+            const r = label.getBoundingClientRect();
+            if (r.width === 0 || r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return null;
+            return {
+                el: e.el,
+                rect: r,
+                pinned: pinnedTitles.has(String(e.data.title || '').trim()),
+                dist: Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy)
+            };
+        })
+        .filter(Boolean)
+        .sort((a, b) => (b.pinned - a.pinned) || (a.dist - b.dist));
+    const placed = [];
+    entries.forEach(item => {
+        const hit = placed.some(r => !(item.rect.right < r.left - 2 || item.rect.left > r.right + 2 || item.rect.bottom < r.top - 2 || item.rect.top > r.bottom + 2));
+        if (hit) {
+            item.el.classList.add('label-collided');
+        } else {
+            placed.push(item.rect);
+        }
+    });
+}
 function updateFurniturePanelUI() {
     const pinsCount = Array.isArray(furnitureActiveData.pins) ? furnitureActiveData.pins.length : 0;
     const hasConnectedRoute = Array.isArray(furnitureActiveData.routeCoords) && furnitureActiveData.routeCoords.length >= 2;
@@ -341,6 +395,8 @@ function updateFurniturePanelUI() {
 
     // 社區模式專屬：範本按鈕常駐、「存路線庫」在串好路線後出現
     const isCommunity = isFurnitureModeActive && isCommunityModeVariant();
+    syncLabelDeclutterMode();
+    scheduleCommunityLabelDeclutter();
     const templatesBtn = document.getElementById('btnCommunityTemplates');
     if (templatesBtn) {
         templatesBtn.classList.toggle('hidden', !isCommunity);
@@ -3396,6 +3452,8 @@ function setFurnitureModeActive(enable, options = {}) {
         isFurnitureModeActive = false;
         window.isFurnitureModeActive = false;
 
+        syncLabelDeclutterMode();
+        scheduleCommunityLabelDeclutter();
         furnitureUI?.classList.add('hidden');
         furnitureLeftConnectControls?.classList.add('hidden');
         exitFurnitureBtn?.classList.add('hidden');
@@ -3476,3 +3534,7 @@ document.getElementById('btnExitFurnitureMode')?.addEventListener('click', (e) =
     setFurnitureModeActive(false, { clearTemporaryFurnitureState: true });
 });
 
+
+// v5.01：一般模式一進來就避讓社區標籤
+syncLabelDeclutterMode();
+scheduleCommunityLabelDeclutter();

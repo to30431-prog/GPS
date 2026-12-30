@@ -2469,3 +2469,21 @@ body[data-theme="night"] #fleetUserBadgeBtn {
     outline-offset: 2px;
 }
 
+
+/* 🏢 v5.01 三種模式同一套社區標記：標籤縮小＋水滴縮小＋碰撞避讓，密集區不重疊擋路 */
+body.label-declutter-active #map .shared-pin-label.is-building {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-width: 1.5px;
+    border-radius: 8px;
+    margin-bottom: 3px;
+    max-width: 132px;
+}
+body.label-declutter-active #map.zoom-tier-near .shared-pin-wrapper.is-building-pin .shared-pin-scale-inner {
+    transform: scale(0.78);
+    transform-origin: bottom center;
+}
+/* 碰撞避讓：與已顯示標籤重疊的社區名稱先隱藏（水滴保留可點），放大／移動地圖後重新計算 */
+body.label-declutter-active #map .shared-pin-wrapper.is-building-pin.label-collided .shared-pin-label {
+    display: none !important;
+}

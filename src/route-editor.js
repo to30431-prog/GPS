@@ -4804,7 +4804,7 @@ function setEditSubMode(mode) {
         clearPathEditMarkers();
         if (promptEl) {
             promptEl.className = "bg-indigo-600 text-white font-extrabold text-xs px-4 py-1.5 rounded-full shadow-lg pointer-events-auto transition-colors text-center max-w-md";
-            promptEl.innerText = "📍 請點擊地圖任意位置放置「自訂插釘」（可選水滴/倒錐/圓釘/旗幟、顏色與文字提醒）";
+            promptEl.innerText = "📍 請點擊地圖任意位置放置「自訂插釘」（可選水滴/倒錐/圓釘/旗幟/垃圾桶、顏色與文字提醒）";
         }
     } else if (mode === 'textLabel') {
         selectedEditNodeIdx = -1;
@@ -5851,7 +5851,8 @@ const CUSTOM_PIN_SHAPE_META = {
     teardrop: { label: '水滴型', icon: '💧' },
     cone: { label: '倒錐指標', icon: '🔻' },
     circle: { label: '圓形圖釘', icon: '⭕' },
-    flag: { label: '旗幟警示', icon: '🚩' }
+    flag: { label: '旗幟警示', icon: '🚩' },
+    trashbin: { label: '垃圾桶', icon: '🗑️' }
 };
 
 function buildCustomRoutePinShapeSVG(shape, colorKey) {
@@ -5883,6 +5884,21 @@ function buildCustomRoutePinShapeSVG(shape, colorKey) {
                 <path d="M6 4V32" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round"/>
                 <path d="M6 4V32" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"/>
                 <path d="M7 4H25L21 11L25 18H7V4Z" fill="${pal.fill}" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+            </svg>
+        `;
+    }
+    if (shape === 'trashbin') {
+        // 經典垃圾桶（老闆選定 B 款）：提把＋桶蓋橫桿＋桶身直紋，顏色跟隨插釘顏色
+        return `
+            <svg width="30" height="34" viewBox="0 0 30 34" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M12 2.5h6" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>
+                <path d="M12 2.5h6" stroke="${pal.stroke}" stroke-width="2.6" stroke-linecap="round"/>
+                <path d="M4 6.5h22" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round"/>
+                <path d="M4 6.5h22" stroke="${pal.stroke}" stroke-width="3.2" stroke-linecap="round"/>
+                <path d="M6 10h18l-1.6 17.5a3 3 0 0 1-3 2.7h-8.8a3 3 0 0 1-3-2.7L6 10Z" fill="${pal.fill}" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+                <path d="M11 14.5v10.5M15 14.5v10.5M19 14.5v10.5" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+                <path d="M15 30.5v2.5" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round"/>
+                <path d="M15 30.5v2.5" stroke="${pal.stroke}" stroke-width="2" stroke-linecap="round"/>
             </svg>
         `;
     }
@@ -6165,6 +6181,10 @@ document.querySelectorAll('.custom-pin-shape-btn').forEach(btn => {
         e.stopPropagation();
         if (!pendingCustomPinEditState) return;
         pendingCustomPinEditState.shape = btn.getAttribute('data-pin-shape') || 'teardrop';
+        if (pendingCustomPinEditState.shape === 'trashbin') {
+            const titleInput = document.getElementById('customRoutePinTitleInput');
+            if (titleInput && !titleInput.value.trim()) titleInput.value = '垃圾桶位置';
+        }
         syncCustomPinModalSelectionUI(pendingCustomPinEditState.shape, pendingCustomPinEditState.color);
     });
 });

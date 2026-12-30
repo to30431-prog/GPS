@@ -1987,8 +1987,11 @@ body.custom-pin-labels-hidden .custom-route-pin-label { display: none !important
 
 .custom-route-pin-wrapper.is-editable {
     touch-action: none;
-    padding: 10px;
-    margin: -10px;
+}
+.custom-route-pin-wrapper.is-editable::before {
+    content: '';
+    position: absolute;
+    inset: -12px;
 }
 .custom-route-pin-wrapper.is-dragging-pin {
     z-index: 999 !important;

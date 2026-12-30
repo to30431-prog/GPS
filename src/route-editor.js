@@ -6090,7 +6090,7 @@ function renderRouteCustomPins(route, editable = false) {
         const m = new maplibregl.Marker({
             element: wrapperEl,
             anchor: 'bottom-left',
-            offset: [-14, 0],
+            offset: [-15, 5],
             draggable: false,
             rotationAlignment: 'viewport',
             pitchAlignment: 'viewport'

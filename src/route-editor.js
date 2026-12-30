@@ -6083,37 +6083,26 @@ function renderRouteCustomPins(route, editable = false) {
             let dragging = false;
             let suppressClick = false;
             let startX = 0, startY = 0;
+            let pressStartMs = 0;
             const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-            wrapperEl.addEventListener('pointerdown', (e) => {
-                e.stopPropagation();
-                startX = e.clientX; startY = e.clientY;
-                cancelPress();
-                pressTimer = setTimeout(() => {
-                    pressTimer = null;
-                    dragging = true;
-                    suppressClick = true;
-                    closeActiveCustomRoutePinPopup();
-                    pushEditUndoSnapshot(route);
-                    try { map.dragPan.disable(); } catch (err) {}
-                    try { wrapperEl.setPointerCapture(e.pointerId); } catch (err) {}
-                    wrapperEl.classList.add('is-dragging-pin');
-                    vibrate(30);
-                }, 300);
-            });
-            wrapperEl.addEventListener('pointermove', (e) => {
-                if (!dragging) {
-                    if (pressTimer && Math.hypot(e.clientX - startX, e.clientY - startY) > 12) cancelPress();
-                    return;
-                }
-                e.preventDefault();
-                e.stopPropagation();
+            const beginDrag = () => {
+                pressTimer = null;
+                dragging = true;
+                suppressClick = true;
+                closeActiveCustomRoutePinPopup();
+                pushEditUndoSnapshot(route);
+                try { map.dragPan.disable(); } catch (err) {}
+                wrapperEl.classList.add('is-dragging-pin');
+                vibrate(30);
+            };
+            const moveDragTo = (clientX, clientY) => {
                 try {
                     const rect = map.getCanvasContainer().getBoundingClientRect();
-                    const lngLat = map.unproject([e.clientX - rect.left, e.clientY - rect.top]);
+                    const lngLat = map.unproject([clientX - rect.left, clientY - rect.top]);
                     m.setLngLat([lngLat.lng, lngLat.lat]);
                 } catch (err) {}
-            });
-            const endDrag = (e) => {
+            };
+            const endDrag = () => {
                 cancelPress();
                 if (!dragging) return;
                 dragging = false;
@@ -6123,13 +6112,52 @@ function renderRouteCustomPins(route, editable = false) {
                 wrapperEl.classList.remove('is-dragging-pin');
                 try { map.dragPan.enable(); } catch (err) {}
                 vibrate(20);
-                setTimeout(() => { suppressClick = false; }, 350);
+                setTimeout(() => { suppressClick = false; }, 400);
             };
-            wrapperEl.addEventListener('pointerup', endDrag);
-            wrapperEl.addEventListener('pointercancel', endDrag);
+            const onPressStart = (clientX, clientY) => {
+                startX = clientX; startY = clientY;
+                pressStartMs = Date.now();
+                cancelPress();
+                pressTimer = setTimeout(beginDrag, 250);
+            };
+            const onPressMove = (clientX, clientY) => {
+                if (dragging) { moveDragTo(clientX, clientY); return true; }
+                if (pressTimer && Math.hypot(clientX - startX, clientY - startY) > 24) cancelPress();
+                return false;
+            };
+            wrapperEl.addEventListener('touchstart', (e) => {
+                e.stopPropagation();
+                const tch = e.touches && e.touches[0];
+                if (tch) onPressStart(tch.clientX, tch.clientY);
+            }, { passive: true });
+            wrapperEl.addEventListener('touchmove', (e) => {
+                const tch = e.touches && e.touches[0];
+                if (tch && onPressMove(tch.clientX, tch.clientY)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }, { passive: false });
+            wrapperEl.addEventListener('touchend', (e) => {
+                if (dragging) { e.preventDefault(); e.stopPropagation(); }
+                endDrag();
+            }, { passive: false });
+            wrapperEl.addEventListener('touchcancel', endDrag);
+            wrapperEl.addEventListener('mousedown', (e) => {
+                e.stopPropagation();
+                onPressStart(e.clientX, e.clientY);
+                const mm = (ev) => { onPressMove(ev.clientX, ev.clientY); };
+                const mu = () => {
+                    document.removeEventListener('mousemove', mm);
+                    document.removeEventListener('mouseup', mu);
+                    endDrag();
+                };
+                document.addEventListener('mousemove', mm);
+                document.addEventListener('mouseup', mu);
+            });
+            wrapperEl.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
             wrapperEl.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (suppressClick) return;
+                if (suppressClick || Date.now() - pressStartMs > 250) return;
                 openCustomRoutePinPopupCard(route, pin, pIdx);
             });
         } else {

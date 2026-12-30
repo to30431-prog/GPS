@@ -21,7 +21,13 @@ function isCommunityModeVariant() { return furnitureModeVariant === 'community';
 // 若使用者已切換模式就丟棄舊回應，避免共享針寫進社區 key、或社區路線被上傳共享。
 let furnitureModeGeneration = 0;
 // 🧭 逐站導航狀態（v5.05 前移宣告：同步列/面板 UI 在檔案前段就會讀 active 決定隱藏，避免 TDZ）
-let furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
+let furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set(), paused: false, pauseNextAfterIdx: -1, overshoot: false };
+let furnitureStationPauseTimer = null;
+// v5.11 到站暫停移動判定：位移 >25m，或速度 >8km/h 連續 2 次檢查（約 4 秒，防 GPS 飄移）
+function stationPauseShouldResume(dispM, speedKmh, speedConfirmCount) {
+    if (dispM > 25) return true;
+    return speedKmh > 8 && speedConfirmCount >= 2;
+}
 // 目前記憶體中的家具資料是否已確認載入雲端共享版；未載入前禁止 PUT，避免空／舊資料覆寫全隊空間
 let isFurnitureSharedDataLoaded = false;
 let furnitureFetchQueued = false;
@@ -2367,9 +2373,24 @@ function updateFurnitureStationNavUI() {
         startBtn.classList.toggle('hidden', !showStart);
         startBtn.classList.toggle('flex', showStart);
     }
+    const paused = Boolean(furnitureStationNavState.paused);
+    const overshoot = Boolean(furnitureStationNavState.overshoot);
     if (bar) {
-        bar.classList.toggle('hidden', !active);
-        bar.classList.toggle('flex', active);
+        const showBar = active && !paused && !overshoot;
+        bar.classList.toggle('hidden', !showBar);
+        bar.classList.toggle('flex', showBar);
+    }
+    const pauseCard = document.getElementById('furnitureStationPauseCard');
+    if (pauseCard) {
+        const showPause = active && paused;
+        pauseCard.classList.toggle('hidden', !showPause);
+        pauseCard.classList.toggle('flex', showPause);
+    }
+    const overshootCard = document.getElementById('furnitureStationOvershootCard');
+    if (overshootCard) {
+        const showOver = active && overshoot && !paused;
+        overshootCard.classList.toggle('hidden', !showOver);
+        overshootCard.classList.toggle('flex', showOver);
     }
     // v5.05 UI 重疊修復：逐站導航中隱藏家具左右下角舊按鈕列，讓 approach 導航懸浮鈕
     // （右下 Google 導航/一般捷徑 bottom-[5.8rem]、左下時速/ETA 卡）完整露出；
@@ -2396,7 +2417,8 @@ function updateFurnitureStationNavUI() {
 }
 
 function resetFurnitureStationNavState() {
-    furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
+    if (furnitureStationPauseTimer) { clearInterval(furnitureStationPauseTimer); furnitureStationPauseTimer = null; }
+    furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set(), paused: false, pauseNextAfterIdx: -1, overshoot: false };
     updateFurnitureStationNavUI();
     // v5.05：結束逐站導航後面板重算，恢復循跡/播放列（依路線狀態）與同步列/統計膠囊
     // 所有結束路徑（結束鈕、轉彎卡✕ onStop、全部跑完、切模式/清空 stop）都經此函式
@@ -2415,6 +2437,69 @@ function finishFurnitureStationNavAllDone() {
     showFurnitureToast('🏁 逐站導航完成，全部站點跑完了');
     if (typeof speakText === 'function') speakText('逐站導航完成，全部站點跑完了');
     vibrate([120, 60, 120]);
+}
+
+function resumeFurnitureStationFromPause() {
+    if (!furnitureStationNavState.active || !furnitureStationNavState.paused) return;
+    if (furnitureStationPauseTimer) { clearInterval(furnitureStationPauseTimer); furnitureStationPauseTimer = null; }
+    furnitureStationNavState.paused = false;
+    const afterIdx = furnitureStationNavState.pauseNextAfterIdx;
+    furnitureStationNavState.pauseNextAfterIdx = -1;
+    updateFurnitureStationNavUI();
+    goToNextFurnitureStation(afterIdx);
+}
+
+function enterFurnitureStationPause(arrivedLabel, afterIdx) {
+    // v5.11：到站暫停——停引擎（不播轉彎語音、不重算），顯示暫停卡＋下一站預覽
+    const pins = furnitureActiveData?.pins || [];
+    const nextIdx = findNextStationPinIndex(pins, afterIdx, furnitureStationNavState.skippedIds);
+    if (nextIdx < 0) { finishFurnitureStationNavAllDone(); return; }
+    window.ApproachNav?.stopStationNavigation?.(false);
+    furnitureStationNavState.paused = true;
+    furnitureStationNavState.overshoot = false;
+    furnitureStationNavState.pauseNextAfterIdx = afterIdx;
+    const nextPin = pins[nextIdx];
+    const nextLabel = nextPin.label || `點位 #${nextIdx + 1}`;
+    const titleEl = document.getElementById('furnitureStationPauseTitle');
+    if (titleEl) titleEl.textContent = `🏁 已到達：${arrivedLabel}`;
+    const nextEl = document.getElementById('furnitureStationPauseNext');
+    if (nextEl) {
+        let distText = '';
+        if (Array.isArray(lastKnownLngLat) && typeof getDistanceKm === 'function') {
+            const dKm = getDistanceKm(lastKnownLngLat[0], lastKnownLngLat[1], nextPin.lng, nextPin.lat);
+            distText = dKm >= 1 ? `（直線約 ${dKm.toFixed(1)} 公里）` : `（直線約 ${Math.round(dKm * 1000)} 公尺）`;
+        }
+        nextEl.textContent = `下一站 第 ${nextIdx + 1}/${pins.length} 站：${nextLabel}${distText}`;
+    }
+    updateFurnitureStationNavUI();
+    // 移動偵測：先等停穩（速度 <3 或滿 20 秒）才武裝並定錨，避免還在停車就觸發
+    let anchor = Array.isArray(lastKnownLngLat) ? [lastKnownLngLat[0], lastKnownLngLat[1]] : null;
+    let armed = false;
+    let speedConfirm = 0;
+    const pauseStartAt = Date.now();
+    if (furnitureStationPauseTimer) clearInterval(furnitureStationPauseTimer);
+    furnitureStationPauseTimer = setInterval(() => {
+        if (!furnitureStationNavState.active || !furnitureStationNavState.paused) {
+            clearInterval(furnitureStationPauseTimer); furnitureStationPauseTimer = null; return;
+        }
+        const speedKmh = (typeof lastRecordedSpeedKmh === 'number' && isFinite(lastRecordedSpeedKmh)) ? lastRecordedSpeedKmh : 0;
+        if (!armed) {
+            if (speedKmh < 3 || (Date.now() - pauseStartAt) > 20000) {
+                armed = true;
+                if (Array.isArray(lastKnownLngLat)) anchor = [lastKnownLngLat[0], lastKnownLngLat[1]];
+            }
+            return;
+        }
+        let dispM = 0;
+        if (anchor && Array.isArray(lastKnownLngLat) && typeof getDistanceKm === 'function') {
+            dispM = getDistanceKm(anchor[0], anchor[1], lastKnownLngLat[0], lastKnownLngLat[1]) * 1000;
+        }
+        speedConfirm = speedKmh > 8 ? speedConfirm + 1 : 0;
+        if (stationPauseShouldResume(dispM, speedKmh, speedConfirm)) {
+            showFurnitureToast('🧭 開始移動，導航下一站');
+            resumeFurnitureStationFromPause();
+        }
+    }, 2000);
 }
 
 function goToNextFurnitureStation(afterIdx) {
@@ -2447,9 +2532,17 @@ function goToNextFurnitureStation(afterIdx) {
             }
             showFurnitureToast(`🏁 已到達並標記完成：${arrivedLabel}`);
             if (typeof speakText === 'function') speakText(`已到達${arrivedLabel}`);
-            // 同步期間 pins 可能被換掉，重新以 id 定位再切下一站
+            // v5.11：到站先暫停（最後一站直接完成提示），移動或按「導下一站」才繼續
             const nextAfterIdx = (furnitureActiveData?.pins || []).findIndex(p => p && p.id === arrivedPinId);
-            goToNextFurnitureStation(nextAfterIdx);
+            enterFurnitureStationPause(arrivedLabel, nextAfterIdx);
+        },
+        onOvershoot: (overLabel) => {
+            // v5.11 疑似過站（引擎保守判定、同站只跳一次）：跳過或繼續返回由使用者選
+            if (!furnitureStationNavState.active || furnitureStationNavState.paused) return;
+            furnitureStationNavState.overshoot = true;
+            updateFurnitureStationNavUI();
+            showFurnitureToast(`⚠️ 疑似過站：${overLabel}`);
+            vibrate([80, 50, 80]);
         },
         onStop: () => {
             // 使用者按轉彎卡 ✕ 結束
@@ -2476,7 +2569,7 @@ function startFurnitureStationNav() {
     }
     if (isFurnitureManualConnecting) stopFurnitureManualConnectMode(true);
     closeFurniturePinPopup();
-    furnitureStationNavState = { active: true, currentPinId: null, skippedIds: new Set() };
+    furnitureStationNavState = { active: true, currentPinId: null, skippedIds: new Set(), paused: false, pauseNextAfterIdx: -1, overshoot: false };
     vibrate(35);
     goToNextFurnitureStation(-1);
 }
@@ -2488,6 +2581,7 @@ document.getElementById('btnFurnitureStationSkip')?.addEventListener('click', ()
     const pins = furnitureActiveData?.pins || [];
     const curIdx = pins.findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
     if (curIdx >= 0) furnitureStationNavState.skippedIds.add(pins[curIdx].id);
+    furnitureStationNavState.overshoot = false;
     showFurnitureToast('⏭️ 已跳過此站');
     goToNextFurnitureStation(curIdx);
 });
@@ -2495,6 +2589,29 @@ document.getElementById('btnFurnitureStationSkip')?.addEventListener('click', ()
 document.getElementById('btnFurnitureStationStop')?.addEventListener('click', () => {
     stopFurnitureStationNav();
     showFurnitureToast('🧭 逐站導航已結束');
+});
+
+document.getElementById('btnFurnitureStationResume')?.addEventListener('click', resumeFurnitureStationFromPause);
+
+document.getElementById('btnFurnitureStationPauseStop')?.addEventListener('click', () => {
+    stopFurnitureStationNav();
+    showFurnitureToast('🧭 逐站導航已結束');
+});
+
+document.getElementById('btnFurnitureStationOvershootSkip')?.addEventListener('click', () => {
+    if (!furnitureStationNavState.active) return;
+    furnitureStationNavState.overshoot = false;
+    const pins = furnitureActiveData?.pins || [];
+    const curIdx = pins.findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
+    if (curIdx >= 0) furnitureStationNavState.skippedIds.add(pins[curIdx].id);
+    showFurnitureToast('⏭️ 已跳過此站');
+    goToNextFurnitureStation(curIdx);
+});
+
+document.getElementById('btnFurnitureStationOvershootContinue')?.addEventListener('click', () => {
+    furnitureStationNavState.overshoot = false;
+    updateFurnitureStationNavUI();
+    showFurnitureToast('↩️ 繼續導航返回此站');
 });
 
 document.getElementById('btnFurnitureStartReplay')?.addEventListener('click', () => {

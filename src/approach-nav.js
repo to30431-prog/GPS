@@ -129,6 +129,35 @@
     let stationNavCallbacks = null;
     let stationOffRouteCount = 0;
     let stationArriveFired = false;
+    // v5.11 疑似過站判定：曾接近目的地又離開且距離持續變大（保守，同站只跳一次）
+    let stationMinDistToDestM = Infinity;
+    let stationPrevDistToDestM = null;
+    let stationDistIncreasingCount = 0;
+    let stationOvershootPrompted = false;
+    function stationOvershootShouldPrompt(minDistM, distM, increasingCount, alreadyPrompted) {
+        if (alreadyPrompted) return false;
+        return minDistM <= 100 && minDistM > 40 && distM > 150 && increasingCount >= 3;
+    }
+    // v5.11 語音時機依速度：預告＝速度×12秒（夾 150~800m）、轉彎＝速度×4秒（夾 32~200m），低速維持原門檻
+    function approachVoiceDistances(speedMps) {
+        const v = (typeof speedMps === 'number' && isFinite(speedMps) && speedMps > 0) ? speedMps : 0;
+        return {
+            preM: Math.min(800, Math.max(150, v * 12)),
+            turnM: Math.min(200, Math.max(32, v * 4))
+        };
+    }
+    // v5.11 語音去重：同文案 30 秒內不重播（偏離重算後不重播同一句）
+    const approachVoiceHistory = new Map();
+    function approachVoiceShouldSpeak(text, nowMs, history) {
+        if (!text) return false;
+        const last = history.get(text);
+        if (typeof last === 'number' && (nowMs - last) < 30000) return false;
+        history.set(text, nowMs);
+        if (history.size > 60) {
+            for (const [k, t] of history) { if (nowMs - t >= 30000) history.delete(k); }
+        }
+        return true;
+    }
 
     let cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
     let cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
@@ -1207,12 +1236,12 @@
         const card = document.createElement('div');
         card.id = 'approachTurnCard';
         // 前往起點導航頂部全寬深色懸浮大卡片（青藍邊框、本體 pointer-events-none 不擋手勢，僅關閉與繞路鈕可點；無圖示時自動隱藏左側方框）
-        card.className = 'hidden fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[115] w-[95vw] max-w-[540px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl border-2 border-cyan-400 px-4 sm:px-5 py-3.5 pointer-events-none select-none';
+        card.className = 'hidden fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[115] w-[95vw] max-w-[540px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl border-2 border-cyan-400 px-3 sm:px-3.5 py-2.5 pointer-events-none select-none';
         card.innerHTML = `
             <style>@keyframes approachTurnSpin{to{transform:rotate(360deg)}}</style>
-            <div class="flex items-center gap-4">
-                <div id="approachTurnIconBox" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/25 border-2 border-cyan-300/80 flex items-center justify-center flex-shrink-0 text-white shadow-inner">
-                    <div id="approachTurnIcon" class="w-10 h-10 sm:w-11 sm:h-11" aria-hidden="true"></div>
+            <div class="flex items-center gap-3">
+                <div id="approachTurnIconBox" class="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-cyan-500/25 border-2 border-cyan-300/80 flex items-center justify-center flex-shrink-0 text-white shadow-inner">
+                    <div id="approachTurnIcon" class="w-8 h-8 sm:w-9 sm:h-9" aria-hidden="true"></div>
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="flex items-baseline gap-2.5 flex-wrap leading-none">
@@ -1833,6 +1862,7 @@
     function enqueueRoutineApproachVoice(text) {
         if (!text) return;
         if (activeNavMode === 'approach' && hasSpokenNearStart80m) return;
+        if (!approachVoiceShouldSpeak(text, Date.now(), approachVoiceHistory)) return;
         if (typeof speakText === 'function') {
             speakText(text);
         } else if (window.VoiceQueue && typeof window.VoiceQueue.enqueue === 'function') {
@@ -2108,14 +2138,16 @@
             return;
         }
 
-        if (distToManeuverM <= 150 && distToManeuverM > 38 && !step._preSpoken) {
+        const voiceDist = approachVoiceDistances(latestRawSpeedMps);
+        if (distToManeuverM <= voiceDist.preM && distToManeuverM > voiceDist.turnM && !step._preSpoken) {
             step._preSpoken = true;
             const roundedM = Math.max(50, Math.round(distToManeuverM / 10) * 10);
             enqueueRoutineApproachVoice(`前方${roundedM}公尺${actionWithRoadText}`);
-        } else if (distToManeuverM <= 32 && !step._turnSpoken) {
+        } else if (distToManeuverM <= voiceDist.turnM && !step._turnSpoken) {
             step._preSpoken = true;
             step._turnSpoken = true;
-            enqueueRoutineApproachVoice(`前方20公尺${actionWithRoadText}`);
+            const turnRoundedM = voiceDist.turnM > 38 ? Math.max(50, Math.round(distToManeuverM / 10) * 10) : 20;
+            enqueueRoutineApproachVoice(`前方${turnRoundedM}公尺${actionWithRoadText}`);
         }
     }
 
@@ -2535,6 +2567,10 @@
         stationNavCallbacks = callbacks || null;
         stationOffRouteCount = 0;
         stationArriveFired = false;
+        stationMinDistToDestM = Infinity;
+        stationPrevDistToDestM = null;
+        stationDistIncreasingCount = 0;
+        stationOvershootPrompted = false;
         isApproachActive = true;
         isApproachFallbackMode = false;
         activeEngineCode = '';
@@ -2570,6 +2606,10 @@
         isFetchingRoute = false;
         stationNavCallbacks = null;
         stationOffRouteCount = 0;
+        stationMinDistToDestM = Infinity;
+        stationPrevDistToDestM = null;
+        stationDistIncreasingCount = 0;
+        stationOvershootPrompted = false;
         isApproachActive = false;
         activeNavMode = null;
         activeDestLngLat = null;
@@ -2601,6 +2641,19 @@
             if (cb && typeof cb.onArrive === 'function') cb.onArrive(label);
             else stopStationNavigation(true);
             return;
+        }
+        // v5.11 疑似過站：曾進 100m 內（未觸發 40m 到站）又離開 >150m 且距離連續變大 3 次
+        if (distToDestM < stationMinDistToDestM) stationMinDistToDestM = distToDestM;
+        if (stationPrevDistToDestM !== null && distToDestM > stationPrevDistToDestM + 3) {
+            stationDistIncreasingCount++;
+        } else if (stationPrevDistToDestM !== null && distToDestM < stationPrevDistToDestM - 3) {
+            stationDistIncreasingCount = 0;
+        }
+        stationPrevDistToDestM = distToDestM;
+        if (stationOvershootShouldPrompt(stationMinDistToDestM, distToDestM, stationDistIncreasingCount, stationOvershootPrompted)) {
+            stationOvershootPrompted = true;
+            const cbOver = stationNavCallbacks;
+            if (cbOver && typeof cbOver.onOvershoot === 'function') cbOver.onOvershoot(activeDestLabel);
         }
         if (!isFetchingRoute && approachPolylineCoords.length < 2 && !isApproachFallbackMode) {
             // 切站時前一站算路可能還在飛被丟棄，補算本段

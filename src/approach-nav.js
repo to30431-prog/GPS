@@ -24,6 +24,10 @@
     const STATION_NAV_ARRIVE_DIST_M = 40;
     const STATION_OFF_ROUTE_DIST_M = 50;
     const STATION_OFF_ROUTE_CONFIRM_COUNT = 3;
+    // v5.12 路線吸附（僅顯示）：原始 GPS 距路線 ≤30m 時車標/鏡頭吸附到路線投影點，
+    // >30m 不吸附讓真偏離看得出來；到站/偏離重算/過站/暫停判定仍用原始座標。
+    const DISPLAY_SNAP_MAX_DIST_M = 30;
+    const DISPLAY_SNAP_BACKWARD_HOLD_M = 20; // 沿線倒退 ≤20m 視為抖動先 hold，超過才接受（真倒車/重接）
     const DETOUR_WARNING_RATIO = 1.8;
     const FREE_NAV_LONG_PRESS_MS = 650;
     const FREE_NAV_LONG_PRESS_MOVE_PX = 10;
@@ -110,6 +114,9 @@
     let currentStepIndex = 0;
     let approachTraveledSegIdx = 0;
     let approachSnappedState = null;
+    // v5.12 顯示吸附狀態（與引導用 approachSnappedState 分開，門檻 30m、沿線單調前進防倒退抖動）
+    let approachDisplaySnapState = null;
+    let approachDisplaySnapRouteRef = null;
     let hasSpokenNearStart80m = false;
     let lastFallbackSpokenTime = 0;
     let promptRefreshTimer = null;
@@ -425,6 +432,53 @@
         return best;
     }
 
+    // v5.12：清除顯示吸附（導航結束/暫停/換路線時呼叫，顯示恢復原始定位）
+    function clearApproachDisplaySnap() {
+        approachDisplaySnapState = null;
+        approachDisplaySnapRouteRef = null;
+    }
+
+    // v5.12：顯示吸附投影。只回傳顯示用位置/朝向，不寫回原始 GPS 座標或判定狀態。
+    // ≤30m 吸附、>30m 回 null（真偏離看得出來）；沿線 traveledM 單調前進，
+    // 小幅倒退（≤20m）hold 上一個顯示點防抖動，大幅倒退才接受新投影。
+    function computeApproachDisplaySnap(rawLng, rawLat) {
+        if (!isApproachActive || isApproachFallbackMode
+            || !Array.isArray(approachPolylineCoords) || approachPolylineCoords.length < 2
+            || !isValidLngLat(rawLng, rawLat)) {
+            return null;
+        }
+        if (approachDisplaySnapRouteRef !== approachPolylineCoords) {
+            // 新路線（重算/切站）：舊沿線進度作廢，從原始位置重新投影
+            approachDisplaySnapState = null;
+            approachDisplaySnapRouteRef = approachPolylineCoords;
+        }
+        const anchorSegIdx = Math.max(
+            approachTraveledSegIdx || 0,
+            approachDisplaySnapState ? (approachDisplaySnapState.segIdx || 0) : 0
+        );
+        const proj = projectPointOntoApproachPolyline(rawLng, rawLat, approachPolylineCoords, anchorSegIdx);
+        if (!proj || proj.distMeters > DISPLAY_SNAP_MAX_DIST_M) {
+            return null;
+        }
+        const prev = approachDisplaySnapState;
+        if (prev && proj.traveledM < prev.traveledM
+            && (prev.traveledM - proj.traveledM) <= DISPLAY_SNAP_BACKWARD_HOLD_M) {
+            return { ...prev, distMeters: proj.distMeters, held: true };
+        }
+        approachDisplaySnapState = {
+            lng: proj.projLng,
+            lat: proj.projLat,
+            bearing: proj.bearing,
+            segIdx: proj.segIdx,
+            t: proj.t,
+            distMeters: proj.distMeters,
+            traveledM: proj.traveledM,
+            remainingM: proj.remainingM,
+            progressRatio: proj.progressRatio
+        };
+        return { ...approachDisplaySnapState };
+    }
+
     function formatDistanceText(meters) {
         const m = Math.max(0, Math.round(Number(meters) || 0));
         if (m >= 1000) {
@@ -711,6 +765,7 @@
         if (!keepTraveled) {
             approachTraveledSegIdx = 0;
             approachSnappedState = null;
+            clearApproachDisplaySnap();
             cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
         }
         cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
@@ -832,6 +887,7 @@
         lastApproachLineCoords = null;
         approachTraveledSegIdx = 0;
         approachSnappedState = null;
+        clearApproachDisplaySnap();
         cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
         cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
         cachedApproachTraveledGeoJSON = { type: 'FeatureCollection', features: [] };
@@ -2896,9 +2952,19 @@
             return Boolean(isApproachActive && activeNavMode === 'station');
         },
 
+        // v5.12：顯示吸附位置（車標/鏡頭用）。傳原始 GPS 座標；未傳則用最近一筆原始定位。
+        // ≤30m 回投影點＋路線朝向，>30m/未導航/直線保底回 null（顯示原始位置）。
+        getDisplaySnappedPosition(rawLng, rawLat) {
+            const lng = isValidLngLat(rawLng, rawLat) ? Number(rawLng)
+                : (Array.isArray(lastVehicleLngLat) ? lastVehicleLngLat[0] : NaN);
+            const lat = isValidLngLat(rawLng, rawLat) ? Number(rawLat)
+                : (Array.isArray(lastVehicleLngLat) ? lastVehicleLngLat[1] : NaN);
+            return computeApproachDisplaySnap(lng, lat);
+        },
+
         getSnappedPosition() {
-            if (!isApproachActive || isApproachFallbackMode || !approachSnappedState) return null;
-            return { ...approachSnappedState };
+            // v5.12：與顯示吸附同一門檻（≤30m），避免前往起點路徑吸附到 45m 外
+            return this.getDisplaySnappedPosition();
         },
 
         requestDualEngineRoute,

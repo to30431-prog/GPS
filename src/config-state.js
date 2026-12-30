@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v5.11';
+const APP_VERSION = 'v5.12';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v5.11
+// 確保畫面上所有版本號膠囊同步顯示為 v5.12
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -1011,17 +1011,27 @@ function handleIdleGpsPosition(pos) {
         const acc = Math.round(filtered.accuracy);
         const accEl = document.getElementById('accuracyText');
         if (accEl) accEl.innerText = `± ${acc} m`;
+        // v5.12 路線吸附（僅顯示）：逐站/自由導航中車標與鏡頭跟吸附後位置（≤30m），
+        // >30m 或導航結束/暫停回原始定位；filtered/lastKnownLngLat 原始座標不動，
+        // 到站/偏離/過站/暫停移動判定仍用原始座標。
+        const displaySnap = window.ApproachNav?.isAnyNavActive?.()
+            ? window.ApproachNav.getDisplaySnappedPosition?.(filtered.lng, filtered.lat)
+            : null;
+        const displayLngLat = displaySnap ? [displaySnap.lng, displaySnap.lat] : [filtered.lng, filtered.lat];
+        const displayHeading = (displaySnap && typeof displaySnap.bearing === 'number' && !isNaN(displaySnap.bearing))
+            ? displaySnap.bearing
+            : filtered.heading;
         if (vehicleMarker) {
-            smoothMoveVehicleMarker([filtered.lng, filtered.lat], filtered.heading, 750);
+            smoothMoveVehicleMarker(displayLngLat, displayHeading, 750);
         }
         const allowPullBack = (typeof canAutoPullBack === 'function') ? canAutoPullBack() : false;
         const inReplay = (typeof isRouteReplayActive === 'function') && isRouteReplayActive();
         if ((!filtered.isStationary || filtered.isWakeupFix) && allowPullBack && !inReplay && !isTemporarilyPanning) {
             const targetZoom = getDynamicZoomBySpeed(filtered.speedKmh);
             map.easeTo({
-                center: [filtered.lng, filtered.lat],
+                center: displayLngLat,
                 zoom: targetZoom,
-                bearing: isHeadingUpMode ? filtered.heading : map.getBearing(),
+                bearing: isHeadingUpMode ? displayHeading : map.getBearing(),
                 offset: [0, 100],
                 duration: 600
             });

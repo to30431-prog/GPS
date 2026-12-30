@@ -591,9 +591,24 @@ function smoothMoveVehicleMarker(targetLngLat, targetHeading, durationMs = 750) 
         ensureVehicleMarkerOnMap(targetLngLat, targetHeading);
     }
     if (!vehicleMarker) return;
-    const endLng = Number(targetLngLat[0]);
-    const endLat = Number(targetLngLat[1]);
-    const endHeading = typeof targetHeading === 'number' && !isNaN(targetHeading) ? targetHeading : vehicleVisualHeading;
+    let endLng = Number(targetLngLat[0]);
+    let endLat = Number(targetLngLat[1]);
+    let endHeading = typeof targetHeading === 'number' && !isNaN(targetHeading) ? targetHeading : vehicleVisualHeading;
+
+    // v5.12 路線吸附（僅顯示）：approach 導航（逐站/前往起點/自由）進行中，
+    // 原始 GPS 距路線 ≤30m 時車標吸附到路線投影點、朝向沿路線；>30m 不吸附。
+    // 只改顯示目標，不動 lastKnownLngLat/currentHeading 等原始判定座標；
+    // 補間動畫本身即平滑過渡，吸附進出不會瞬跳。
+    if (window.ApproachNav?.isAnyNavActive?.()) {
+        const displaySnap = window.ApproachNav.getDisplaySnappedPosition?.(endLng, endLat);
+        if (displaySnap) {
+            endLng = displaySnap.lng;
+            endLat = displaySnap.lat;
+            if (typeof displaySnap.bearing === 'number' && !isNaN(displaySnap.bearing)) {
+                endHeading = displaySnap.bearing;
+            }
+        }
+    }
 
     if (vehicleAnimFrameId !== null) {
         cancelAnimationFrame(vehicleAnimFrameId);
@@ -2407,19 +2422,28 @@ function canAutoResumeCameraFollow() {
 function recenterCameraToVehicle(durationMs = 450) {
     if (!map) return;
     const replayActive = isRouteReplayActive();
-    const targetCenter = (replayActive && Array.isArray(vehicleVisualLngLat) && vehicleVisualLngLat.length >= 2)
-        ? vehicleVisualLngLat
-        : lastKnownLngLat;
+    // v5.12：approach 導航中鏡頭跟吸附後位置（≤30m），畫面穩定；原始座標不動
+    const displaySnap = (!replayActive && window.ApproachNav?.isAnyNavActive?.()
+        && Array.isArray(lastKnownLngLat) && lastKnownLngLat.length >= 2)
+        ? window.ApproachNav.getDisplaySnappedPosition?.(lastKnownLngLat[0], lastKnownLngLat[1])
+        : null;
+    const targetCenter = displaySnap
+        ? [displaySnap.lng, displaySnap.lat]
+        : ((replayActive && Array.isArray(vehicleVisualLngLat) && vehicleVisualLngLat.length >= 2)
+            ? vehicleVisualLngLat
+            : lastKnownLngLat);
     if (!targetCenter) return;
     const resumeZoom = replayActive
         ? map.getZoom()
         : ((followWatchId !== null || isRecording || window.ApproachNav?.isAnyNavActive?.())
             ? getDynamicZoomBySpeed(lastRecordedSpeedKmh)
             : Math.max(map.getZoom(), 17));
-    const activeHeading = (typeof vehicleVisualHeading === 'number' && !isNaN(vehicleVisualHeading))
-        ? vehicleVisualHeading
-        : currentHeading;
-    currentHeading = activeHeading;
+    const activeHeading = (displaySnap && typeof displaySnap.bearing === 'number' && !isNaN(displaySnap.bearing))
+        ? displaySnap.bearing
+        : ((typeof vehicleVisualHeading === 'number' && !isNaN(vehicleVisualHeading))
+            ? vehicleVisualHeading
+            : currentHeading);
+    if (!displaySnap) currentHeading = activeHeading;
     vehicleVisualHeading = activeHeading;
     const targetBearing = isHeadingUpMode ? activeHeading : 0;
     map.easeTo({

@@ -1982,6 +1982,18 @@ body[data-theme="night"] #fleetUserBadgeBtn {
     cursor: grab;
 }
 
+.custom-route-pin-wrapper.is-editable {
+    touch-action: none;
+    padding: 10px;
+    margin: -10px;
+}
+.custom-route-pin-wrapper.is-dragging-pin {
+    z-index: 999 !important;
+}
+.custom-route-pin-wrapper.is-dragging-pin .custom-route-pin-inner {
+    transform: scale(1.3) translateY(-8px);
+    filter: drop-shadow(0 10px 14px rgba(0,0,0,0.5));
+}
 .custom-route-pin-wrapper.is-editable .custom-route-pin-inner:active {
     cursor: grabbing;
 }

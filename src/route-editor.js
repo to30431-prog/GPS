@@ -6041,7 +6041,7 @@ function renderRouteCustomPins(route, editable = false) {
         const wrapperEl = document.createElement('div');
         wrapperEl.className = `custom-route-pin-wrapper ${editable ? 'is-editable' : ''}`;
         wrapperEl.title = editable
-            ? '點擊展開插釘提醒卡片（含低調修改/刪除鈕），按住可拖曳微調位置'
+            ? '短按展開提醒卡，長按拖曳調整位置、放開釘住'
             : '點擊展開完整插釘敘述提醒';
 
         const innerEl = document.createElement('div');
@@ -6071,28 +6071,73 @@ function renderRouteCustomPins(route, editable = false) {
             element: wrapperEl,
             anchor: 'bottom-left',
             offset: [-14, 0],
-            draggable: Boolean(editable),
+            draggable: false,
             rotationAlignment: 'viewport',
             pitchAlignment: 'viewport'
         }).setLngLat([Number(pin.lng), Number(pin.lat)]).addTo(map);
 
         if (editable) {
-            m.on('dragstart', () => {
-                closeActiveCustomRoutePinPopup();
-                pushEditUndoSnapshot(route);
+            // 長按 0.3 秒進入拖曳：圖示放大浮起、鎖住地圖平移，跟著手指走，
+            // 放開才釘到最後位置；短按仍是開啟提醒卡。放開後重新長按可再移動。
+            let pressTimer = null;
+            let dragging = false;
+            let suppressClick = false;
+            let startX = 0, startY = 0;
+            const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+            wrapperEl.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
+                startX = e.clientX; startY = e.clientY;
+                cancelPress();
+                pressTimer = setTimeout(() => {
+                    pressTimer = null;
+                    dragging = true;
+                    suppressClick = true;
+                    closeActiveCustomRoutePinPopup();
+                    pushEditUndoSnapshot(route);
+                    try { map.dragPan.disable(); } catch (err) {}
+                    try { wrapperEl.setPointerCapture(e.pointerId); } catch (err) {}
+                    wrapperEl.classList.add('is-dragging-pin');
+                    vibrate(30);
+                }, 300);
             });
-            m.on('dragend', () => {
+            wrapperEl.addEventListener('pointermove', (e) => {
+                if (!dragging) {
+                    if (pressTimer && Math.hypot(e.clientX - startX, e.clientY - startY) > 12) cancelPress();
+                    return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                    const rect = map.getCanvasContainer().getBoundingClientRect();
+                    const lngLat = map.unproject([e.clientX - rect.left, e.clientY - rect.top]);
+                    m.setLngLat([lngLat.lng, lngLat.lat]);
+                } catch (err) {}
+            });
+            const endDrag = (e) => {
+                cancelPress();
+                if (!dragging) return;
+                dragging = false;
                 const pos = m.getLngLat();
                 pin.lng = Number(pos.lng.toFixed(6));
                 pin.lat = Number(pos.lat.toFixed(6));
+                wrapperEl.classList.remove('is-dragging-pin');
+                try { map.dragPan.enable(); } catch (err) {}
                 vibrate(20);
+                setTimeout(() => { suppressClick = false; }, 350);
+            };
+            wrapperEl.addEventListener('pointerup', endDrag);
+            wrapperEl.addEventListener('pointercancel', endDrag);
+            wrapperEl.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (suppressClick) return;
+                openCustomRoutePinPopupCard(route, pin, pIdx);
+            });
+        } else {
+            wrapperEl.addEventListener('click', (e) => {
+                e.stopPropagation();
+                openCustomRoutePinPopupCard(route, pin, pIdx);
             });
         }
-
-        wrapperEl.addEventListener('click', (e) => {
-            e.stopPropagation();
-            openCustomRoutePinPopupCard(route, pin, pIdx);
-        });
 
         domMarkers.push(m);
     });

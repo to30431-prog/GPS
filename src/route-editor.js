@@ -1829,6 +1829,7 @@ function renderRouteMarkers(route) {
         renderRouteCallouts(route, false);
         updateRouteBrushStrokesLayer(route);
         renderRouteCustomPins(route, false);
+        renderRouteStickers(route, false);
         renderRouteTextLabels(route, false);
     } else {
         updateCalloutLeaderLines(null);
@@ -2464,6 +2465,7 @@ const modeCalloutBtn = document.getElementById('modeCalloutBtn');
 const modeBrushBtn = document.getElementById('modeBrushBtn');
 const modeCustomPinBtn = document.getElementById('modeCustomPinBtn');
 const modeTextLabelBtn = document.getElementById('modeTextLabelBtn');
+const modeStickerBtn = document.getElementById('modeStickerBtn');
 const brushAnnotationToolbar = document.getElementById('brushAnnotationToolbar');
 const brushStrokeCountText = document.getElementById('brushStrokeCountText');
 const btnBrushUndoStroke = document.getElementById('btnBrushUndoStroke');
@@ -2603,6 +2605,7 @@ function pushEditUndoSnapshot(route) {
         callouts: JSON.parse(JSON.stringify(route.callouts || [])),
         brushStrokes: JSON.parse(JSON.stringify(route.brushStrokes || [])),
         customPins: JSON.parse(JSON.stringify(route.customPins || [])),
+        stickers: JSON.parse(JSON.stringify(route.stickers || [])),
         textLabels: JSON.parse(JSON.stringify(route.textLabels || [])),
         daySegments: JSON.parse(JSON.stringify(route.daySegments || [])),
         autoChainConfig: route.autoChainConfig ? JSON.parse(JSON.stringify(route.autoChainConfig)) : null,
@@ -4721,6 +4724,9 @@ function setEditSubMode(mode) {
     if (modeCustomPinBtn) modeCustomPinBtn.className = (mode === 'customPin')
         ? "bg-indigo-600 text-white font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap flex items-center justify-center"
         : inactiveClass;
+    if (modeStickerBtn) modeStickerBtn.className = (mode === 'sticker')
+        ? "bg-green-600 text-white font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap flex items-center justify-center"
+        : inactiveClass;
     if (modeTextLabelBtn) modeTextLabelBtn.className = (mode === 'textLabel')
         ? "bg-teal-600 text-white font-black text-[10px] sm:text-[11px] px-0.5 py-1.5 rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap flex items-center justify-center"
         : inactiveClass;
@@ -4806,6 +4812,14 @@ function setEditSubMode(mode) {
             promptEl.className = "bg-indigo-600 text-white font-extrabold text-xs px-4 py-1.5 rounded-full shadow-lg pointer-events-auto transition-colors text-center max-w-md";
             promptEl.innerText = "📍 請點擊地圖任意位置放置「自訂插釘」（可選水滴/倒錐/圓釘/旗幟/垃圾桶、顏色與文字提醒）";
         }
+    } else if (mode === 'sticker') {
+        selectedEditNodeIdx = -1;
+        updateNodeTrimPanelUI(route);
+        clearPathEditMarkers();
+        if (promptEl) {
+            promptEl.className = "bg-green-600 text-white font-extrabold text-xs px-4 py-1.5 rounded-full shadow-lg pointer-events-auto transition-colors text-center max-w-md";
+            promptEl.innerText = "🗑️ 點地圖把垃圾桶貼圖貼上，貼好後點它可調大小、長按拖曳移動";
+        }
     } else if (mode === 'textLabel') {
         selectedEditNodeIdx = -1;
         updateNodeTrimPanelUI(route);
@@ -4829,6 +4843,7 @@ if (modeCalloutBtn) modeCalloutBtn.onclick = () => setEditSubMode('callout');
 if (modeBrushBtn) modeBrushBtn.onclick = () => setEditSubMode('brush');
 if (modeCustomPinBtn) modeCustomPinBtn.onclick = () => setEditSubMode('customPin');
 if (modeTextLabelBtn) modeTextLabelBtn.onclick = () => setEditSubMode('textLabel');
+if (modeStickerBtn) modeStickerBtn.onclick = () => setEditSubMode('sticker');
 
 if (btnUndoFreehand) {
     btnUndoFreehand.onclick = () => {
@@ -4842,6 +4857,7 @@ if (btnUndoFreehand) {
         route.callouts = Array.isArray(prevState.callouts) ? prevState.callouts : [];
         route.brushStrokes = Array.isArray(prevState.brushStrokes) ? prevState.brushStrokes : [];
         route.customPins = Array.isArray(prevState.customPins) ? prevState.customPins : [];
+        route.stickers = Array.isArray(prevState.stickers) ? prevState.stickers : [];
         route.textLabels = Array.isArray(prevState.textLabels) ? prevState.textLabels : [];
         clearPendingCalloutAnchor();
         selectedEditNodeIdx = (prevState.selectedEditNodeIdx !== undefined && prevState.selectedEditNodeIdx < route.points.length)
@@ -5450,6 +5466,7 @@ function renderEditableRouteMarkers(route, autoFocusCalloutId = null) {
     renderRouteCallouts(route, true, autoFocusCalloutId);
     renderRouteBrushStrokesEditable(route);
     renderRouteCustomPins(route, true);
+    renderRouteStickers(route, true);
     renderRouteTextLabels(route, true);
 }
 
@@ -6023,6 +6040,149 @@ function openCustomRoutePinPopupCard(route, pin, pinIdx) {
         rotationAlignment: 'viewport',
         pitchAlignment: 'viewport'
     }).setLngLat([Number(pin.lng), Number(pin.lat)]).addTo(map);
+}
+
+
+// ==========================================
+// 🗑️ 貼圖引擎：圖示以「地面公尺」為大小貼在地圖上，
+// 中心對準座標，縮放時跟地面一起變大變小，位置不偏移
+// ==========================================
+let selectedStickerIdx = -1;
+let stickerZoomBound = false;
+function stickerPxForSizeM(sizeM, lat) {
+    const z = (typeof map !== 'undefined' && map && typeof map.getZoom === 'function') ? map.getZoom() : 17;
+    const metersPerPx = 40075016.686 * Math.cos((lat || 24.94) * Math.PI / 180) / (256 * Math.pow(2, z));
+    return Math.max(6, sizeM / metersPerPx);
+}
+function updateAllStickerSizes() {
+    document.querySelectorAll('.route-sticker-el').forEach(el => {
+        const sizeM = Number(el.dataset.sizeM) || 14;
+        const lat = Number(el.dataset.lat) || 24.94;
+        const px = stickerPxForSizeM(sizeM, lat);
+        el.style.width = px.toFixed(1) + 'px';
+        el.style.height = (px * 34 / 30).toFixed(1) + 'px';
+    });
+}
+function bindStickerZoom() {
+    if (stickerZoomBound || typeof map === 'undefined' || !map || typeof map.on !== 'function') return;
+    stickerZoomBound = true;
+    map.on('zoom', updateAllStickerSizes);
+}
+function trashbinStickerSVG() {
+    return `<svg viewBox="0 0 30 34" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12 2.5h6" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>
+        <path d="M12 2.5h6" stroke="#14532d" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M4 6.5h22" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round"/>
+        <path d="M4 6.5h22" stroke="#14532d" stroke-width="3.2" stroke-linecap="round"/>
+        <path d="M6 10h18l-1.6 17.5a3 3 0 0 1-3 2.7h-8.8a3 3 0 0 1-3-2.7L6 10Z" fill="#16a34a" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M11 14.5v10.5M15 14.5v10.5M19 14.5v10.5" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+    </svg>`;
+}
+function ensureStickerBar() {
+    let bar = document.getElementById('stickerEditBar');
+    if (bar) return bar;
+    bar = document.createElement('div');
+    bar.id = 'stickerEditBar';
+    bar.className = 'hidden fixed left-3 right-3 z-[100001] bg-slate-900/95 text-white rounded-2xl shadow-2xl px-3 py-2.5';
+    bar.style.bottom = 'calc(env(safe-area-inset-bottom, 0px) + 118px)';
+    bar.innerHTML = `
+        <div class="flex items-center gap-2">
+            <span class="text-[13px] font-black shrink-0">🗑️ 貼圖大小</span>
+            <input id="stickerSizeRange" type="range" min="4" max="40" step="1" value="24" class="flex-1">
+            <span id="stickerSizeText" class="text-[12px] font-black w-10 text-right">24m</span>
+            <button id="btnStickerDelete" class="shrink-0 bg-red-600 active:scale-95 text-white text-[13px] font-black rounded-xl px-3 py-2">刪除</button>
+            <button id="btnStickerDone" class="shrink-0 bg-green-600 active:scale-95 text-white text-[13px] font-black rounded-xl px-3 py-2">完成</button>
+        </div>
+        <div class="text-[11px] opacity-80 mt-1">長按貼圖可拖曳移動；大小固定在地面，縮放地圖不會偏移</div>`;
+    document.body.appendChild(bar);
+    bar.querySelector('#stickerSizeRange').addEventListener('input', (e) => {
+        const route = getActiveWorkingRoute();
+        if (!route || selectedStickerIdx < 0 || !route.stickers?.[selectedStickerIdx]) return;
+        route.stickers[selectedStickerIdx].sizeM = Number(e.target.value);
+        bar.querySelector('#stickerSizeText').textContent = e.target.value + 'm';
+        renderEditableRouteMarkers(route);
+    });
+    bar.querySelector('#btnStickerDelete').addEventListener('click', () => {
+        const route = getActiveWorkingRoute();
+        if (!route || selectedStickerIdx < 0) return;
+        pushEditUndoSnapshot(route);
+        route.stickers.splice(selectedStickerIdx, 1);
+        selectedStickerIdx = -1;
+        bar.classList.add('hidden');
+        renderEditableRouteMarkers(route);
+    });
+    bar.querySelector('#btnStickerDone').addEventListener('click', () => {
+        selectedStickerIdx = -1;
+        bar.classList.add('hidden');
+    });
+    return bar;
+}
+function selectRouteSticker(route, idx) {
+    selectedStickerIdx = idx;
+    const bar = ensureStickerBar();
+    const stk = route?.stickers?.[idx];
+    if (!stk) { bar.classList.add('hidden'); return; }
+    bar.querySelector('#stickerSizeRange').value = stk.sizeM || 14;
+    bar.querySelector('#stickerSizeText').textContent = (stk.sizeM || 14) + 'm';
+    bar.classList.remove('hidden');
+}
+function renderRouteStickers(route, editable = false) {
+    if (!route) return;
+    bindStickerZoom();
+    if (!Array.isArray(route.stickers)) route.stickers = [];
+    route.stickers.forEach((stk, sIdx) => {
+        if (!stk || typeof stk.lng !== 'number' || typeof stk.lat !== 'number') return;
+        const el = document.createElement('div');
+        el.className = 'route-sticker-el';
+        el.dataset.sizeM = stk.sizeM || 14;
+        el.dataset.lat = stk.lat;
+        el.style.pointerEvents = editable ? 'auto' : 'none';
+        el.style.touchAction = 'none';
+        el.innerHTML = trashbinStickerSVG();
+        const m = new maplibregl.Marker({ element: el, anchor: 'center', rotationAlignment: 'viewport', pitchAlignment: 'viewport' })
+            .setLngLat([stk.lng, stk.lat]).addTo(map);
+        if (editable) {
+            let pressTimer = null, dragging = false, sx = 0, sy = 0, pressMs = 0;
+            el.addEventListener('touchstart', (e) => {
+                e.stopPropagation();
+                const tch = e.touches[0]; sx = tch.clientX; sy = tch.clientY; pressMs = Date.now();
+                pressTimer = setTimeout(() => {
+                    dragging = true; pushEditUndoSnapshot(route);
+                    try { map.dragPan.disable(); } catch (err) {}
+                    vibrate(30);
+                }, 250);
+            }, { passive: true });
+            el.addEventListener('touchmove', (e) => {
+                const tch = e.touches[0];
+                if (dragging) {
+                    e.preventDefault(); e.stopPropagation();
+                    const rect = map.getCanvasContainer().getBoundingClientRect();
+                    const ll = map.unproject([tch.clientX - rect.left, tch.clientY - rect.top]);
+                    m.setLngLat([ll.lng, ll.lat]);
+                } else if (pressTimer && Math.hypot(tch.clientX - sx, tch.clientY - sy) > 24) {
+                    clearTimeout(pressTimer); pressTimer = null;
+                }
+            }, { passive: false });
+            const end = (e) => {
+                if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+                if (dragging) {
+                    dragging = false;
+                    const pos = m.getLngLat();
+                    stk.lng = Number(pos.lng.toFixed(6)); stk.lat = Number(pos.lat.toFixed(6));
+                    el.dataset.lat = stk.lat;
+                    try { map.dragPan.enable(); } catch (err) {}
+                    vibrate(20);
+                } else if (Date.now() - pressMs < 250) {
+                    selectRouteSticker(route, sIdx);
+                }
+            };
+            el.addEventListener('touchend', end);
+            el.addEventListener('touchcancel', end);
+            el.addEventListener('click', (e) => { e.stopPropagation(); selectRouteSticker(route, sIdx); });
+        }
+        domMarkers.push(m);
+    });
+    updateAllStickerSizes();
 }
 
 // 插釘圖示隨地圖縮放輕微變大小（設上下限），拉遠時藏標籤只留圖示，
@@ -7903,7 +8063,17 @@ map.on('click', (e) => {
         return;
     }
 
-    if (editSubMode === 'customPin') {
+    if (editSubMode === 'sticker') {
+        const clickLng = Number(e.lngLat.lng.toFixed(6));
+        const clickLat = Number(e.lngLat.lat.toFixed(6));
+        if (!Array.isArray(route.stickers)) route.stickers = [];
+        pushEditUndoSnapshot(route);
+        route.stickers.push({ id: 'stk_' + Date.now(), type: 'trashbin', lng: clickLng, lat: clickLat, sizeM: 24 });
+        vibrate(25);
+        renderEditableRouteMarkers(route);
+        selectRouteSticker(route, route.stickers.length - 1);
+        return;
+    } else if (editSubMode === 'customPin') {
         const clickLng = Number(e.lngLat.lng.toFixed(6));
         const clickLat = Number(e.lngLat.lat.toFixed(6));
         vibrate(25);

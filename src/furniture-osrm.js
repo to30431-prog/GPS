@@ -1582,6 +1582,25 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
 
     const validHeading = normalizeFurnitureHeadingDeg(originHeading);
 
+    // 社區模式：一次把全部站點交給 OSRM 算整條路（實測同組針 591m 沿巷走），
+    // 不逐段雙軌拼接，避免段間直線切角與強制順向大繞圈；家具模式維持逐段雙軌＋靠右
+    if (isCommunityModeVariant()) {
+        try {
+            const coordStr = waypoints.map(w => `${w.lng},${w.lat}`).join(';');
+            const radiusStr = waypoints.map(() => '200').join(';');
+            const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&radiuses=${radiusStr}`;
+            const res = await fetchWithTimeout(url, {}, 10000);
+            if (res.ok) {
+                const data = await res.json();
+                const coords = data?.routes?.[0]?.geometry?.coordinates;
+                if (data?.code === 'Ok' && Array.isArray(coords) && coords.length >= 2) {
+                    return densifyRoadCoordinates(coords, 8);
+                }
+            }
+        } catch (e) {}
+        // 整條算不出才退回逐段
+    }
+
     // 依序逐段拆解計算：每段皆攜帶前一段抵達時的真實車頭航向 rollingHeading，並執行「路徑A (continue_straight=true + bearings) vs 路徑B (無強制直行)」雙軌 400 公尺門檻比對
     const combinedCoords = [];
     let rollingHeading = validHeading;

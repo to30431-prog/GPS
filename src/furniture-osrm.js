@@ -20,6 +20,8 @@ function isCommunityModeVariant() { return furnitureModeVariant === 'community';
 // async 開始時捕捉 context，完成寫入／存檔／上傳後處理／render 前先確認仍是同一代，
 // 若使用者已切換模式就丟棄舊回應，避免共享針寫進社區 key、或社區路線被上傳共享。
 let furnitureModeGeneration = 0;
+// 🧭 逐站導航狀態（v5.05 前移宣告：同步列/面板 UI 在檔案前段就會讀 active 決定隱藏，避免 TDZ）
+let furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
 // 目前記憶體中的家具資料是否已確認載入雲端共享版；未載入前禁止 PUT，避免空／舊資料覆寫全隊空間
 let isFurnitureSharedDataLoaded = false;
 let furnitureFetchQueued = false;
@@ -63,7 +65,8 @@ try {
 let isFurnitureManualSyncInProgress = false;
 function updateFurnitureSyncUI() {
     const bar = document.getElementById('furnitureSyncBar');
-    if (bar) bar.classList.toggle('hidden', isCommunityModeVariant());
+    // v5.05：逐站導航中左下只留導航時速/ETA 卡，同步列隱藏（結束後由 updateFurnitureStationNavUI 恢復）
+    if (bar) bar.classList.toggle('hidden', isCommunityModeVariant() || furnitureStationNavState.active);
     const toggle = document.getElementById('furnitureAutoSyncToggle');
     if (toggle) toggle.checked = isFurnitureAutoSyncEnabled;
     const btn = document.getElementById('btnFurnitureManualSync');
@@ -430,8 +433,9 @@ function updateFurniturePanelUI() {
     }
 
     // 二、家具路線串接完成後，動態顯示「🧭 循跡導航」與「▶️ 路線播放」兩顆按鈕
+    // v5.05：逐站導航中隱藏（會蓋住 approach 右下 Google 導航/一般捷徑懸浮鈕），結束後面板重算自動恢復
     if (routeNavBar) {
-        if (hasConnectedRoute && !isFurnitureManualConnecting) {
+        if (hasConnectedRoute && !isFurnitureManualConnecting && !furnitureStationNavState.active) {
             routeNavBar.classList.remove('hidden');
         } else {
             routeNavBar.classList.add('hidden');
@@ -2344,8 +2348,6 @@ document.getElementById('btnFurnitureStartFollowNav')?.addEventListener('click',
 // 🧭 逐站導航：真導航逐站算路（重用 approach-nav 引擎），偏離自動重算、到站切下一站
 // 與循跡導航並存；家具/社區共用（針來源相同）。到站不自動標記完成，由使用者按「標記完成」。
 // ==========================================
-let furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
-
 function findNextStationPinIndex(pins, afterIdx, skippedIds) {
     if (!Array.isArray(pins)) return -1;
     for (let i = Math.max(0, afterIdx + 1); i < pins.length; i++) {
@@ -2359,20 +2361,46 @@ function updateFurnitureStationNavUI() {
     const startBtn = document.getElementById('btnFurnitureStationNav');
     const bar = document.getElementById('furnitureStationNavBar');
     const pinsCount = Array.isArray(furnitureActiveData?.pins) ? furnitureActiveData.pins.length : 0;
-    const showStart = isFurnitureModeActive && !furnitureStationNavState.active && pinsCount > 0;
+    const active = furnitureStationNavState.active;
+    const showStart = isFurnitureModeActive && !active && pinsCount > 0;
     if (startBtn) {
         startBtn.classList.toggle('hidden', !showStart);
         startBtn.classList.toggle('flex', showStart);
     }
     if (bar) {
-        bar.classList.toggle('hidden', !furnitureStationNavState.active);
-        bar.classList.toggle('flex', furnitureStationNavState.active);
+        bar.classList.toggle('hidden', !active);
+        bar.classList.toggle('flex', active);
     }
+    // v5.05 UI 重疊修復：逐站導航中隱藏家具左右下角舊按鈕列，讓 approach 導航懸浮鈕
+    // （右下 Google 導航/一般捷徑 bottom-[5.8rem]、左下時速/ETA 卡）完整露出；
+    // 右下只剩逐站控制列（站名＋跳過/完成/結束，bottom-4 起算高約 72px，頂部低於懸浮鈕不重疊）。
+    // 結束（active=false）時成對恢復；循跡/播放列由 updateFurniturePanelUI 依路線狀態重算。
+    const undoClearBar = document.getElementById('furnitureUndoClearBar');
+    if (undoClearBar) {
+        undoClearBar.classList.toggle('hidden', active);
+        undoClearBar.classList.toggle('flex', !active);
+    }
+    const routeNavBar = document.getElementById('furnitureRouteNavBar');
+    if (routeNavBar && active) routeNavBar.classList.add('hidden');
+    const statsCapsule = document.getElementById('furnitureStatsCapsule');
+    if (statsCapsule) {
+        statsCapsule.classList.toggle('hidden', active);
+        statsCapsule.classList.toggle('flex', !active);
+    }
+    const syncBar = document.getElementById('furnitureSyncBar');
+    if (syncBar) syncBar.classList.toggle('hidden', active || isCommunityModeVariant());
+    // 社區模式串線三顆在右側直排（bottom:122px），逐站導航中同樣會壓到懸浮鈕，一併隱藏
+    const connectControls = document.getElementById('furnitureLeftConnectControls');
+    // 此列在家具 UI 容器外，非家具模式本來就隱藏，恢復時不可誤顯示到一般模式
+    if (connectControls) connectControls.classList.toggle('hidden', active || !isFurnitureModeActive);
 }
 
 function resetFurnitureStationNavState() {
     furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
     updateFurnitureStationNavUI();
+    // v5.05：結束逐站導航後面板重算，恢復循跡/播放列（依路線狀態）與同步列/統計膠囊
+    // 所有結束路徑（結束鈕、轉彎卡✕ onStop、全部跑完、切模式/清空 stop）都經此函式
+    if (isFurnitureModeActive) updateFurniturePanelUI();
 }
 
 function stopFurnitureStationNav() {

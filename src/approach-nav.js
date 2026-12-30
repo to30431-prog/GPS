@@ -1209,9 +1209,10 @@
         // 前往起點導航頂部全寬深色懸浮大卡片（青藍邊框、本體 pointer-events-none 不擋手勢，僅關閉與繞路鈕可點；無圖示時自動隱藏左側方框）
         card.className = 'hidden fixed top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-[115] w-[95vw] max-w-[540px] bg-slate-900/95 backdrop-blur-md text-white rounded-3xl shadow-2xl border-2 border-cyan-400 px-4 sm:px-5 py-3.5 pointer-events-none select-none';
         card.innerHTML = `
+            <style>@keyframes approachTurnSpin{to{transform:rotate(360deg)}}</style>
             <div class="flex items-center gap-4">
                 <div id="approachTurnIconBox" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/25 border-2 border-cyan-300/80 flex items-center justify-center flex-shrink-0 text-white shadow-inner">
-                    <i id="approachTurnIcon" class="fa-solid fa-arrow-up text-[34px] sm:text-[40px] text-white"></i>
+                    <div id="approachTurnIcon" class="w-10 h-10 sm:w-11 sm:h-11" aria-hidden="true"></div>
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="flex items-baseline gap-2.5 flex-wrap leading-none">
@@ -1269,50 +1270,51 @@
         turnDetourRowEl = card.querySelector('#approachDetourRow');
     }
 
+
+    // ==========================================
+    // 自繪 SVG 轉彎圖示（不靠 FontAwesome）：粗圓角白線＋青色輔助線，左側類以鏡射右側保證一致
+    // ==========================================
+    const TURN_ICON_PATHS = {
+        'straight': '<path d="M24 42V17" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M12.5 26L24 12l11.5 14" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'depart': '<circle cx="24" cy="41" r="4" fill="#22d3ee"/><path d="M24 36V17" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M12.5 26L24 12l11.5 14" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'keep-straight': '<path d="M14 42c0-8-3-12-7-16M34 42c0-8 3-12 7-16" stroke="#22d3ee" stroke-width="4.5" stroke-linecap="round" fill="none" opacity="0.55"/><path d="M24 42V17" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M12.5 26L24 12l11.5 14" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'slight-right': '<path d="M14 42c0-13 7-22 19-27" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M23.5 12.5L37 12l-.5 13.5" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'right': '<path d="M15 42V29c0-7 4-11 11-11h7" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M26 7l12 11-12 11" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'sharp-right': '<path d="M15 42V27c0-8 6-13 14-11l6 2" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M28 9l11 11-13 6" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'uturn': '<path d="M34 42V20c0-7-5-12-11-12S12 13 12 20v13" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M3.5 26L12 37l8.5-11" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'keep-right': '<path d="M17 42V9" stroke="#22d3ee" stroke-width="4.5" stroke-linecap="round" fill="none" opacity="0.55"/><path d="M17 42c0-12 7-20 17-25" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M24.5 14.5L38 14l-.5 13.5" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'ramp-on-right': '<path d="M38 42c0-9-7-14-15-18" stroke="#22d3ee" stroke-width="4.5" stroke-linecap="round" fill="none" opacity="0.6"/><path d="M19 42V17" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M8.5 26L19 12l10.5 14" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'ramp-off-right': '<path d="M17 42V8" stroke="#22d3ee" stroke-width="4.5" stroke-linecap="round" fill="none" opacity="0.55"/><path d="M17 42c0-13 7-22 18-27" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M25.5 12.5L39 12l-.5 13.5" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'ramp-straight': '<path d="M11 43L18 12M37 43L30 12" stroke="#22d3ee" stroke-width="4.5" stroke-linecap="round" fill="none" opacity="0.6"/><path d="M24 40V19" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M14.5 27L24 14l9.5 13" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'merge': '<path d="M12 42c0-10 5-15 12-19M36 42c0-10-5-15-12-19" stroke="#22d3ee" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.75"/><path d="M24 26V16" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M13.5 24L24 11l10.5 13" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'roundabout': '<path d="M24 43V34" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M24 34a13 13 0 1 1 12-17" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M28.5 7.5L38.5 14l-11 4.5" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'roundabout-exit': '<path d="M24 43V34" stroke="#22d3ee" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.7"/><path d="M24 34a13 13 0 1 1 9-20" stroke="#22d3ee" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.7"/><path d="M31 15l8-6" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M30.5 6.5L42 6l-1 11.5" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+        'arrive': '<path d="M15 43V7" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M18 9h19l-5 7 5 7H18z" fill="#22d3ee"/><path d="M24 9v6h6V9zM30 15v8h-6v-8z" fill="#fff" opacity="0.9"/>',
+        'compass': '<circle cx="24" cy="24" r="17" stroke="#22d3ee" stroke-width="4.5" fill="none" opacity="0.8"/><path d="M31 15l-4.5 11.5L15 31l4.5-11.5z" fill="#fff"/><circle cx="24" cy="24" r="2.6" fill="#0f172a"/>',
+        'spinner': '<path d="M24 7a17 17 0 1 1-12 5" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/><path d="M7 4l5 10 9-6" stroke="#22d3ee" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+    };
+    const TURN_ICON_MIRROR = {
+        'slight-left': 'slight-right', 'left': 'right', 'sharp-left': 'sharp-right',
+        'keep-left': 'keep-right', 'ramp-on-left': 'ramp-on-right', 'ramp-off-left': 'ramp-off-right',
+        'uturn-right': 'uturn'
+    };
+    function turnIconSvg(iconKey) {
+        const key = String(iconKey || '').trim();
+        const mirrorOf = TURN_ICON_MIRROR[key];
+        const paths = TURN_ICON_PATHS[mirrorOf || key] || TURN_ICON_PATHS['straight'];
+        const spin = key === 'spinner' ? ' style="animation: approachTurnSpin 0.9s linear infinite;"' : '';
+        const inner = mirrorOf ? `<g transform="translate(48 0) scale(-1 1)">${paths}</g>` : paths;
+        return `<svg viewBox="0 0 48 48" class="w-full h-full drop-shadow-md" fill="none" xmlns="http://www.w3.org/2000/svg"${spin}>${inner}</svg>`;
+    }
+
     function updateTurnCardUI({ iconClass, distText, actionText, roadText, startRemM, isFallback }) {
         ensureTurnCardDOM();
         if (!turnCardEl) return;
         const iconBoxEl = turnCardEl.querySelector('#approachTurnIconBox');
-        // fa-arrow-up-left / fa-arrow-up-right 是 FontAwesome Pro 圖示，免費版 6.4.0 不存在會空白；
-        // 改用免費版 fa-arrow-up 旋轉 ±45° 呈現斜向箭頭（靠左轉/靠右轉/上下匝道/靠左右行駛）
-        let cleanIconClass = typeof iconClass === 'string' ? iconClass.trim() : '';
-        let turnIconTransform = '';
-        if (cleanIconClass.includes('fa-arrow-up-right')) {
-            cleanIconClass = cleanIconClass.replace('fa-arrow-up-right', 'fa-arrow-up');
-            turnIconTransform = 'rotate(45deg)';
-        } else if (cleanIconClass.includes('fa-arrow-up-left')) {
-            cleanIconClass = cleanIconClass.replace('fa-arrow-up-left', 'fa-arrow-up');
-            turnIconTransform = 'rotate(-45deg)';
-        }
-        if (iconBoxEl) {
-            iconBoxEl.classList.toggle('hidden', !cleanIconClass);
-            const isUTurnIcon = cleanIconClass.includes('fa-rotate-left') || cleanIconClass.includes('fa-rotate-right');
-            const existingSvg = iconBoxEl.querySelector('#approachTurnUTurnSvg');
-            if (isUTurnIcon) {
-                const isRightUTurn = cleanIconClass.includes('fa-rotate-right');
-                if (turnIconEl) { turnIconEl.classList.add('hidden'); turnIconEl.style.transform = ''; }
-                if (existingSvg) {
-                    existingSvg.style.transform = isRightUTurn ? 'scaleX(-1)' : '';
-                    existingSvg.classList.remove('hidden');
-                } else {
-                    const svgWrap = document.createElement('div');
-                    svgWrap.innerHTML = `<svg id="approachTurnUTurnSvg" viewBox="0 0 48 48" class="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-md" style="${isRightUTurn ? 'transform: scaleX(-1);' : ''}" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <path d="M33 38V19C33 12.9249 28.0751 8 22 8C15.9249 8 11 12.9249 11 19V30" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-                        <path d="M11 39L3.5 27.5H18.5L11 39Z" fill="#ffffff"/>
-                    </svg>`;
-                    if (svgWrap.firstElementChild) iconBoxEl.appendChild(svgWrap.firstElementChild);
-                }
-            } else {
-                if (existingSvg) existingSvg.classList.add('hidden');
-                if (turnIconEl && cleanIconClass) {
-                    turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
-                    turnIconEl.style.transform = turnIconTransform;
-                }
-            }
-        } else if (turnIconEl && cleanIconClass) {
-            turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
-            turnIconEl.style.transform = turnIconTransform;
-        }
+        // 自繪 SVG 圖示：iconClass 現在是圖示 key（如 'slight-right'），不再用 FontAwesome
+        const iconKey = typeof iconClass === 'string' ? iconClass.trim() : '';
+        if (iconBoxEl) iconBoxEl.classList.toggle('hidden', !iconKey);
+        if (turnIconEl && iconKey) turnIconEl.innerHTML = turnIconSvg(iconKey);
         if (turnDistEl && distText !== undefined) turnDistEl.textContent = distText;
         if (turnActionEl && actionText !== undefined) {
             const cleanAction = String(actionText || '').trim();
@@ -1495,59 +1497,59 @@
     function parseValhallaManeuver(m, coords) {
         const type = Number(m?.type) || 0;
         let actionText = '直行';
-        let iconClass = 'fa-solid fa-arrow-up';
+        let iconClass = 'straight';
         let normType = 'turn';
 
         switch (type) {
             case 1: case 2: case 3:
-                actionText = '出發'; iconClass = 'fa-solid fa-arrow-up'; normType = 'depart'; break;
+                actionText = '出發'; iconClass = 'depart'; normType = 'depart'; break;
             case 4: case 5: case 6:
                 actionText = (activeNavMode === 'free') ? '抵達目的地' : '抵達路線起點';
-                iconClass = 'fa-solid fa-flag-checkered'; normType = 'arrive'; break;
+                iconClass = 'arrive'; normType = 'arrive'; break;
             case 7: case 8:
-                actionText = '直行'; iconClass = 'fa-solid fa-arrow-up'; break;
+                actionText = '直行'; iconClass = 'straight'; break;
             case 9:
-                actionText = '靠右轉'; iconClass = 'fa-solid fa-arrow-up-right'; break;
+                actionText = '靠右轉'; iconClass = 'slight-right'; break;
             case 10:
-                actionText = '右轉'; iconClass = 'fa-solid fa-arrow-right'; break;
+                actionText = '右轉'; iconClass = 'right'; break;
             case 11:
-                actionText = '大幅右轉'; iconClass = 'fa-solid fa-arrow-right'; break;
+                actionText = '大幅右轉'; iconClass = 'sharp-right'; break;
             case 12: case 13:
-                actionText = '前方迴轉'; iconClass = 'fa-solid fa-rotate-left'; break;
+                actionText = '前方迴轉'; iconClass = 'uturn'; break;
             case 14:
-                actionText = '大幅左轉'; iconClass = 'fa-solid fa-arrow-left'; break;
+                actionText = '大幅左轉'; iconClass = 'sharp-left'; break;
             case 15:
-                actionText = '左轉'; iconClass = 'fa-solid fa-arrow-left'; break;
+                actionText = '左轉'; iconClass = 'left'; break;
             case 16:
-                actionText = '靠左轉'; iconClass = 'fa-solid fa-arrow-up-left'; break;
+                actionText = '靠左轉'; iconClass = 'slight-left'; break;
             case 17:
-                actionText = '直行上匝道'; iconClass = 'fa-solid fa-road'; break;
+                actionText = '直行上匝道'; iconClass = 'ramp-straight'; break;
             case 18:
-                actionText = '靠右上匝道'; iconClass = 'fa-solid fa-arrow-up-right'; break;
+                actionText = '靠右上匝道'; iconClass = 'ramp-on-right'; break;
             case 19:
-                actionText = '靠左上匝道'; iconClass = 'fa-solid fa-arrow-up-left'; break;
+                actionText = '靠左上匝道'; iconClass = 'ramp-on-left'; break;
             case 20:
-                actionText = '靠右下匝道'; iconClass = 'fa-solid fa-arrow-up-right'; break;
+                actionText = '靠右下匝道'; iconClass = 'ramp-off-right'; break;
             case 21:
-                actionText = '靠左下匝道'; iconClass = 'fa-solid fa-arrow-up-left'; break;
+                actionText = '靠左下匝道'; iconClass = 'ramp-off-left'; break;
             case 22:
-                actionText = '保持直行'; iconClass = 'fa-solid fa-arrow-up'; break;
+                actionText = '保持直行'; iconClass = 'keep-straight'; break;
             case 23:
-                actionText = '靠右行駛'; iconClass = 'fa-solid fa-arrow-up-right'; break;
+                actionText = '靠右行駛'; iconClass = 'keep-right'; break;
             case 24:
-                actionText = '靠左行駛'; iconClass = 'fa-solid fa-arrow-up-left'; break;
+                actionText = '靠左行駛'; iconClass = 'keep-left'; break;
             case 25: case 37: case 38:
-                actionText = '匯入主線'; iconClass = 'fa-solid fa-code-merge'; break;
+                actionText = '匯入主線'; iconClass = 'merge'; break;
             case 26: {
                 const exitNum = Number(m?.roundabout_exit_count) || 0;
                 actionText = exitNum > 0 ? `第 ${exitNum} 出口駛出圓環` : '進入圓環';
-                iconClass = 'fa-solid fa-arrows-spin';
+                iconClass = 'roundabout';
                 break;
             }
             case 27:
-                actionText = '駛出圓環'; iconClass = 'fa-solid fa-arrows-spin'; break;
+                actionText = '駛出圓環'; iconClass = 'roundabout-exit'; break;
             default:
-                actionText = '直行'; iconClass = 'fa-solid fa-arrow-up'; break;
+                actionText = '直行'; iconClass = 'straight'; break;
         }
 
         const beginIdx = Math.max(0, Math.min(coords.length - 1, Number(m?.begin_shape_index) || 0));
@@ -1579,39 +1581,39 @@
         if (type === 'arrive') {
             return {
                 actionText: (activeNavMode === 'free') ? '抵達目的地' : '抵達路線起點',
-                iconClass: 'fa-solid fa-flag-checkered'
+                iconClass: 'arrive'
             };
         }
         if (type === 'roundabout' || type === 'rotary') {
             const exitText = exitNum > 0 ? `第 ${exitNum} 出口駛出圓環` : '進入圓環';
-            return { actionText: exitText, iconClass: 'fa-solid fa-arrows-spin' };
+            return { actionText: exitText, iconClass: 'roundabout' };
         }
         if (type === 'on ramp') {
-            if (mod.includes('left')) return { actionText: '靠左上匝道', iconClass: 'fa-solid fa-arrow-up-left' };
-            if (mod.includes('right')) return { actionText: '靠右上匝道', iconClass: 'fa-solid fa-arrow-up-right' };
-            return { actionText: '上匝道', iconClass: 'fa-solid fa-road' };
+            if (mod.includes('left')) return { actionText: '靠左上匝道', iconClass: 'ramp-on-left' };
+            if (mod.includes('right')) return { actionText: '靠右上匝道', iconClass: 'ramp-on-right' };
+            return { actionText: '上匝道', iconClass: 'ramp-straight' };
         }
         if (type === 'off ramp') {
-            if (mod.includes('left')) return { actionText: '靠左下匝道', iconClass: 'fa-solid fa-arrow-up-left' };
-            if (mod.includes('right')) return { actionText: '靠右下匝道', iconClass: 'fa-solid fa-arrow-up-right' };
-            return { actionText: '下匝道', iconClass: 'fa-solid fa-road' };
+            if (mod.includes('left')) return { actionText: '靠左下匝道', iconClass: 'ramp-off-left' };
+            if (mod.includes('right')) return { actionText: '靠右下匝道', iconClass: 'ramp-off-right' };
+            return { actionText: '下匝道', iconClass: 'ramp-straight' };
         }
         if (type === 'merge') {
-            return { actionText: '匯入主線', iconClass: 'fa-solid fa-code-merge' };
+            return { actionText: '匯入主線', iconClass: 'merge' };
         }
         if (type === 'fork') {
-            if (mod.includes('left')) return { actionText: '靠左行駛', iconClass: 'fa-solid fa-arrow-up-left' };
-            if (mod.includes('right')) return { actionText: '靠右行駛', iconClass: 'fa-solid fa-arrow-up-right' };
-            return { actionText: '保持直行', iconClass: 'fa-solid fa-arrow-up' };
+            if (mod.includes('left')) return { actionText: '靠左行駛', iconClass: 'keep-left' };
+            if (mod.includes('right')) return { actionText: '靠右行駛', iconClass: 'keep-right' };
+            return { actionText: '保持直行', iconClass: 'keep-straight' };
         }
-        if (mod === 'uturn') return { actionText: '前方迴轉', iconClass: 'fa-solid fa-rotate-left' };
-        if (mod === 'sharp left') return { actionText: '大幅左轉', iconClass: 'fa-solid fa-arrow-left' };
-        if (mod === 'left') return { actionText: '左轉', iconClass: 'fa-solid fa-arrow-left' };
-        if (mod === 'slight left') return { actionText: '靠左轉', iconClass: 'fa-solid fa-arrow-up-left' };
-        if (mod === 'sharp right') return { actionText: '大幅右轉', iconClass: 'fa-solid fa-arrow-right' };
-        if (mod === 'right') return { actionText: '右轉', iconClass: 'fa-solid fa-arrow-right' };
-        if (mod === 'slight right') return { actionText: '靠右轉', iconClass: 'fa-solid fa-arrow-up-right' };
-        return { actionText: '直行', iconClass: 'fa-solid fa-arrow-up' };
+        if (mod === 'uturn') return { actionText: '前方迴轉', iconClass: 'uturn' };
+        if (mod === 'sharp left') return { actionText: '大幅左轉', iconClass: 'sharp-left' };
+        if (mod === 'left') return { actionText: '左轉', iconClass: 'left' };
+        if (mod === 'slight left') return { actionText: '靠左轉', iconClass: 'slight-left' };
+        if (mod === 'sharp right') return { actionText: '大幅右轉', iconClass: 'sharp-right' };
+        if (mod === 'right') return { actionText: '右轉', iconClass: 'right' };
+        if (mod === 'slight right') return { actionText: '靠右轉', iconClass: 'slight-right' };
+        return { actionText: '直行', iconClass: 'straight' };
     }
 
     // ==========================================
@@ -1945,7 +1947,7 @@
         const destName = activeDestLabel || activeTargetRoute?.name || '目的地';
 
         updateTurnCardUI({
-            iconClass: 'fa-solid fa-compass',
+            iconClass: 'compass',
             distText: formatDistanceText(distM),
             actionText: `往${dirZh}方前進`,
             roadText: `直線前往「${destName}」`,
@@ -2167,7 +2169,7 @@
 
         const curDistM = calcDistMeters(origin.lng, origin.lat, targetStartLngLat[0], targetStartLngLat[1]);
         updateTurnCardUI({
-            iconClass: 'fa-solid fa-spinner fa-spin',
+            iconClass: 'spinner',
             distText: formatDistanceText(curDistM),
             actionText: '規劃中...',
             roadText: `正在規劃前往「${activeDestLabel}」`,
@@ -2550,7 +2552,7 @@
         if (typeof setCameraFollow === 'function') setCameraFollow(true);
         const curDistM = calcDistMeters(origin.lng, origin.lat, activeDestLngLat[0], activeDestLngLat[1]);
         updateTurnCardUI({
-            iconClass: 'fa-solid fa-spinner fa-spin',
+            iconClass: 'spinner',
             distText: formatDistanceText(curDistM),
             actionText: '規劃中...',
             roadText: `正在規劃前往「${activeDestLabel}」`,

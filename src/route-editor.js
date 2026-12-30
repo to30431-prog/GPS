@@ -6117,8 +6117,9 @@ function renderRouteCustomPins(route, editable = false) {
             };
             const moveDragTo = (clientX, clientY) => {
                 try {
+                    // 插釘浮在手指上方 72px，手指不遮住落點，看得準才放得準
                     const rect = map.getCanvasContainer().getBoundingClientRect();
-                    const lngLat = map.unproject([clientX - rect.left, clientY - rect.top]);
+                    const lngLat = map.unproject([clientX - rect.left, clientY - 72 - rect.top]);
                     m.setLngLat([lngLat.lng, lngLat.lat]);
                 } catch (err) {}
             };
@@ -8899,7 +8900,7 @@ function showLockedRoutePointPreviewMarker(lngLat, themeMode = 'alert', pillText
         const moveTo = (cx, cy) => {
             try {
                 const rect = map.getCanvasContainer().getBoundingClientRect();
-                const ll = map.unproject([cx - rect.left, cy - rect.top]);
+                const ll = map.unproject([cx - rect.left, cy - 72 - rect.top]);
                 if (tempMarkerA) tempMarkerA.setLngLat([ll.lng, ll.lat]);
             } catch (e) {}
         };

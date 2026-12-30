@@ -2346,7 +2346,7 @@ document.getElementById('btnFurnitureStartFollowNav')?.addEventListener('click',
 
 // ==========================================
 // 🧭 逐站導航：真導航逐站算路（重用 approach-nav 引擎），偏離自動重算、到站切下一站
-// 與循跡導航並存；家具/社區共用（針來源相同）。到站不自動標記完成，由使用者按「標記完成」。
+// 與循跡導航並存；家具/社區共用（針來源相同）。到站自動標記完成（v5.07），控制列只留跳過/結束。
 // ==========================================
 function findNextStationPinIndex(pins, afterIdx, skippedIds) {
     if (!Array.isArray(pins)) return -1;
@@ -2373,7 +2373,7 @@ function updateFurnitureStationNavUI() {
     }
     // v5.05 UI 重疊修復：逐站導航中隱藏家具左右下角舊按鈕列，讓 approach 導航懸浮鈕
     // （右下 Google 導航/一般捷徑 bottom-[5.8rem]、左下時速/ETA 卡）完整露出；
-    // 右下只剩逐站控制列（站名＋跳過/完成/結束，bottom-4 起算高約 72px，頂部低於懸浮鈕不重疊）。
+    // 右下只剩逐站控制列（站名＋跳過/結束，bottom-4 起算高約 72px，頂部低於懸浮鈕不重疊）。
     // 結束（active=false）時成對恢復；循跡/播放列由 updateFurniturePanelUI 依路線狀態重算。
     const undoClearBar = document.getElementById('furnitureUndoClearBar');
     if (undoClearBar) {
@@ -2431,11 +2431,25 @@ function goToNextFurnitureStation(afterIdx) {
     if (labelEl) labelEl.textContent = `🧭 第 ${nextIdx + 1}/${pins.length} 站：${label}`;
     updateFurnitureStationNavUI();
     const started = window.ApproachNav?.startStationNavigation?.(pin.lng, pin.lat, label, {
-        onArrive: (arrivedLabel) => {
-            showFurnitureToast(`🏁 已到達：${arrivedLabel}`);
+        onArrive: async (arrivedLabel) => {
+            // v5.07：到站自動標記完成（以 id 找針，同步下載換 pins 物件也不怕），
+            // 存本機＋走既有同步（尊重手動同步開關；社區模式只存本機），再切下一站
+            const arrivedPinId = furnitureStationNavState.currentPinId;
+            const pinsNow = furnitureActiveData?.pins || [];
+            const curIdx = pinsNow.findIndex(p => p && p.id === arrivedPinId);
+            if (curIdx >= 0) {
+                pinsNow[curIdx].collected = true;
+                pinsNow[curIdx].needsWoodTruckSupport = false;
+                pinsNow[curIdx].updatedAt = Date.now();
+                saveLocalFurnitureBackup();
+                renderAllFurnitureMapElements();
+                await syncActiveFurnitureToFirebase(false);
+            }
+            showFurnitureToast(`🏁 已到達並標記完成：${arrivedLabel}`);
             if (typeof speakText === 'function') speakText(`已到達${arrivedLabel}`);
-            const curIdx = (furnitureActiveData?.pins || []).findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
-            goToNextFurnitureStation(curIdx);
+            // 同步期間 pins 可能被換掉，重新以 id 定位再切下一站
+            const nextAfterIdx = (furnitureActiveData?.pins || []).findIndex(p => p && p.id === arrivedPinId);
+            goToNextFurnitureStation(nextAfterIdx);
         },
         onStop: () => {
             // 使用者按轉彎卡 ✕ 結束
@@ -2475,22 +2489,6 @@ document.getElementById('btnFurnitureStationSkip')?.addEventListener('click', ()
     const curIdx = pins.findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
     if (curIdx >= 0) furnitureStationNavState.skippedIds.add(pins[curIdx].id);
     showFurnitureToast('⏭️ 已跳過此站');
-    goToNextFurnitureStation(curIdx);
-});
-
-document.getElementById('btnFurnitureStationDone')?.addEventListener('click', async () => {
-    if (!furnitureStationNavState.active) return;
-    const pins = furnitureActiveData?.pins || [];
-    const curIdx = pins.findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
-    if (curIdx >= 0) {
-        pins[curIdx].collected = true;
-        pins[curIdx].needsWoodTruckSupport = false;
-        pins[curIdx].updatedAt = Date.now();
-        saveLocalFurnitureBackup();
-        renderAllFurnitureMapElements();
-        await syncActiveFurnitureToFirebase(false);
-    }
-    showFurnitureToast('✅ 已標記完成');
     goToNextFurnitureStation(curIdx);
 });
 

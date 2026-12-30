@@ -6025,8 +6025,28 @@ function openCustomRoutePinPopupCard(route, pin, pinIdx) {
     }).setLngLat([Number(pin.lng), Number(pin.lat)]).addTo(map);
 }
 
+// 插釘圖示隨地圖縮放輕微變大小（設上下限），拉遠時藏標籤只留圖示，
+// 避免圖示固定大小在縮小地圖上看起來像位移
+let customPinZoomScaleBound = false;
+function updateCustomPinZoomScale() {
+    try {
+        const z = (typeof map !== 'undefined' && map && typeof map.getZoom === 'function') ? map.getZoom() : 17;
+        const scale = Math.max(0.55, Math.min(1.15, 0.55 + (z - 13) * 0.12));
+        document.documentElement.style.setProperty('--custom-pin-scale', scale.toFixed(3));
+        document.body.classList.toggle('custom-pin-labels-hidden', z < 15);
+    } catch (e) {}
+}
+function bindCustomPinZoomScale() {
+    if (customPinZoomScaleBound) return;
+    if (typeof map === 'undefined' || !map || typeof map.on !== 'function') return;
+    customPinZoomScaleBound = true;
+    map.on('zoom', updateCustomPinZoomScale);
+    updateCustomPinZoomScale();
+}
+
 function renderRouteCustomPins(route, editable = false) {
     if (!route) return;
+    bindCustomPinZoomScale();
     if (!Array.isArray(route.customPins)) {
         route.customPins = [];
     }

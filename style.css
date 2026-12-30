@@ -1966,13 +1966,15 @@ body[data-theme="night"] #fleetUserBadgeBtn {
     -webkit-user-select: none;
 }
 
+body.custom-pin-labels-hidden .custom-route-pin-label { display: none !important; }
 .custom-route-pin-inner {
     position: relative;
     display: inline-flex;
     align-items: center;
     cursor: pointer;
     transition: transform 0.14s ease;
-    transform-origin: bottom center;
+    transform: scale(var(--custom-pin-scale, 1));
+    transform-origin: 15px bottom;
 }
 
 .custom-route-pin-inner:active {

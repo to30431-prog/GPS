@@ -673,7 +673,7 @@ function getDynamicZoomBySpeed(speedKmh) {
     }
     if (spd <= 20) {
         // 低速／巷弄區間（0 ~ 20 km/h）：遵循導航或 <= 10 km/h 巷弄慢行放大至 alleyMaxZoom (19.5)，10~20 km/h 平滑過渡至 lowZoom (18.5)
-        const isActiveFollowNav = (typeof followWatchId !== 'undefined' && followWatchId !== null);
+        const isActiveFollowNav = (typeof followWatchId !== 'undefined' && followWatchId !== null) || Boolean(window.ApproachNav?.isAnyNavActive?.());
         if (spd <= 10) {
             return Number((isActiveFollowNav ? alleyMaxZoom : Math.min(DYNAMIC_ZOOM_MAX_LIMIT, lowZoom + 0.5)).toFixed(2));
         }
@@ -2387,7 +2387,7 @@ function isRouteReplayActive() {
 }
 window.isRouteReplayActive = isRouteReplayActive;
 
-// 單一權威開關條件：僅在「遵循導航中（followWatchId !== null）或路線重播複習中 ＋ 跟隨中（非自由看）＋ 非路線預覽／非路線編輯／非手繪模式」才允許自動吸回或自動置中
+// 單一權威開關條件：僅在「遵循導航中（followWatchId !== null）、逐站／前往起點／自由導航中（ApproachNav 任一導航）或路線重播複習中 ＋ 跟隨中（非自由看）＋ 非路線預覽／非路線編輯／非手繪模式」才允許自動吸回或自動置中（v5.06：逐站導航鏡頭跟車）
 function canAutoPullBack() {
     if (!isFollowingCamera) return false;
     if (typeof isEditingMode !== 'undefined' && isEditingMode) return false;
@@ -2395,7 +2395,8 @@ function canAutoPullBack() {
     const routeDetailEl = document.getElementById('routeDetailUI');
     if (routeDetailEl && !routeDetailEl.classList.contains('hidden')) return false;
     const isFollowNavActive = (typeof followWatchId !== 'undefined' && followWatchId !== null);
-    return isFollowNavActive || isRouteReplayActive();
+    const isApproachNavActive = Boolean(window.ApproachNav?.isAnyNavActive?.());
+    return isFollowNavActive || isApproachNavActive || isRouteReplayActive();
 }
 window.canAutoPullBack = canAutoPullBack;
 
@@ -2412,7 +2413,7 @@ function recenterCameraToVehicle(durationMs = 450) {
     if (!targetCenter) return;
     const resumeZoom = replayActive
         ? map.getZoom()
-        : ((followWatchId !== null || isRecording)
+        : ((followWatchId !== null || isRecording || window.ApproachNav?.isAnyNavActive?.())
             ? getDynamicZoomBySpeed(lastRecordedSpeedKmh)
             : Math.max(map.getZoom(), 17));
     const activeHeading = (typeof vehicleVisualHeading === 'number' && !isNaN(vehicleVisualHeading))

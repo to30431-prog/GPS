@@ -499,6 +499,8 @@ function updateFurniturePanelUI() {
     }
 
     updateFurnitureSyncUI();
+    // v5.04：逐站導航按鈕顯示跟著面板一起更新（進模式/pins 變化/render 都會走到這裡）
+    updateFurnitureStationNavUI();
     updateWoodSupportTopLeftAlertUI();
 }
 
@@ -539,6 +541,8 @@ async function refreshFurnitureRouteAfterPinDragged() {
 
 // 渲染地圖上的家具路線圖層與所有定位針
 function renderAllFurnitureMapElements() {
+    // v5.04：地圖未就緒也要先更新逐站按鈕顯示，避免 pins 已載入但按鈕一直 hidden
+    updateFurnitureStationNavUI();
     if (!map) return;
     ensureCustomRouteSourcesAndLayers();
 

@@ -8,9 +8,9 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>鶯歌清運路線助手 Pro Max</title>
-    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v5.02)">
+    <meta name="description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v5.03)">
     <meta property="og:title" content="鶯歌清運路線助手 Pro Max">
-    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v5.02)">
+    <meta property="og:description" content="專為清潔隊量身打造的高精度清運軌跡紀錄、語音導航、車隊即時雷達與 AI 智慧家具派工系統 (v5.03)">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
     <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
@@ -143,7 +143,7 @@
                 <div id="topStatusPill" class="bg-white/95 backdrop-blur px-2.5 py-1.5 rounded-xl shadow-lg text-gray-800 font-extrabold text-[11px] sm:text-xs flex items-center gap-1.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap">
                     <span id="statusDot" class="w-2 h-2 rounded-full bg-green-500 flex-shrink-0"></span>
                     <span id="appStatusTitle" class="cursor-pointer select-none whitespace-nowrap truncate min-w-0">鶯歌清運路線助手 Pro Max</span>
-                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="連點 5 次開啟開發者模式">v5.02</span>
+                    <span id="appVersionBadge" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-[9px] font-black px-1.5 py-0.5 rounded-md leading-none cursor-pointer select-none active:scale-95 transition-transform flex-shrink-0" title="連點 5 次開啟開發者模式">v5.03</span>
                 </div>
                 <!-- 🚛 家具模式專屬：左上角「家具模式」徽章旁一鍵「返回一般清運」按鈕 -->
                 <button id="btnExitFurnitureMode" type="button" class="hidden bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] px-2.5 py-1.5 rounded-xl shadow-lg border-2 border-white/90 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 relative z-[70]" title="結束家具模式並返回一般清運模式">
@@ -402,7 +402,7 @@
                             <span>📍 插針</span>
                         </button>
                     </div>
-                    <!-- ✨ AI 批次派工按鈕（家具模式）；社區模式改顯示📂社區範本（v5.02） -->
+                    <!-- ✨ AI 批次派工按鈕（家具模式）；社區模式改顯示📂社區範本（v5.03） -->
                     <button id="btnOpenAiDispatchModal" type="button" class="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-black text-xs px-2.5 sm:px-3 py-2.5 rounded-2xl shadow-lg border border-violet-300/80 active:scale-95 transition-all whitespace-nowrap flex items-center gap-1 flex-shrink-0 pointer-events-auto cursor-pointer relative z-[80]" title="貼上派工單文字，由 AI 結合已標註社區大樓自動批次插針">
                         <span>✨ AI 派工</span>
                     </button>
@@ -439,6 +439,18 @@
 
         <!-- 🧭▶️↩️🗑️ 右下角／底部操作列：當完成串接產生有效路線後，動態顯示「🧭 循跡導航」與「▶️ 路線播放」，並搭配「↩️ 撤銷插針」與「🗑️ 清空」 -->
         <div class="absolute bottom-4 right-3 sm:right-4 pointer-events-auto flex flex-col items-end gap-2 max-w-[calc(100vw-24px)]">
+            <!-- 🧭 逐站導航：真導航逐站算路（偏離自動重算），不用先串線；進行中顯示站名與跳過/完成/結束 -->
+            <div id="furnitureStationNavBar" class="hidden flex-col items-end gap-1.5">
+                <div id="furnitureStationNavLabel" class="bg-slate-900/85 backdrop-blur-md text-white text-[11px] font-black px-3 py-1.5 rounded-full shadow-lg border border-cyan-300/60 whitespace-nowrap max-w-[78vw] overflow-hidden text-ellipsis">逐站導航中</div>
+                <div class="flex items-center gap-1.5">
+                    <button id="btnFurnitureStationSkip" type="button" class="bg-white/95 hover:bg-gray-50 text-gray-800 border border-gray-200 font-black text-xs px-3 py-2 rounded-2xl shadow-lg active:scale-95 transition-all whitespace-nowrap" title="跳過這一站，導航下一站">⏭️ 跳過此站</button>
+                    <button id="btnFurnitureStationDone" type="button" class="bg-emerald-600/95 hover:bg-emerald-700 text-white border border-emerald-300 font-black text-xs px-3 py-2 rounded-2xl shadow-lg active:scale-95 transition-all whitespace-nowrap" title="標記這一站完成，導航下一站">✅ 標記完成</button>
+                    <button id="btnFurnitureStationStop" type="button" class="bg-red-600/95 hover:bg-red-700 text-white border border-red-400 font-black text-xs px-3 py-2 rounded-2xl shadow-lg active:scale-95 transition-all whitespace-nowrap" title="結束逐站導航">✕ 結束</button>
+                </div>
+            </div>
+            <button id="btnFurnitureStationNav" type="button" class="hidden bg-cyan-600/95 hover:bg-cyan-700 backdrop-blur-md text-white border border-cyan-300 font-black text-xs px-3.5 py-2 rounded-2xl shadow-xl active:scale-95 transition-all whitespace-nowrap items-center gap-1.5 ring-2 ring-cyan-300/60" title="逐站真導航：以下一支未完成針為目的地算路，偏離路線自動重算，到站自動切下一站">
+                <span>🧭 逐站導航</span>
+            </button>
             <!-- 串接完成後動態浮現的導航與播放按鈕列 -->
             <div id="furnitureRouteNavBar" class="hidden flex items-center gap-1.5 sm:gap-2">
                 <button id="btnFurnitureStartFollowNav" type="button" class="bg-blue-600/95 hover:bg-blue-700 backdrop-blur-md text-white border border-blue-300 font-black text-xs px-3.5 py-2 rounded-2xl shadow-xl active:scale-95 transition-all whitespace-nowrap flex items-center gap-1.5 ring-2 ring-blue-300/60" title="開啟家具清運循跡導航與到站語音提示">
@@ -980,7 +992,7 @@
                 </button>
             </div>
             <div class="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-center">
-                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v5.02</span>
+                <span id="settingsVersionText" class="text-[11px] font-bold text-gray-400 select-none">版本 v5.03</span>
             </div>
         </div>
     </div>
@@ -1841,7 +1853,7 @@
                     <h3 class="text-base sm:text-lg font-black text-amber-700 flex items-center gap-2">
                         <span>🛠️</span> 開發者模式控制中心
                     </h3>
-                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v5.02)</p>
+                    <p class="text-[11px] font-bold text-amber-600/80 mt-0.5">Firebase 全車隊雙向即時同步 (v5.03)</p>
                 </div>
                 <button type="button" id="btnCloseAdminSettings" class="w-8 h-8 rounded-full bg-white text-gray-500 hover:bg-gray-100 flex items-center justify-center active:scale-90 shadow-sm border border-amber-200 flex-shrink-0">
                     <i class="fa-solid fa-xmark"></i>
@@ -2354,7 +2366,7 @@
     <script src="src/route-editor.js?v=5.02"></script>
     <script src="src/navigation.js?v=5.02"></script>
     <script src="src/calibration.js?v=5.02"></script>
-    <script src="src/approach-nav.js?v=4.51"></script>
+    <script src="src/approach-nav.js?v=5.03"></script>
     <script src="src/firebase-fleet.js?v=5.02"></script>
     <script src="src/fleet-board.js?v=4.58"></script>
     <script src="src/shared-pins.js?v=5.02"></script>

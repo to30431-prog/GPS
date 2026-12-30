@@ -21,6 +21,9 @@
     const ARRIVE_START_SWITCH_DIST_M = 30;
     const ON_MAIN_ROUTE_SWITCH_DIST_M = 20;
     const FREE_NAV_ARRIVE_DIST_M = 25;
+    const STATION_NAV_ARRIVE_DIST_M = 40;
+    const STATION_OFF_ROUTE_DIST_M = 50;
+    const STATION_OFF_ROUTE_CONFIRM_COUNT = 3;
     const DETOUR_WARNING_RATIO = 1.8;
     const FREE_NAV_LONG_PRESS_MS = 650;
     const FREE_NAV_LONG_PRESS_MOVE_PX = 10;
@@ -46,7 +49,7 @@
     const APPROACH_AHEAD_HIGHLIGHT_METERS = 350;
 
     // --- 模組私有狀態（完全獨立，不汙染正式路線狀態） ---
-    let activeNavMode = null; // null | 'approach' | 'free'
+    let activeNavMode = null; // null | 'approach' | 'free' | 'station'
     let routePrefMode = 'normal'; // 'normal'（一般主幹道）| 'shortcut'（捷徑）
     let isSwitchingRoutePref = false;
     let lastModeSwitchClickTime = 0;
@@ -95,6 +98,10 @@
     let freeNavPendingConfirmLngLat = null;
     let freeNavPreviewRoute = null;
     let freeNavDestMarker = null;
+    // 逐站導航（家具/社區針）：callbacks 由 furniture-osrm 注入 { onArrive(label), onStop() }
+    let stationNavCallbacks = null;
+    let stationOffRouteCount = 0;
+    let stationArriveFired = false;
 
     let cachedApproachGeoJSON = { type: 'FeatureCollection', features: [] };
     let cachedApproachFutureGeoJSON = { type: 'FeatureCollection', features: [] };
@@ -1195,7 +1202,9 @@
 
         card.querySelector('#approachCancelBtn')?.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (activeNavMode === 'free') {
+            if (activeNavMode === 'station') {
+                stopStationNavigation(true);
+            } else if (activeNavMode === 'free') {
                 stopFreeNavigationCompletely();
             } else {
                 exitApproachToWaitingOrFollow(false);
@@ -1267,7 +1276,7 @@
             turnRoadEl.classList.toggle('hidden', !trimmedRoad);
         }
         if (turnStartRemEl && isFinite(startRemM)) {
-            const labelPrefix = (activeNavMode === 'free') ? '距目的地' : '距路線起點';
+            const labelPrefix = (activeNavMode === 'station') ? '距下一站' : ((activeNavMode === 'free') ? '距目的地' : '距路線起點');
             turnStartRemEl.textContent = `${labelPrefix} ${formatDistanceText(startRemM)}${getEngineTagSuffix(activeEngineCode)}`;
         }
         if (turnModeBadgeEl) {
@@ -1986,7 +1995,7 @@
             evalLng, evalLat,
             step.maneuverLocation[0], step.maneuverLocation[1]
         );
-        const fallbackLabel = (activeNavMode === 'free') ? '目的地' : (activeTargetRoute?.name || '路線起點');
+        const fallbackLabel = (activeNavMode === 'station') ? (activeDestLabel || '下一站') : ((activeNavMode === 'free') ? '目的地' : (activeTargetRoute?.name || '路線起點'));
         const rawRoadCandidate = (step.roadName && step.roadName !== 'undefined' && step.roadName !== 'null')
             ? String(step.roadName).trim()
             : '';
@@ -2029,7 +2038,7 @@
 
         if (activeNavMode === 'approach' && hasSpokenNearStart80m) return;
 
-        const startVoicePrefix = (activeNavMode === 'free') ? '開始導航' : '開始前往起點';
+        const startVoicePrefix = (activeNavMode === 'station') ? `開始逐站導航，前往${activeDestLabel || '下一站'}` : ((activeNavMode === 'free') ? '開始導航' : '開始前往起點');
         if (isInitialAfterFetch && !step._preSpoken && !step._turnSpoken) {
             if (distToManeuverM <= 35) {
                 step._preSpoken = true;
@@ -2454,6 +2463,116 @@
         });
     }
 
+    // ==========================================
+    // 🧭 逐站導航（家具/社區針）：重用 free 引擎算路/轉彎卡/語音，目的地由外部逐站餵入
+    // 偏離 >50m 且連續 3 次定位確認、距上次重算 ≥10 秒才自動重算，避免 GPS 飄移誤觸
+    // ==========================================
+    function startStationNavigation(destLng, destLat, label, callbacks) {
+        if (!isValidLngLat(destLng, destLat)) return false;
+        const origin = resolveValidGpsOrigin();
+        if (!origin) {
+            notifyNoValidGps();
+            return false;
+        }
+        clearFreeNavPreviewOnly();
+        activeNavMode = 'station';
+        activeDestLngLat = [Number(destLng), Number(destLat)];
+        activeDestLabel = String(label || '下一站');
+        stationNavCallbacks = callbacks || null;
+        stationOffRouteCount = 0;
+        stationArriveFired = false;
+        isApproachActive = true;
+        isApproachFallbackMode = false;
+        activeEngineCode = '';
+        isDetourSuspected = false;
+        approachPolylineCoords = [];
+        approachSteps = [];
+        currentStepIndex = 0;
+        lastRecalcTimestamp = 0;
+        lastFallbackSpokenTime = 0;
+        setFreeNavDestMarker(activeDestLngLat);
+        hidePromptButton();
+        setRightToolbarCollapsed(true);
+        enterActiveNavChrome();
+        if (typeof requestScreenWakeLock === 'function') requestScreenWakeLock();
+        if (typeof setCameraFollow === 'function') setCameraFollow(true);
+        const curDistM = calcDistMeters(origin.lng, origin.lat, activeDestLngLat[0], activeDestLngLat[1]);
+        updateTurnCardUI({
+            iconClass: 'fa-solid fa-spinner fa-spin',
+            distText: formatDistanceText(curDistM),
+            actionText: '規劃中...',
+            roadText: `正在規劃前往「${activeDestLabel}」`,
+            startRemM: curDistM,
+            isFallback: false
+        });
+        fetchAndApplyActiveNavigationRoute(origin.lng, origin.lat, activeDestLngLat[0], activeDestLngLat[1], lastVehicleHeading, false);
+        return true;
+    }
+
+    function stopStationNavigation(notify = true) {
+        if (activeNavMode !== 'station') return;
+        const cb = stationNavCallbacks;
+        fetchSeqId++;
+        isFetchingRoute = false;
+        stationNavCallbacks = null;
+        stationOffRouteCount = 0;
+        isApproachActive = false;
+        activeNavMode = null;
+        activeDestLngLat = null;
+        activeDestLabel = '';
+        isApproachFallbackMode = false;
+        activeEngineCode = '';
+        isDetourSuspected = false;
+        approachPolylineCoords = [];
+        approachSteps = [];
+        currentStepIndex = 0;
+        clearFreeNavDestMarker();
+        clearApproachMapLine();
+        hideTurnCardUI();
+        exitActiveNavChrome();
+        if (typeof releaseScreenWakeLockIfIdle === 'function') releaseScreenWakeLockIfIdle();
+        if (notify && cb && typeof cb.onStop === 'function') cb.onStop();
+    }
+
+    function handleStationNavLiveGps(lng, lat, heading) {
+        if (activeNavMode !== 'station' || !isApproachActive || !activeDestLngLat) return;
+        const distToDestM = calcDistMeters(lng, lat, activeDestLngLat[0], activeDestLngLat[1]);
+        if (distToDestM <= STATION_NAV_ARRIVE_DIST_M) {
+            if (stationArriveFired) return;
+            stationArriveFired = true;
+            const cb = stationNavCallbacks;
+            const label = activeDestLabel;
+            try { if (typeof vibrate === 'function') vibrate([120, 60, 120]); } catch (e) {}
+            // 外部 callback 負責切下一站（再次 startStationNavigation）或結束（stopStationNavigation）
+            if (cb && typeof cb.onArrive === 'function') cb.onArrive(label);
+            else stopStationNavigation(true);
+            return;
+        }
+        if (!isFetchingRoute && approachPolylineCoords.length < 2 && !isApproachFallbackMode) {
+            // 切站時前一站算路可能還在飛被丟棄，補算本段
+            fetchAndApplyActiveNavigationRoute(lng, lat, activeDestLngLat[0], activeDestLngLat[1], heading, true);
+            return;
+        }
+        const now = Date.now();
+        if (!isFetchingRoute && approachPolylineCoords.length >= 2) {
+            const distFromLineM = isApproachFallbackMode
+                ? Infinity
+                : calcPointToPolylineDistM(lng, lat, approachPolylineCoords);
+            if (distFromLineM > STATION_OFF_ROUTE_DIST_M) {
+                stationOffRouteCount++;
+                if (stationOffRouteCount >= STATION_OFF_ROUTE_CONFIRM_COUNT
+                    && (now - lastRecalcTimestamp) > OFF_ROUTE_RECALC_INTERVAL_MS) {
+                    stationOffRouteCount = 0;
+                    fetchAndApplyActiveNavigationRoute(lng, lat, activeDestLngLat[0], activeDestLngLat[1], heading, true);
+                    return;
+                }
+            } else {
+                stationOffRouteCount = 0;
+            }
+        }
+        evaluateActiveGuidance(lng, lat, false);
+    }
+
     function handleFreeNavLiveGps(lng, lat, heading) {
         if (activeNavMode !== 'free' || !isApproachActive || !activeDestLngLat) return;
         const distToDestM = calcDistMeters(lng, lat, activeDestLngLat[0], activeDestLngLat[1]);
@@ -2485,6 +2604,7 @@
     // ==========================================
     const ApproachNavAPI = {
         onFollowStart(route, currentLngLat, overrideStartLngLat = null, autoStartIfFar = false) {
+            if (activeNavMode === 'station') stopStationNavigation(true);
             stopFreeNavigationCompletely();
             exitApproachToWaitingOrFollow(true);
             if (!route || !Array.isArray(route.points) || route.points.length === 0) return;
@@ -2536,6 +2656,10 @@
             // 若目前處於自由導航進行中，獨立處理自由導航
             if (activeNavMode === 'free' && isApproachActive) {
                 handleFreeNavLiveGps(lng, lat, lastVehicleHeading);
+                return;
+            }
+            if (activeNavMode === 'station' && isApproachActive) {
+                handleStationNavLiveGps(lng, lat, lastVehicleHeading);
                 return;
             }
 
@@ -2608,6 +2732,9 @@
             if (activeNavMode === 'free' && isApproachActive) {
                 updateDrivingHudUI(latestRawSpeedMps);
                 handleFreeNavLiveGps(filtered.lng, filtered.lat, lastVehicleHeading);
+            } else if (activeNavMode === 'station' && isApproachActive) {
+                updateDrivingHudUI(latestRawSpeedMps);
+                handleStationNavLiveGps(filtered.lng, filtered.lat, lastVehicleHeading);
             }
         },
 
@@ -2649,10 +2776,17 @@
         },
 
         stop(isManualExit = true) {
+            if (activeNavMode === 'station') stopStationNavigation(true);
             if (isManualExit) {
                 stopFreeNavigationCompletely();
             }
             exitApproachToWaitingOrFollow(Boolean(isManualExit));
+        },
+
+        startStationNavigation,
+        stopStationNavigation(notify = true) { stopStationNavigation(notify); },
+        isStationNavActive() {
+            return Boolean(isApproachActive && activeNavMode === 'station');
         },
 
         getSnappedPosition() {

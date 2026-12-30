@@ -93,6 +93,7 @@ function markFurnitureSyncedNow() {
     furnitureLastSyncAt = Date.now();
     try { localStorage.setItem(FURNITURE_LAST_SYNC_STORAGE_KEY, String(furnitureLastSyncAt)); } catch (e) {}
     updateFurnitureSyncUI();
+    updateFurnitureStationNavUI();
 }
 let furnitureDomMarkers = [];
 let activeFurniturePopupMarker = null;
@@ -2318,6 +2319,7 @@ function restoreFurnitureModeAfterNavOrReplay() {
 }
 
 document.getElementById('btnFurnitureStartFollowNav')?.addEventListener('click', () => {
+    stopFurnitureStationNav();
     if (isFurnitureManualConnecting) {
         stopFurnitureManualConnectMode(true);
     }
@@ -2331,6 +2333,138 @@ document.getElementById('btnFurnitureStartFollowNav')?.addEventListener('click',
     window.isFurnitureNavOrReplayActive = true;
     vibrate(35);
     document.getElementById('startFollowBtn')?.click();
+});
+
+
+// ==========================================
+// 🧭 逐站導航：真導航逐站算路（重用 approach-nav 引擎），偏離自動重算、到站切下一站
+// 與循跡導航並存；家具/社區共用（針來源相同）。到站不自動標記完成，由使用者按「標記完成」。
+// ==========================================
+let furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
+
+function findNextStationPinIndex(pins, afterIdx, skippedIds) {
+    if (!Array.isArray(pins)) return -1;
+    for (let i = Math.max(0, afterIdx + 1); i < pins.length; i++) {
+        const pin = pins[i];
+        if (pin && !pin.collected && !(skippedIds && skippedIds.has(pin.id))) return i;
+    }
+    return -1;
+}
+
+function updateFurnitureStationNavUI() {
+    const startBtn = document.getElementById('btnFurnitureStationNav');
+    const bar = document.getElementById('furnitureStationNavBar');
+    const pinsCount = Array.isArray(furnitureActiveData?.pins) ? furnitureActiveData.pins.length : 0;
+    const showStart = isFurnitureModeActive && !furnitureStationNavState.active && pinsCount > 0;
+    if (startBtn) {
+        startBtn.classList.toggle('hidden', !showStart);
+        startBtn.classList.toggle('flex', showStart);
+    }
+    if (bar) {
+        bar.classList.toggle('hidden', !furnitureStationNavState.active);
+        bar.classList.toggle('flex', furnitureStationNavState.active);
+    }
+}
+
+function resetFurnitureStationNavState() {
+    furnitureStationNavState = { active: false, currentPinId: null, skippedIds: new Set() };
+    updateFurnitureStationNavUI();
+}
+
+function stopFurnitureStationNav() {
+    if (!furnitureStationNavState.active) return;
+    resetFurnitureStationNavState();
+    window.ApproachNav?.stopStationNavigation?.(false);
+}
+
+function finishFurnitureStationNavAllDone() {
+    resetFurnitureStationNavState();
+    window.ApproachNav?.stopStationNavigation?.(false);
+    showFurnitureToast('🏁 逐站導航完成，全部站點跑完了');
+    if (typeof speakText === 'function') speakText('逐站導航完成，全部站點跑完了');
+    vibrate([120, 60, 120]);
+}
+
+function goToNextFurnitureStation(afterIdx) {
+    const pins = furnitureActiveData?.pins || [];
+    const nextIdx = findNextStationPinIndex(pins, afterIdx, furnitureStationNavState.skippedIds);
+    if (nextIdx < 0) {
+        finishFurnitureStationNavAllDone();
+        return false;
+    }
+    const pin = pins[nextIdx];
+    furnitureStationNavState.currentPinId = pin.id;
+    const label = pin.label || `點位 #${nextIdx + 1}`;
+    const labelEl = document.getElementById('furnitureStationNavLabel');
+    if (labelEl) labelEl.textContent = `🧭 第 ${nextIdx + 1}/${pins.length} 站：${label}`;
+    updateFurnitureStationNavUI();
+    const started = window.ApproachNav?.startStationNavigation?.(pin.lng, pin.lat, label, {
+        onArrive: (arrivedLabel) => {
+            showFurnitureToast(`🏁 已到達：${arrivedLabel}`);
+            if (typeof speakText === 'function') speakText(`已到達${arrivedLabel}`);
+            const curIdx = (furnitureActiveData?.pins || []).findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
+            goToNextFurnitureStation(curIdx);
+        },
+        onStop: () => {
+            // 使用者按轉彎卡 ✕ 結束
+            resetFurnitureStationNavState();
+            showFurnitureToast('🧭 逐站導航已結束');
+        }
+    });
+    if (!started) {
+        resetFurnitureStationNavState();
+        return false;
+    }
+    return true;
+}
+
+function startFurnitureStationNav() {
+    const pins = furnitureActiveData?.pins || [];
+    if (pins.length === 0) {
+        showFurnitureToast('⚠️ 先插針才能逐站導航');
+        return;
+    }
+    if (findNextStationPinIndex(pins, -1, new Set()) < 0) {
+        showFurnitureToast('✅ 全部站點都已完成');
+        return;
+    }
+    if (isFurnitureManualConnecting) stopFurnitureManualConnectMode(true);
+    closeFurniturePinPopup();
+    furnitureStationNavState = { active: true, currentPinId: null, skippedIds: new Set() };
+    vibrate(35);
+    goToNextFurnitureStation(-1);
+}
+
+document.getElementById('btnFurnitureStationNav')?.addEventListener('click', startFurnitureStationNav);
+
+document.getElementById('btnFurnitureStationSkip')?.addEventListener('click', () => {
+    if (!furnitureStationNavState.active) return;
+    const pins = furnitureActiveData?.pins || [];
+    const curIdx = pins.findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
+    if (curIdx >= 0) furnitureStationNavState.skippedIds.add(pins[curIdx].id);
+    showFurnitureToast('⏭️ 已跳過此站');
+    goToNextFurnitureStation(curIdx);
+});
+
+document.getElementById('btnFurnitureStationDone')?.addEventListener('click', async () => {
+    if (!furnitureStationNavState.active) return;
+    const pins = furnitureActiveData?.pins || [];
+    const curIdx = pins.findIndex(p => p && p.id === furnitureStationNavState.currentPinId);
+    if (curIdx >= 0) {
+        pins[curIdx].collected = true;
+        pins[curIdx].needsWoodTruckSupport = false;
+        pins[curIdx].updatedAt = Date.now();
+        saveLocalFurnitureBackup();
+        renderAllFurnitureMapElements();
+        await syncActiveFurnitureToFirebase(false);
+    }
+    showFurnitureToast('✅ 已標記完成');
+    goToNextFurnitureStation(curIdx);
+});
+
+document.getElementById('btnFurnitureStationStop')?.addEventListener('click', () => {
+    stopFurnitureStationNav();
+    showFurnitureToast('🧭 逐站導航已結束');
 });
 
 document.getElementById('btnFurnitureStartReplay')?.addEventListener('click', () => {
@@ -2560,6 +2694,7 @@ document.getElementById('btnFurnitureUndoPin')?.addEventListener('click', () => 
 document.getElementById('btnFurnitureClearPins')?.addEventListener('click', async () => {
     if (!furnitureActiveData) return;
     if (!confirm(isCommunityModeVariant() ? '確定要清空你的社區定位針與路線嗎？' : '確定要清空今日的家具定位針與路線嗎？')) return;
+    stopFurnitureStationNav();
     if (isFurnitureManualConnecting) stopFurnitureManualConnectMode(false);
     furnitureActiveData.pins = [];
     furnitureActiveData.routeCoords = [];
@@ -3530,6 +3665,7 @@ function setFurnitureModeActive(enable, options = {}) {
         renderAllFurnitureMapElements();
     } else {
         furnitureModeGeneration++;
+        stopFurnitureStationNav();
         // 1. 自動結束家具模式的循跡導航或路線播放狀態
         if (window.isFurnitureNavOrReplayActive) {
             window.isFurnitureNavOrReplayActive = false;

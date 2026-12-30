@@ -6225,7 +6225,10 @@ function openCustomRoutePinModal(route, pinIdx = null, lngLat = null) {
         showLockedRoutePointPreviewMarker(
             coords,
             'alert',
-            existingPin ? `📍 修改自訂插釘：${existingPin.title || '提醒'}` : '📍 已鎖定自訂插釘落點'
+            existingPin ? `📍 修改自訂插釘：${existingPin.title || '提醒'}（長按準星可拖）` : '📍 已鎖定自訂插釘落點（長按準星可拖）',
+            (newLngLat) => {
+                if (pendingCustomPinEditState) pendingCustomPinEditState.lngLat = newLngLat;
+            }
         );
     }
     if (typeof focusMapAboveBottomModal === 'function') {
@@ -8760,7 +8763,7 @@ if (alertCameraInput) alertCameraInput.onchange = handleAlertPhotoInputChange;
 if (alertGalleryInput) alertGalleryInput.onchange = handleAlertPhotoInputChange;
 
 // 🎯 在地圖上顯示高對比脈動準星＋浮動膠囊的「鎖定位置」預覽標記，並將該點平移至彈窗上方的清晰可視區
-function showLockedRoutePointPreviewMarker(lngLat, themeMode = 'alert', pillText = '') {
+function showLockedRoutePointPreviewMarker(lngLat, themeMode = 'alert', pillText = '', onDragEnd = null) {
     if (!map || !Array.isArray(lngLat) || lngLat.length < 2) return null;
     const lng = Number(lngLat[0]);
     const lat = Number(lngLat[1]);
@@ -8802,6 +8805,57 @@ function showLockedRoutePointPreviewMarker(lngLat, themeMode = 'alert', pillText
         pitchAlignment: 'viewport'
     }).setLngLat([lng, lat]).addTo(map);
     tempMarkerA._pillEl = pillEl;
+    if (typeof onDragEnd === 'function') {
+        // 長按準星拖曳調整落點，放開才釘住並回報新座標
+        rootEl.style.touchAction = 'none';
+        rootEl.style.pointerEvents = 'auto';
+        let pressTimer = null, dragging = false, sx = 0, sy = 0;
+        const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+        const begin = () => {
+            pressTimer = null; dragging = true;
+            try { map.dragPan.disable(); } catch (e) {}
+            rootEl.classList.add('is-dragging-locked-point');
+            pillEl.textContent = '✋ 拖曳中，放開釘住落點';
+            vibrate(30);
+        };
+        const moveTo = (cx, cy) => {
+            try {
+                const rect = map.getCanvasContainer().getBoundingClientRect();
+                const ll = map.unproject([cx - rect.left, cy - rect.top]);
+                if (tempMarkerA) tempMarkerA.setLngLat([ll.lng, ll.lat]);
+            } catch (e) {}
+        };
+        const end = () => {
+            cancelPress();
+            if (!dragging) return;
+            dragging = false;
+            rootEl.classList.remove('is-dragging-locked-point');
+            try { map.dragPan.enable(); } catch (e) {}
+            if (tempMarkerA) {
+                const pos = tempMarkerA.getLngLat();
+                pillEl.textContent = '📍 已鎖定自訂插釘落點（長按可再拖）';
+                onDragEnd([Number(pos.lng.toFixed(6)), Number(pos.lat.toFixed(6))]);
+            }
+            vibrate(20);
+        };
+        rootEl.addEventListener('touchstart', (e) => {
+            e.stopPropagation();
+            const tch = e.touches && e.touches[0];
+            if (!tch) return;
+            sx = tch.clientX; sy = tch.clientY;
+            cancelPress();
+            pressTimer = setTimeout(begin, 250);
+        }, { passive: true });
+        rootEl.addEventListener('touchmove', (e) => {
+            const tch = e.touches && e.touches[0];
+            if (!tch) return;
+            if (dragging) { e.preventDefault(); e.stopPropagation(); moveTo(tch.clientX, tch.clientY); }
+            else if (pressTimer && Math.hypot(tch.clientX - sx, tch.clientY - sy) > 24) cancelPress();
+        }, { passive: false });
+        rootEl.addEventListener('touchend', (e) => { if (dragging) { e.preventDefault(); e.stopPropagation(); } end(); }, { passive: false });
+        rootEl.addEventListener('touchcancel', end);
+        rootEl.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
+    }
     return tempMarkerA;
 }
 

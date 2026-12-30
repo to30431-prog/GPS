@@ -1739,6 +1739,7 @@ body[data-theme="night"] #fleetUserBadgeBtn {
 }
 
 /* 🎯 路線編輯「鎖定位置」高對比脈動準星預覽標記（外層嚴禁設 transform 以免干擾 MapLibre translate3d 經緯度定位） */
+.locked-point-preview-marker.is-dragging-locked-point .locked-point-target-wrap { transform: scale(1.35); }
 .locked-point-preview-marker {
     width: 24px;
     height: 24px;

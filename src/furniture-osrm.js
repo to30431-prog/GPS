@@ -1457,7 +1457,7 @@ async function fetchFurnitureOsrmSegmentGeometry(lng1, lat1, lng2, lat2, options
 
     // 2. 請求路徑 A（順向抑制迴轉版：補上 continue_straight=true、radiuses 與起點車頭方位角 bearings，取得順向距離 D_順向）
     const pathAUrls = [
-        `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&continue_straight=true&approaches=unrestricted;unrestricted${bearingsQuery}${radiusesQuery}`,
+        `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&continue_straight=true&approaches=${isCommunityModeVariant() ? 'unrestricted;unrestricted' : (options?.originUnrestricted ? 'unrestricted;curb' : 'curb;curb')}${bearingsQuery}${radiusesQuery}`,
         `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&continue_straight=true${bearingsQuery}${radiusesQuery}`,
         `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&continue_straight=true${radiusesQuery}`,
         `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&continue_straight=true`

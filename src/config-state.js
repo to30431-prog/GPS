@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v5.12';
+const APP_VERSION = 'v5.13';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v5.12
+// 確保畫面上所有版本號膠囊同步顯示為 v5.13
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -381,7 +381,7 @@ const DEFAULT_SYSTEM_CONFIG = {
     confirmDistMeters: 45,
     bearingToleranceDeg: 30,
     voiceRate: 1.1,
-    lowSpeedZoom: 18.5,
+    lowSpeedZoom: 18,
     highSpeedZoom: 14.5,
     enableDynamicZoom: true,
     radarDataSource: 'firebase',
@@ -446,9 +446,12 @@ function normalizeSystemConfig(raw) {
     const rawFestivalTheme = typeof src.festivalTheme === 'string' ? src.festivalTheme.trim() : '';
     const festivalTheme = FESTIVAL_THEMES[rawFestivalTheme] ? rawFestivalTheme : DEFAULT_SYSTEM_CONFIG.festivalTheme;
 
-    // 若雲端或本機舊快取仍為舊預設 17.5，自動升級 +1.0 至 18.5
+    // v5.13 溫和縮放：舊預設組合 18.5/14.5（或更舊 17.5）視為舊預設，低速錨點自動遷移為 18
     const rawLowZoomNum = Number(src.lowSpeedZoom);
-    const effectiveRawLowZoom = (rawLowZoomNum === 17.5) ? 18.5 : src.lowSpeedZoom;
+    const rawHighZoomNum = Number(src.highSpeedZoom);
+    const effectiveRawLowZoom = ((rawLowZoomNum === 18.5 && rawHighZoomNum === 14.5) || rawLowZoomNum === 17.5)
+        ? DEFAULT_SYSTEM_CONFIG.lowSpeedZoom
+        : src.lowSpeedZoom;
 
     const rawRadarSource = typeof src.radarDataSource === 'string' ? src.radarDataSource.trim().toLowerCase() : '';
     const radarDataSource = (rawRadarSource === 'gas' || rawRadarSource === 'firebase')

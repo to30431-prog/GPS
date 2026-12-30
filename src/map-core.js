@@ -661,44 +661,68 @@ function smoothMoveVehicleMarker(targetLngLat, targetHeading, durationMs = 750) 
 }
 
 // ==========================================
-// 🔍 車速動態縮放（Speed-based Dynamic Zoom，支援管理員動態設定）
-// - 時速 > 60 km/h：平滑拉遠視野（預設 Zoom 14.5）
-// - 時速 < 20 km/h（低速／巷弄區間）：較原級別再放大 +1.0（預設低速 Zoom 18.5，巷弄慢行／遵循導航低速最高平滑放大至 Zoom 19.5）
-// - 時速 20~60 km/h：線性平滑過渡
-// - 自動縮放上限放寬至 DYNAMIC_ZOOM_MAX_LIMIT = 19.5（地圖 maxZoom = 21）
-// - 若管理員關閉「車速動態縮放」，則維持當前地圖縮放倍率不自動變動
+// 🔍 車速動態縮放（v5.13 溫和版，使用者真機回饋舊曲線太激進）
+// - 速度錨點：0~10km/h Zoom 18、20km/h 17.5、40km/h 16.5、60km/h 15.5、90km/h 以上 14.5
+// - 錨點間平滑線性插值；20→60 只縮 2 級（舊版縮 4 級），巷弄慢行不再衝 19.5
+// - lowSpeedZoom=低速錨點（預設 18）、highSpeedZoom=90km/h 錨點（預設 14.5），
+//   中間錨點依兩端等比例內插；舊預設組合 18.5/14.5 視為舊預設自動遷移，不拉回激進曲線
+// - 縮放限速：回傳值每秒變化不超過 0.5 級，配合既有 easeTo 平滑，避免速度跳動忽大忽小
+// - 若管理員關閉「車速動態縮放」，維持當前地圖縮放不自動變動
 // ==========================================
-const DYNAMIC_ZOOM_MAX_LIMIT = 19.5;
+const DYNAMIC_ZOOM_MAX_LIMIT = 18.25;
+const DYNAMIC_ZOOM_RATE_PER_SEC = 0.5;
+var dynamicZoomLastValue = null;
+var dynamicZoomLastAtMs = 0;
 
 function getDynamicZoomBySpeed(speedKmh) {
     const spd = typeof speedKmh === 'number' && !isNaN(speedKmh) ? Math.max(0, speedKmh) : 0;
     lastRecordedSpeedKmh = spd;
 
-    const rawCfgLow = Number(systemNavConfig.lowSpeedZoom) || DEFAULT_SYSTEM_CONFIG.lowSpeedZoom;
-    const lowZoom = Math.min(DYNAMIC_ZOOM_MAX_LIMIT, rawCfgLow === 17.5 ? 18.5 : rawCfgLow);
-    const alleyMaxZoom = Math.min(DYNAMIC_ZOOM_MAX_LIMIT, lowZoom + 1.0);
-    const highZoom = Number(systemNavConfig.highSpeedZoom) || DEFAULT_SYSTEM_CONFIG.highSpeedZoom;
-
     if (!systemNavConfig.enableDynamicZoom) {
-        return map ? map.getZoom() : lowZoom;
+        dynamicZoomLastValue = null;
+        return map ? map.getZoom() : DEFAULT_SYSTEM_CONFIG.lowSpeedZoom;
     }
 
-    if (spd >= 60) {
-        return Number(highZoom.toFixed(2));
-    }
-    if (spd <= 20) {
-        // 低速／巷弄區間（0 ~ 20 km/h）：遵循導航或 <= 10 km/h 巷弄慢行放大至 alleyMaxZoom (19.5)，10~20 km/h 平滑過渡至 lowZoom (18.5)
-        const isActiveFollowNav = (typeof followWatchId !== 'undefined' && followWatchId !== null) || Boolean(window.ApproachNav?.isAnyNavActive?.());
-        if (spd <= 10) {
-            return Number((isActiveFollowNav ? alleyMaxZoom : Math.min(DYNAMIC_ZOOM_MAX_LIMIT, lowZoom + 0.5)).toFixed(2));
+    let cfgLow = Number(systemNavConfig.lowSpeedZoom);
+    let cfgHigh = Number(systemNavConfig.highSpeedZoom);
+    if (!isFinite(cfgLow)) cfgLow = DEFAULT_SYSTEM_CONFIG.lowSpeedZoom;
+    if (!isFinite(cfgHigh)) cfgHigh = DEFAULT_SYSTEM_CONFIG.highSpeedZoom;
+    // 舊預設組合（18.5/14.5，含更舊的 17.5）自動遷移為溫和版低速錨點 18
+    if ((cfgLow === 18.5 && cfgHigh === 14.5) || cfgLow === 17.5) cfgLow = 18;
+    const lowZoom = Math.min(DYNAMIC_ZOOM_MAX_LIMIT, Math.max(16, cfgLow));
+    const highZoom = Math.min(lowZoom - 2, Math.max(13, cfgHigh));
+    const range = lowZoom - highZoom;
+
+    // 錨點：[速度, 縮放]，預設值下即 18 / 17.5 / 16.5 / 15.5 / 14.5
+    const anchors = [
+        [0, lowZoom],
+        [10, lowZoom],
+        [20, lowZoom - range * (0.5 / 3.5)],
+        [40, lowZoom - range * (1.5 / 3.5)],
+        [60, lowZoom - range * (2.5 / 3.5)],
+        [90, highZoom]
+    ];
+    let targetZoom = highZoom;
+    if (spd <= 90) {
+        for (let i = 1; i < anchors.length; i++) {
+            if (spd <= anchors[i][0]) {
+                const [s0, z0] = anchors[i - 1];
+                const [s1, z1] = anchors[i];
+                targetZoom = z0 + (z1 - z0) * ((spd - s0) / (s1 - s0));
+                break;
+            }
         }
-        const alleyFactor = (20 - spd) / 10; // 10km/h -> 1, 20km/h -> 0
-        const peakLowZoom = isActiveFollowNav ? alleyMaxZoom : Math.min(DYNAMIC_ZOOM_MAX_LIMIT, lowZoom + 0.5);
-        return Number((lowZoom + (peakLowZoom - lowZoom) * alleyFactor).toFixed(2));
     }
-    // 20 ~ 60 km/h：由 lowZoom (18.5) 線性平滑過渡至 highZoom (14.5)
-    const midFactor = (spd - 20) / 40;
-    return Number((lowZoom + (highZoom - lowZoom) * midFactor).toFixed(2));
+
+    // 縮放限速：每秒最多變 0.5 級（間隔久未呼叫視為新一段，直接到位）
+    const nowMs = Date.now();
+    if (dynamicZoomLastValue !== null && nowMs - dynamicZoomLastAtMs < 10000) {
+        const maxDelta = DYNAMIC_ZOOM_RATE_PER_SEC * Math.max(0, nowMs - dynamicZoomLastAtMs) / 1000;
+        targetZoom = Math.min(dynamicZoomLastValue + maxDelta, Math.max(dynamicZoomLastValue - maxDelta, targetZoom));
+    }
+    dynamicZoomLastValue = targetZoom;
+    dynamicZoomLastAtMs = nowMs;
+    return Number(targetZoom.toFixed(2));
 }
 
 // ==========================================

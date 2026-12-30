@@ -1273,14 +1273,24 @@
         ensureTurnCardDOM();
         if (!turnCardEl) return;
         const iconBoxEl = turnCardEl.querySelector('#approachTurnIconBox');
-        const cleanIconClass = typeof iconClass === 'string' ? iconClass.trim() : '';
+        // fa-arrow-up-left / fa-arrow-up-right 是 FontAwesome Pro 圖示，免費版 6.4.0 不存在會空白；
+        // 改用免費版 fa-arrow-up 旋轉 ±45° 呈現斜向箭頭（靠左轉/靠右轉/上下匝道/靠左右行駛）
+        let cleanIconClass = typeof iconClass === 'string' ? iconClass.trim() : '';
+        let turnIconTransform = '';
+        if (cleanIconClass.includes('fa-arrow-up-right')) {
+            cleanIconClass = cleanIconClass.replace('fa-arrow-up-right', 'fa-arrow-up');
+            turnIconTransform = 'rotate(45deg)';
+        } else if (cleanIconClass.includes('fa-arrow-up-left')) {
+            cleanIconClass = cleanIconClass.replace('fa-arrow-up-left', 'fa-arrow-up');
+            turnIconTransform = 'rotate(-45deg)';
+        }
         if (iconBoxEl) {
             iconBoxEl.classList.toggle('hidden', !cleanIconClass);
             const isUTurnIcon = cleanIconClass.includes('fa-rotate-left') || cleanIconClass.includes('fa-rotate-right');
             const existingSvg = iconBoxEl.querySelector('#approachTurnUTurnSvg');
             if (isUTurnIcon) {
                 const isRightUTurn = cleanIconClass.includes('fa-rotate-right');
-                if (turnIconEl) turnIconEl.classList.add('hidden');
+                if (turnIconEl) { turnIconEl.classList.add('hidden'); turnIconEl.style.transform = ''; }
                 if (existingSvg) {
                     existingSvg.style.transform = isRightUTurn ? 'scaleX(-1)' : '';
                     existingSvg.classList.remove('hidden');
@@ -1296,10 +1306,12 @@
                 if (existingSvg) existingSvg.classList.add('hidden');
                 if (turnIconEl && cleanIconClass) {
                     turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
+                    turnIconEl.style.transform = turnIconTransform;
                 }
             }
         } else if (turnIconEl && cleanIconClass) {
             turnIconEl.className = `${cleanIconClass} text-[34px] sm:text-[40px] text-white`;
+            turnIconEl.style.transform = turnIconTransform;
         }
         if (turnDistEl && distText !== undefined) turnDistEl.textContent = distText;
         if (turnActionEl && actionText !== undefined) {

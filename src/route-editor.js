@@ -7886,12 +7886,12 @@ if (btnManualSave) {
             : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
         const dx = autoPanFinger.x - (rect.left + rect.width / 2);
         const dy = autoPanFinger.y - (rect.top + rect.height / 2);
-        const deadX = rect.width * 0.30;
-        const deadY = rect.height * 0.30;
+        const deadX = rect.width * 0.12;
+        const deadY = rect.height * 0.12;
         const excessX = Math.sign(dx) * Math.max(0, Math.abs(dx) - deadX);
         const excessY = Math.sign(dy) * Math.max(0, Math.abs(dy) - deadY);
         if (excessX !== 0 || excessY !== 0) {
-            const clampPan = v => Math.max(-3.5, Math.min(3.5, v * 0.03));
+            const clampPan = v => Math.max(-4, Math.min(4, v * 0.035));
             try { map.panBy([clampPan(excessX), clampPan(excessY)], { duration: 0 }); } catch (e) {}
             // 地圖在手指下移動後，筆尖座標跟著延伸，線不會斷
             pushStrokePoint(clientXYToLngLat(autoPanFinger.x, autoPanFinger.y));

@@ -259,6 +259,42 @@ function showFurnitureToast(message, durationMs = 2400) {
     }, durationMs);
 }
 
+// 🏢 v5.32 社區模式長按使用說明提醒：長按是插針排路線，不是新增社區大樓；
+// 有社區標註權限者引導退出至一般模式新增，權限被關閉者引導洽管理員。
+let communityLongPressHintTimer = null;
+function showCommunityLongPressHint() {
+    if (!isCommunityModeVariant()) return;
+    const canAddBuilding = (typeof canCurrentUserManageBuildings === 'function')
+        ? Boolean(canCurrentUserManageBuildings())
+        : false;
+    const hintText = canAddBuilding
+        ? '社區模式長按是插針路線排序，如要新增社區大樓請退出至一般模式'
+        : '社區模式長按是插針路線排序，如要新增社區大樓請洽管理員';
+    let hintEl = document.getElementById('communityLongPressHint');
+    if (!hintEl) {
+        hintEl = document.createElement('div');
+        hintEl.id = 'communityLongPressHint';
+        hintEl.style.cssText = 'position:fixed;left:50%;bottom:110px;transform:translateX(-50%);width:92%;max-width:360px;background:rgba(17,24,39,0.94);color:#fff;border:1px solid rgba(255,255,255,0.25);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.35);padding:12px 14px;z-index:100002;pointer-events:none;text-align:center;';
+        document.body.appendChild(hintEl);
+    }
+    hintEl.innerHTML = '';
+    const titleEl = document.createElement('div');
+    titleEl.textContent = '🏢 社區模式使用說明';
+    titleEl.style.cssText = 'font-size:13px;font-weight:900;margin-bottom:4px;';
+    const bodyEl = document.createElement('div');
+    bodyEl.textContent = hintText;
+    bodyEl.style.cssText = 'font-size:13px;font-weight:700;line-height:1.55;';
+    hintEl.appendChild(titleEl);
+    hintEl.appendChild(bodyEl);
+    hintEl.style.display = 'block';
+    if (communityLongPressHintTimer) clearTimeout(communityLongPressHintTimer);
+    communityLongPressHintTimer = setTimeout(() => {
+        hintEl.style.display = 'none';
+        communityLongPressHintTimer = null;
+    }, 4500);
+}
+window.showCommunityLongPressHint = showCommunityLongPressHint;
+
 function setFurniturePrompt(text) {
     if (text) {
         showFurnitureToast(text, 2400);
@@ -1131,7 +1167,7 @@ function handleFurnitureMapClick(e) {
             closeFurniturePinPopup();
             try { navigator.vibrate?.(40); } catch (err) {}
             addFurniturePinToWorkspace(pinLng, pinLat, '');
-            showFurnitureToast(`📍 已長按新增家具插針 #${furnitureActiveData.pins.length}`);
+            showFurnitureToast(`📍 已長按新增${isCommunityModeVariant() ? '社區' : '家具'}插針 #${furnitureActiveData.pins.length}`); showCommunityLongPressHint();
         }, FURNITURE_HOLD_MS);
     }, { passive: true });
 
@@ -1169,7 +1205,7 @@ function handleFurnitureMapClick(e) {
             closeFurniturePinPopup();
             try { navigator.vibrate?.(40); } catch (err) {}
             addFurniturePinToWorkspace(pinLng, pinLat, '');
-            showFurnitureToast(`📍 已長按新增家具插針 #${furnitureActiveData.pins.length}`);
+            showFurnitureToast(`📍 已長按新增${isCommunityModeVariant() ? '社區' : '家具'}插針 #${furnitureActiveData.pins.length}`); showCommunityLongPressHint();
         }, FURNITURE_HOLD_MS);
     });
 

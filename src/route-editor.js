@@ -7633,7 +7633,7 @@ function enterManualDrawMode(referencePins = []) {
     renderManualDrawPreview();
     renderManualDrawReferencePins();
     if (manualDrawReferencePins.length > 0 && manualDrawPromptText) {
-        manualDrawPromptText.textContent = `✏️ 筆尖在橘色圈圈（中央），手指拖曳畫路線、地圖跟著筆尖走；照著紫色插針（共 ${manualDrawReferencePins.length} 支）畫，滑到邊緣抬指回中央續畫，畫完按儲存`;
+        manualDrawPromptText.textContent = `✏️ 照著紫色插針（共 ${manualDrawReferencePins.length} 支）手指拖曳畫出你實際要跑的路線，畫完按儲存，針會變成標籤與語音提醒`;
     }
 
     window.history.pushState({ pwa: true }, '');
@@ -7867,57 +7867,6 @@ if (btnManualSave) {
         }
     }
 
-    // v5.43：1:1 跟隨手繪（小秘書方案，老闆選定）——筆尖固定在可見地圖區中央（50%, 36%），
-    // 手指移多少像素，筆尖地理座標就移多少、地圖即時跟到筆尖；手指停地圖停、轉彎不衝過頭、無慣性。
-    // 起筆時先把手指落點地理座標移到筆尖位置；滑到邊緣抬指，回中央再下筆自動銜接上一筆終點續畫。
-    const MANUAL_DRAW_FOLLOW_RATIO = 1.0;
-    let followLastFinger = null;
-    let followCrosshairEl = null;
-    function manualDrawAnchorXY() {
-        return { x: window.innerWidth * 0.5, y: window.innerHeight * 0.36 };
-    }
-    function showManualDrawCrosshair() {
-        if (!followCrosshairEl) {
-            followCrosshairEl = document.createElement('div');
-            followCrosshairEl.style.cssText = 'position:fixed;z-index:60;pointer-events:none;width:26px;height:26px;margin:-13px 0 0 -13px;border:3px solid #f97316;border-radius:999px;background:rgba(255,255,255,.25);box-shadow:0 0 0 2px #fff,0 2px 8px rgba(0,0,0,.4);';
-            const dot = document.createElement('div');
-            dot.style.cssText = 'position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:999px;background:#f97316;';
-            followCrosshairEl.appendChild(dot);
-            document.body.appendChild(followCrosshairEl);
-        }
-        const a = manualDrawAnchorXY();
-        followCrosshairEl.style.left = a.x + 'px';
-        followCrosshairEl.style.top = a.y + 'px';
-        followCrosshairEl.style.display = 'block';
-    }
-    function hideManualDrawCrosshair() {
-        if (followCrosshairEl) followCrosshairEl.style.display = 'none';
-    }
-    function stopManualDrawAutoPan() {
-        followLastFinger = null;
-        hideManualDrawCrosshair();
-    }
-    // 起筆：把手指落點的地理座標移到筆尖（中央）位置，之後筆尖固定中央
-    function beginManualDrawFollow(clientX, clientY) {
-        if (typeof setCameraFollow === 'function') setCameraFollow(false);
-        const a = manualDrawAnchorXY();
-        try { map.panBy([clientX - a.x, clientY - a.y], { duration: 0 }); } catch (e) {}
-        followLastFinger = { x: clientX, y: clientY };
-        showManualDrawCrosshair();
-        return clientXYToLngLat(a.x, a.y);
-    }
-    // 移動：手指位移量 1:1 轉成地圖移動，筆尖座標即中央點
-    function updateManualDrawFollow(clientX, clientY) {
-        if (!followLastFinger) { followLastFinger = { x: clientX, y: clientY }; return; }
-        const dx = (clientX - followLastFinger.x) * MANUAL_DRAW_FOLLOW_RATIO;
-        const dy = (clientY - followLastFinger.y) * MANUAL_DRAW_FOLLOW_RATIO;
-        followLastFinger = { x: clientX, y: clientY };
-        if (dx === 0 && dy === 0) return;
-        try { map.panBy([dx, dy], { duration: 0 }); } catch (e) {}
-        const a = manualDrawAnchorXY();
-        pushStrokePoint(clientXYToLngLat(a.x, a.y));
-    }
-
     // 明確四態手勢狀態機：'idle' | 'pendingSingle' | 'drawing' | 'multiTouchGesture'
     let manualFreehandGestureState = 'idle';
     let pendingManualTouch = null;
@@ -7938,7 +7887,6 @@ if (btnManualSave) {
     }
 
     function enterManualMultiTouchNav(rawEvent) {
-        stopManualDrawAutoPan();
         manualFreehandGestureState = 'multiTouchGesture';
         clearPendingManualTouch();
         // 立即中斷畫線並回溯清除前幾十毫秒內可能誤產生的起手點與暫存橘線
@@ -8012,7 +7960,7 @@ if (btnManualSave) {
             const elapsedMs = Date.now() - pendingManualTouch.time;
             if (movedPx < 6 && elapsedMs < 55) return;
 
-            const startCoord = beginManualDrawFollow(pendingManualTouch.x, pendingManualTouch.y);
+            const startCoord = clientXYToLngLat(pendingManualTouch.x, pendingManualTouch.y);
             pendingManualTouch = null;
             if (!startCoord || !beginManualFreehandStroke(startCoord)) {
                 manualFreehandGestureState = 'idle';
@@ -8028,7 +7976,7 @@ if (btnManualSave) {
         try { map.dragPan.disable(); } catch (err) {}
         if (e.cancelable) e.preventDefault();
 
-        updateManualDrawFollow(touch.clientX, touch.clientY);
+        pushStrokePoint(clientXYToLngLat(touch.clientX, touch.clientY));
     }, { passive: false, capture: true });
 
     const handleManualTouchRelease = (e) => {
@@ -8053,8 +8001,7 @@ if (btnManualSave) {
         }
 
         if (remaining === 0) {
-            stopManualDrawAutoPan();
-            manualFreehandGestureState = 'idle';
+                manualFreehandGestureState = 'idle';
             clearPendingManualTouch();
             if (isManualFreehandStrokeActive) {
                 commitManualFreehandStroke();
@@ -8072,7 +8019,6 @@ if (btnManualSave) {
 
     const handleManualTouchCancel = (e) => {
         const remaining = e.touches ? e.touches.length : 0;
-        stopManualDrawAutoPan();
         clearPendingManualTouch();
         if (isManualFreehandStrokeActive) {
             cancelActiveManualFreehandStroke();
@@ -8094,7 +8040,7 @@ if (btnManualSave) {
         if (!isManualDrawingMode || manualDrawToolMode !== 'freehand' || e.button !== 0) return;
         if (isIgnoredDrawTarget(e.target)) return;
 
-        const coord = beginManualDrawFollow(e.clientX, e.clientY);
+        const coord = clientXYToLngLat(e.clientX, e.clientY);
         if (!coord) return;
 
         if (!beginManualFreehandStroke(coord)) return;
@@ -8105,11 +8051,10 @@ if (btnManualSave) {
     canvasContainer.addEventListener('mousemove', (e) => {
         if (!isManualDrawingMode || manualDrawToolMode !== 'freehand' || !isManualFreehandStrokeActive) return;
         e.preventDefault();
-        updateManualDrawFollow(e.clientX, e.clientY);
+        pushStrokePoint(clientXYToLngLat(e.clientX, e.clientY));
     });
 
     window.addEventListener('mouseup', () => {
-        stopManualDrawAutoPan();
         if (!isManualDrawingMode || manualDrawToolMode !== 'freehand' || !isManualFreehandStrokeActive) return;
         commitManualFreehandStroke();
     });

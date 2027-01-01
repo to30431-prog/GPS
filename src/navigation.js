@@ -3329,7 +3329,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
                 }
 
                 // 距離轉彎頂點進入 130 公尺內時，預先在背景查詢轉入路段路名並快取，確保抵達速度補償播報點（48~75m）時立即可用不延遲
-                if (!turnItem.roadName && !turnItem.prefetching && alongToTurnM <= 130 && alongToTurnM >= 0) {
+                if (!turnItem.roadName && !turnItem.prefetching && alongToTurnM <= 180 && alongToTurnM >= 0) {
                     turnItem.roadName = lookupRoadNameFromMapOrPoint(pts, turnItem.afterIdx, turnItem.outBearing);
                     if (!turnItem.roadName) {
                         turnItem.prefetching = true;
@@ -3351,11 +3351,12 @@ document.getElementById('startFollowBtn').onclick = async () => {
                 // 結合沿線剩餘距離與直線距離（避免節點較疏時沿線距離跳階）
                 const effectiveDistToTurnM = Math.min(alongToTurnM, directToCornerM);
 
-                // 結合車速前瞻補償（speed * 2.0 秒，低速約 48m、中高速 55~75m 上限；迴轉提早 15m 預警）抵銷 GPS 與畫面平滑延遲，同一轉彎僅播報一次
+                // v5.34 提早播報：車速前瞻補償（55 + speed * 2.5 秒，低速 60m、中高速上限 95m；迴轉再提早 15m）
+                // 抵銷 GPS 延遲與語音排隊；沿線距離門檻放寬 +40m，進度索引落後不再擋住播報，同一轉彎僅播報一次
                 const speedMpsForTurn = Math.max(0, (estSpeedKmh || 0) / 3.6);
-                const baseTurnTriggerM = Math.min(75, Math.max(48, 45 + speedMpsForTurn * 2.0));
-                const dynamicTurnTriggerM = turnItem.isUTurn ? Math.min(95, baseTurnTriggerM + 15) : baseTurnTriggerM;
-                if (alongToTurnM <= (dynamicTurnTriggerM + 10) && effectiveDistToTurnM <= dynamicTurnTriggerM && effectiveDistToTurnM >= 0) {
+                const baseTurnTriggerM = Math.min(95, Math.max(60, 55 + speedMpsForTurn * 2.5));
+                const dynamicTurnTriggerM = turnItem.isUTurn ? Math.min(110, baseTurnTriggerM + 15) : baseTurnTriggerM;
+                if (alongToTurnM <= (dynamicTurnTriggerM + 40) && effectiveDistToTurnM <= dynamicTurnTriggerM && effectiveDistToTurnM >= 0) {
                     turnItem.announced = true;
                     for (let k = Math.max(0, turnItem.turnIdx - 4); k <= Math.min(pts.length - 1, turnItem.afterIdx + 2); k++) {
                         triggeredTurnIndices.add(k);
@@ -3373,7 +3374,7 @@ document.getElementById('startFollowBtn').onclick = async () => {
                             roadName: '',
                             distText: `${displayDistM}m`
                         }, 'bg-amber-600');
-                        speakText('前方準備迴轉');
+                        speakText('前方準備迴轉', { priority: 'high', bypassDebounce: true });
                         autoSleepScreen();
                         break;
                     }
@@ -3400,13 +3401,13 @@ document.getElementById('startFollowBtn').onclick = async () => {
                         roadName: displayRoadName,
                         distText: `${displayDistM}m`
                     }, 'bg-blue-600');
-                    speakText(voiceMsg);
+                    speakText(voiceMsg, { priority: 'high', bypassDebounce: true });
                     autoSleepScreen();
                     break;
                 }
 
-                // 只處理前方最近的一個未播報轉彎，若距離尚超過 135m 則跳出迴圈
-                if (alongToTurnM > 135) break;
+                // 只處理前方最近的一個未播報轉彎，若距離尚超過 190m 則跳出迴圈
+                if (alongToTurnM > 190) break;
             }
         }
 

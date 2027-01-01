@@ -2770,8 +2770,15 @@ const VoiceQueue = {
         }
         this.recentHistory.set(cleanText, now);
 
-        // 將觸發的語音加入 FIFO 佇列；上限 4 句，滿載時優先淘汰最舊的一般語音，保護高優先級提醒不被擠掉
-        this.queue.push({ text: cleanText, priority, retries: 0 });
+        // v5.34：高優先級語音（轉彎播報等）插隊到佇列最前，不等站牌／音樂播報唸完（不打斷正在唸的那句）
+        // 佇列上限 4 句，滿載時優先淘汰最舊的一般語音，保護高優先級提醒不被擠掉
+        if (priority === 'high') {
+            const firstNormalIdx = this.queue.findIndex(item => item && item.priority !== 'high');
+            if (firstNormalIdx >= 0) this.queue.splice(firstNormalIdx, 0, { text: cleanText, priority, retries: 0 });
+            else this.queue.push({ text: cleanText, priority, retries: 0 });
+        } else {
+            this.queue.push({ text: cleanText, priority, retries: 0 });
+        }
         while (this.queue.length > this.maxSize) {
             const normalDropIdx = this.queue.findIndex(item => item && item.priority !== 'high');
             if (normalDropIdx >= 0) {

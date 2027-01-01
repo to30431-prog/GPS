@@ -7886,18 +7886,22 @@ if (btnManualSave) {
         const rect = (containerRect.height > 0 && containerRect.width > 0)
             ? containerRect
             : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-        const dx = autoPanFinger.x - (rect.left + rect.width / 2);
-        const dy = autoPanFinger.y - (rect.top + rect.height / 2);
-        const deadX = rect.width * 0.12;
-        const deadY = rect.height * 0.12;
-        const excessX = Math.sign(dx) * Math.max(0, Math.abs(dx) - deadX);
-        const excessY = Math.sign(dy) * Math.max(0, Math.abs(dy) - deadY);
+        // 中央框以「看得到地圖的區域」為準：上方有提示條、下方有控制面板，
+        // 手指在框內畫地圖不動，超出框才往反方向捲，讓筆尖留在看得見的中央區。
+        const boxLeft = rect.left + rect.width * 0.22;
+        const boxRight = rect.left + rect.width * 0.78;
+        const boxTop = rect.top + rect.height * 0.16;
+        const boxBottom = rect.top + rect.height * 0.56;
+        const excessX = autoPanFinger.x < boxLeft ? autoPanFinger.x - boxLeft
+            : (autoPanFinger.x > boxRight ? autoPanFinger.x - boxRight : 0);
+        const excessY = autoPanFinger.y < boxTop ? autoPanFinger.y - boxTop
+            : (autoPanFinger.y > boxBottom ? autoPanFinger.y - boxBottom : 0);
         // 捲速平滑加速／減速（速度趨近目標值），避免一開始順、後來越捲越快失控；最高速也壓低
-        const clampPan = v => Math.max(-2.4, Math.min(2.4, v * 0.022));
+        const clampPan = v => Math.max(-3.2, Math.min(3.2, v * 0.03));
         const targetX = clampPan(excessX);
         const targetY = clampPan(excessY);
-        autoPanVel.x += (targetX - autoPanVel.x) * 0.07;
-        autoPanVel.y += (targetY - autoPanVel.y) * 0.07;
+        autoPanVel.x += (targetX - autoPanVel.x) * 0.12;
+        autoPanVel.y += (targetY - autoPanVel.y) * 0.12;
         if (Math.abs(autoPanVel.x) > 0.05 || Math.abs(autoPanVel.y) > 0.05) {
             try { map.panBy([autoPanVel.x, autoPanVel.y], { duration: 0 }); } catch (e) {}
             // 地圖在手指下移動後，筆尖座標跟著延伸，線不會斷

@@ -7878,7 +7878,12 @@ if (btnManualSave) {
     function manualDrawAutoPanStep() {
         autoPanRafId = null;
         if (!autoPanFinger || !isManualDrawingMode || manualDrawToolMode !== 'freehand' || !isManualFreehandStrokeActive) return;
-        const rect = canvasContainer.getBoundingClientRect();
+        // 注意：getCanvasContainer() 的高度是 0（canvas 絕對定位），用它算中心會永遠判定手指在下方、地圖一直往上捲。
+        // 改用地圖容器／視窗尺寸算中心。
+        const containerRect = map.getContainer().getBoundingClientRect();
+        const rect = (containerRect.height > 0 && containerRect.width > 0)
+            ? containerRect
+            : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
         const dx = autoPanFinger.x - (rect.left + rect.width / 2);
         const dy = autoPanFinger.y - (rect.top + rect.height / 2);
         const deadX = rect.width * 0.30;
@@ -7886,7 +7891,7 @@ if (btnManualSave) {
         const excessX = Math.sign(dx) * Math.max(0, Math.abs(dx) - deadX);
         const excessY = Math.sign(dy) * Math.max(0, Math.abs(dy) - deadY);
         if (excessX !== 0 || excessY !== 0) {
-            const clampPan = v => Math.max(-5, Math.min(5, v * 0.045));
+            const clampPan = v => Math.max(-3.5, Math.min(3.5, v * 0.03));
             try { map.panBy([clampPan(excessX), clampPan(excessY)], { duration: 0 }); } catch (e) {}
             // 地圖在手指下移動後，筆尖座標跟著延伸，線不會斷
             pushStrokePoint(clientXYToLngLat(autoPanFinger.x, autoPanFinger.y));

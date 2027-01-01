@@ -7871,8 +7871,10 @@ if (btnManualSave) {
     // 往左畫地圖往右移、往上畫地圖往下移；手指停在邊緣不動也會持續捲動並延伸筆畫，不用停下來移地圖。
     let autoPanFinger = null;
     let autoPanRafId = null;
+    let autoPanVel = { x: 0, y: 0 };
     function stopManualDrawAutoPan() {
         autoPanFinger = null;
+        autoPanVel = { x: 0, y: 0 };
         if (autoPanRafId !== null) { cancelAnimationFrame(autoPanRafId); autoPanRafId = null; }
     }
     function manualDrawAutoPanStep() {
@@ -7890,9 +7892,14 @@ if (btnManualSave) {
         const deadY = rect.height * 0.12;
         const excessX = Math.sign(dx) * Math.max(0, Math.abs(dx) - deadX);
         const excessY = Math.sign(dy) * Math.max(0, Math.abs(dy) - deadY);
-        if (excessX !== 0 || excessY !== 0) {
-            const clampPan = v => Math.max(-4, Math.min(4, v * 0.035));
-            try { map.panBy([clampPan(excessX), clampPan(excessY)], { duration: 0 }); } catch (e) {}
+        // 捲速平滑加速／減速（速度趨近目標值），避免一開始順、後來越捲越快失控；最高速也壓低
+        const clampPan = v => Math.max(-2.4, Math.min(2.4, v * 0.022));
+        const targetX = clampPan(excessX);
+        const targetY = clampPan(excessY);
+        autoPanVel.x += (targetX - autoPanVel.x) * 0.07;
+        autoPanVel.y += (targetY - autoPanVel.y) * 0.07;
+        if (Math.abs(autoPanVel.x) > 0.05 || Math.abs(autoPanVel.y) > 0.05) {
+            try { map.panBy([autoPanVel.x, autoPanVel.y], { duration: 0 }); } catch (e) {}
             // 地圖在手指下移動後，筆尖座標跟著延伸，線不會斷
             pushStrokePoint(clientXYToLngLat(autoPanFinger.x, autoPanFinger.y));
         }

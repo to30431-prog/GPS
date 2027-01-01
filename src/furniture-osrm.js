@@ -120,6 +120,9 @@ let isFurnitureDrawingStroke = false;
 let furnitureManualSelectedPinIndices = [];
 let furnitureManualRollingHeading = null;
 let isFurnitureManualRouting = false;
+let furnitureManualQueuedPinIndices = [];
+let furnitureManualSegmentCoordCounts = [];
+let manualConnectBarEl = null;
 
 // 左上角火紅提醒輪播索引
 let woodSupportAlertCycleIdx = 0;
@@ -650,6 +653,7 @@ function renderAllFurnitureMapElements() {
     }
 
     updateFurniturePanelUI();
+    if (typeof updateManualConnectBar === 'function') updateManualConnectBar();
 }
 
 function createFurniturePinDomMarker(pin, pinIdx) {
@@ -668,6 +672,10 @@ function createFurniturePinDomMarker(pin, pinIdx) {
     let statusPrefix = '';
     if (isUrgentWood) statusPrefix = '🔥 ';
     else if (isCollected) statusPrefix = '✅ ';
+    // v5.46 手拉模式：已拉的針變綠＋站序，排隊中的變黃，一眼看出拉到哪
+    const manualOrder = isFurnitureManualConnecting ? furnitureManualSelectedPinIndices.indexOf(pinIdx) : -1;
+    const manualQueued = isFurnitureManualConnecting && furnitureManualQueuedPinIndices.includes(pinIdx);
+    if (manualOrder >= 0) statusPrefix = `✓${manualOrder + 1} `;
 
     const shortLabel = (pin.label || '').replace(/^新北市鶯歌區/, '').trim();
     const displayAddr = shortLabel && !shortLabel.startsWith('點位') && !shortLabel.startsWith('家具點位')
@@ -682,6 +690,18 @@ function createFurniturePinDomMarker(pin, pinIdx) {
     const arrowEl = document.createElement('div');
     arrowEl.className = `furniture-pin-arrow ${isUrgentWood ? 'is-wood-support' : ''}`;
 
+    if (manualOrder >= 0) {
+        pillEl.style.background = '#16a34a';
+        pillEl.style.color = '#fff';
+        pillEl.style.borderColor = '#bbf7d0';
+        if (manualOrder === furnitureManualSelectedPinIndices.length - 1) {
+            pillEl.style.boxShadow = '0 0 0 3px #f97316, 0 4px 14px rgba(0,0,0,.45)';
+            pillEl.style.transform = 'scale(1.15)';
+        }
+    } else if (manualQueued) {
+        pillEl.style.background = '#eab308';
+        pillEl.style.color = '#422006';
+    }
     wrapperEl.appendChild(pillEl);
     wrapperEl.appendChild(arrowEl);
 
@@ -713,7 +733,7 @@ function createFurniturePinDomMarker(pin, pinIdx) {
 
     function unlockPinDrag() {
         pinHoldTimer = null;
-        if (!isFurnitureModeActive || isFurnitureManualConnecting) return;
+        if (!isFurnitureModeActive) return;
         isPinDragUnlocked = true;
         hasPinMovedAfterUnlock = false;
         suppressNextClick = true;
@@ -762,7 +782,10 @@ function createFurniturePinDomMarker(pin, pinIdx) {
             showFurnitureToast(`📍 已更新 #${pinNumber} 號針位置並重新鎖定`);
 
             // 若已有串聯路線，同步自動更新路線
-            if (Array.isArray(furnitureActiveData.routeCoords) && furnitureActiveData.routeCoords.length >= 2) {
+            if (isFurnitureManualConnecting) {
+                // v5.46 手拉中移針：已拉的針移動後，照已拉順序重串，不自動亂串全部
+                if (furnitureManualSelectedPinIndices.includes(pinIdx)) rerouteManualConnectChain();
+            } else if (Array.isArray(furnitureActiveData.routeCoords) && furnitureActiveData.routeCoords.length >= 2) {
                 refreshFurnitureRouteAfterPinDragged();
             }
         } else {
@@ -776,7 +799,7 @@ function createFurniturePinDomMarker(pin, pinIdx) {
 
     // 觸控長按 0.5 秒（500ms）解鎖拖曳
     wrapperEl.addEventListener('touchstart', (ev) => {
-        if (!isFurnitureModeActive || isFurnitureManualConnecting) return;
+        if (!isFurnitureModeActive) return;
         if (!ev.touches || ev.touches.length !== 1) {
             clearPinHoldTimer();
             return;
@@ -820,7 +843,7 @@ function createFurniturePinDomMarker(pin, pinIdx) {
 
     // 滑鼠左鍵長按 0.5 秒（500ms）解鎖拖曳
     wrapperEl.addEventListener('mousedown', (ev) => {
-        if (ev.button !== 0 || !isFurnitureModeActive || isFurnitureManualConnecting) return;
+        if (ev.button !== 0 || !isFurnitureModeActive) return;
         holdStartX = ev.clientX;
         holdStartY = ev.clientY;
         clearPinHoldTimer();
@@ -2172,6 +2195,8 @@ function startFurnitureManualConnectMode() {
     isFurnitureManualConnecting = true;
     isFurnitureManualRouting = false;
     furnitureManualSelectedPinIndices = [];
+    furnitureManualQueuedPinIndices = [];
+    furnitureManualSegmentCoordCounts = [];
     furnitureManualRollingHeading = getCurrentValidVehicleHeading();
     furnitureManualTargetPinIdx = 0;
     furnitureManualConnectedCoords = [];
@@ -2197,7 +2222,10 @@ function stopFurnitureManualConnectMode(commitDraft = true) {
     isFurnitureDrawingStroke = false;
     furnitureManualSegmentDraft = [];
     furnitureManualSelectedPinIndices = [];
+    furnitureManualQueuedPinIndices = [];
+    furnitureManualSegmentCoordCounts = [];
     furnitureManualRollingHeading = null;
+    updateManualConnectBar();
     try { map.dragPan.enable(); } catch (e) {}
     renderAllFurnitureMapElements();
 }
@@ -2206,7 +2234,14 @@ async function handleManualConnectSnapToPin(targetIdx) {
     if (!isFurnitureManualConnecting) return;
     if (targetIdx < 0 || targetIdx >= furnitureActiveData.pins.length) return;
     if (isFurnitureManualRouting) {
-        showFurnitureToast('⏳ 正在計算上一段道路路徑，請稍候...');
+        // v5.46：算路中可以繼續點下一支，排隊依序串，不用等
+        const lastQueued = furnitureManualQueuedPinIndices[furnitureManualQueuedPinIndices.length - 1];
+        const lastSelected = furnitureManualSelectedPinIndices[furnitureManualSelectedPinIndices.length - 1];
+        if (targetIdx !== lastQueued && targetIdx !== lastSelected) {
+            furnitureManualQueuedPinIndices.push(targetIdx);
+            vibrate(15);
+            renderAllFurnitureMapElements();
+        }
         return;
     }
 
@@ -2217,6 +2252,7 @@ async function handleManualConnectSnapToPin(targetIdx) {
     if (furnitureManualSelectedPinIndices.length === 0) {
         furnitureManualSelectedPinIndices.push(targetIdx);
         furnitureManualConnectedCoords = [targetCoord];
+        furnitureManualSegmentCoordCounts = [1];
         furnitureManualSegmentDraft = [targetCoord];
         furnitureManualTargetPinIdx = 1;
         furnitureActiveData.routeCoords = [...furnitureManualConnectedCoords];
@@ -2268,6 +2304,7 @@ async function handleManualConnectSnapToPin(targetIdx) {
         }
 
         furnitureManualSelectedPinIndices.push(targetIdx);
+        furnitureManualSegmentCoordCounts.push(furnitureManualConnectedCoords.length);
         furnitureManualTargetPinIdx = furnitureManualSelectedPinIndices.length;
         furnitureManualSegmentDraft = [targetCoord];
 
@@ -2298,26 +2335,130 @@ async function handleManualConnectSnapToPin(targetIdx) {
         }
     } finally {
         isFurnitureManualRouting = false;
+        if (isFurnitureManualConnecting && furnitureManualQueuedPinIndices.length > 0) {
+            const nextIdx = furnitureManualQueuedPinIndices.shift();
+            handleManualConnectSnapToPin(nextIdx);
+        } else {
+            updateManualConnectBar();
+        }
+    }
+}
+
+// v5.46 手拉工具列：退一步＋還沒拉的針清單（點名字就串，不用在地圖找）
+function updateManualConnectBar() {
+    if (!isFurnitureManualConnecting) {
+        if (manualConnectBarEl) manualConnectBarEl.style.display = 'none';
+        return;
+    }
+    if (!manualConnectBarEl) {
+        manualConnectBarEl = document.createElement('div');
+        manualConnectBarEl.style.cssText = 'position:fixed;left:8px;right:8px;bottom:118px;z-index:55;background:rgba(255,255,255,.96);border:2px solid #f97316;border-radius:16px;box-shadow:0 8px 24px rgba(0,0,0,.35);padding:8px;';
+        document.body.appendChild(manualConnectBarEl);
+    }
+    const pins = furnitureActiveData.pins || [];
+    const done = new Set([...furnitureManualSelectedPinIndices, ...furnitureManualQueuedPinIndices]);
+    const remaining = pins.map((pin, idx) => ({ pin, idx })).filter(x => !done.has(x.idx));
+    const chips = remaining.map(({ pin, idx }) => {
+        const name = String(pin.label || ('#' + (idx + 1))).replace(/^\d+\.\s*/, '').slice(0, 8);
+        return `<button type="button" data-manual-pin="${idx}" style="flex:0 0 auto;background:#7c3aed;color:#fff;font-weight:800;font-size:13px;padding:8px 10px;border-radius:999px;border:none;">#${idx + 1} ${name}</button>`;
+    }).join('');
+    manualConnectBarEl.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+            <span style="font-weight:900;font-size:14px;color:#9a3412;">✍️ 已拉 ${furnitureManualSelectedPinIndices.length}/${pins.length} 站</span>
+            <button type="button" id="btnManualConnectUndo" style="margin-left:auto;background:#fff;border:2px solid #f97316;color:#9a3412;font-weight:900;font-size:13px;padding:7px 12px;border-radius:999px;" ${furnitureManualSelectedPinIndices.length === 0 ? 'disabled style="opacity:.4"' : ''}>↩️ 退一步</button>
+        </div>
+        <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;">${chips || '<span style="font-size:13px;font-weight:800;color:#16a34a;">全部拉完了，按完成手拉</span>'}</div>`;
+    manualConnectBarEl.style.display = 'block';
+    manualConnectBarEl.querySelectorAll('[data-manual-pin]').forEach(btn => {
+        btn.addEventListener('click', () => handleManualConnectSnapToPin(Number(btn.getAttribute('data-manual-pin'))));
+    });
+    const undoBtn = manualConnectBarEl.querySelector('#btnManualConnectUndo');
+    if (undoBtn) undoBtn.addEventListener('click', undoManualConnectStep);
+}
+
+function undoManualConnectStep() {
+    if (!isFurnitureManualConnecting || isFurnitureManualRouting) return;
+    if (furnitureManualQueuedPinIndices.length > 0) {
+        furnitureManualQueuedPinIndices.pop();
+        renderAllFurnitureMapElements();
+        return;
+    }
+    if (furnitureManualSelectedPinIndices.length === 0) return;
+    furnitureManualSelectedPinIndices.pop();
+    furnitureManualSegmentCoordCounts.pop();
+    const keep = furnitureManualSegmentCoordCounts.length
+        ? furnitureManualSegmentCoordCounts[furnitureManualSegmentCoordCounts.length - 1] : 0;
+    furnitureManualConnectedCoords = furnitureManualConnectedCoords.slice(0, keep);
+    furnitureActiveData.routeCoords = [...furnitureManualConnectedCoords];
+    furnitureActiveData.distanceKm = furnitureManualConnectedCoords.length >= 2
+        ? computeCoordsDistanceKm(furnitureManualConnectedCoords) : '0.00';
+    vibrate(20);
+    renderAllFurnitureMapElements();
+    showFurnitureToast('↩️ 已退一步，點下一支針繼續');
+}
+
+async function rerouteManualConnectChain() {
+    if (!isFurnitureManualConnecting || furnitureManualSelectedPinIndices.length === 0) return;
+    if (isFurnitureManualRouting) { setTimeout(rerouteManualConnectChain, 600); return; }
+    isFurnitureManualRouting = true;
+    try {
+        const first = furnitureActiveData.pins[furnitureManualSelectedPinIndices[0]];
+        let coords = [[first.lng, first.lat]];
+        let counts = [1];
+        let heading = furnitureManualRollingHeading;
+        for (let i = 1; i < furnitureManualSelectedPinIndices.length; i++) {
+            const a = furnitureActiveData.pins[furnitureManualSelectedPinIndices[i - 1]];
+            const b = furnitureActiveData.pins[furnitureManualSelectedPinIndices[i]];
+            const seg = await fetchFurnitureOsrmSegmentGeometry(a.lng, a.lat, b.lng, b.lat, {
+                startHeading: heading, originUnrestricted: i === 1, snapRadiusM: FURNITURE_OSRM_SNAP_RADIUS_M
+            });
+            if (typeof seg.endHeading === 'number') heading = seg.endHeading;
+            const densified = densifyRoadCoordinates(seg.coords, 8);
+            for (const pt of densified) {
+                const lastPt = coords[coords.length - 1];
+                if (lastPt && getDistanceKm(lastPt[0], lastPt[1], pt[0], pt[1]) < 0.001) continue;
+                coords.push(pt);
+            }
+            counts.push(coords.length);
+        }
+        if (!isFurnitureManualConnecting) return;
+        furnitureManualConnectedCoords = coords;
+        furnitureManualSegmentCoordCounts = counts;
+        furnitureManualRollingHeading = heading;
+        furnitureActiveData.routeCoords = [...coords];
+        furnitureActiveData.distanceKm = coords.length >= 2 ? computeCoordsDistanceKm(coords) : '0.00';
+        isLocalFurnitureDirty = true;
+        saveLocalFurnitureBackup();
+        renderAllFurnitureMapElements();
+        showFurnitureToast('📍 針已移動，路線照手拉順序重串好了');
+    } finally {
+        isFurnitureManualRouting = false;
+        if (isFurnitureManualConnecting && furnitureManualQueuedPinIndices.length > 0) {
+            handleManualConnectSnapToPin(furnitureManualQueuedPinIndices.shift());
+        }
     }
 }
 
 function handleFurnitureManualClickPoint(lng, lat) {
-    if (!isFurnitureManualConnecting || isFurnitureManualRouting) return;
+    if (!isFurnitureManualConnecting) return;
     if (!Array.isArray(furnitureActiveData.pins) || furnitureActiveData.pins.length === 0) return;
 
-    // 點擊地圖時自動搜尋 35m 內最近的插針並觸發道路吸附串接（不再繪製任意直線飛鳥線）
+    // v5.46：用螢幕距離找最近的針（70px 內），縮小地圖時也點得到；點不到給提示
     let nearestIdx = -1;
-    let nearestDistM = 35;
-    for (let i = 0; i < furnitureActiveData.pins.length; i++) {
-        const p = furnitureActiveData.pins[i];
-        const d = getDistanceKm(lng, lat, p.lng, p.lat) * 1000;
-        if (d <= nearestDistM) {
-            nearestDistM = d;
-            nearestIdx = i;
+    let nearestPx = 70;
+    try {
+        const clickPt = map.project([lng, lat]);
+        for (let i = 0; i < furnitureActiveData.pins.length; i++) {
+            const p = furnitureActiveData.pins[i];
+            const pt = map.project([p.lng, p.lat]);
+            const d = Math.hypot(pt.x - clickPt.x, pt.y - clickPt.y);
+            if (d <= nearestPx) { nearestPx = d; nearestIdx = i; }
         }
-    }
+    } catch (e) {}
     if (nearestIdx !== -1) {
         handleManualConnectSnapToPin(nearestIdx);
+    } else {
+        showFurnitureToast('👆 沒點到針，點針附近或用下方清單點名字');
     }
 }
 

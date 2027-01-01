@@ -461,6 +461,8 @@ function updateFurniturePanelUI() {
 
     if (undoBtn) undoBtn.disabled = (pinsCount === 0);
     if (clearBtn) clearBtn.disabled = (pinsCount === 0 && furnitureActiveData.routeCoords.length === 0);
+    const clearRouteBtn = document.getElementById('btnFurnitureClearRoute');
+    if (clearRouteBtn) clearRouteBtn.disabled = !(Array.isArray(furnitureActiveData.routeCoords) && furnitureActiveData.routeCoords.length >= 2);
     if (autoOsrmBtn) autoOsrmBtn.disabled = (pinsCount < 1);
     if (smartSortBtn) smartSortBtn.disabled = (pinsCount < 1);
     if (manualConnectBtn) {
@@ -2927,6 +2929,22 @@ document.getElementById('btnFurnitureUndoPin')?.addEventListener('click', () => 
     renderAllFurnitureMapElements();
     syncActiveFurnitureToFirebase(false);
     showFurnitureToast('↩️ 已撤銷上一支定位針');
+});
+
+// v5.45：清除路線——只清串好的紫線，定位針保留
+document.getElementById('btnFurnitureClearRoute')?.addEventListener('click', () => {
+    if (!furnitureActiveData || !Array.isArray(furnitureActiveData.routeCoords) || furnitureActiveData.routeCoords.length < 2) return;
+    stopFurnitureStationNav();
+    if (isFurnitureManualConnecting) stopFurnitureManualConnectMode(false);
+    furnitureActiveData.routeCoords = [];
+    furnitureActiveData.distanceKm = '0.00';
+    furnitureActiveData.updatedAt = Date.now();
+    isLocalFurnitureDirty = true;
+    saveLocalFurnitureBackup();
+    vibrate(25);
+    renderAllFurnitureMapElements();
+    syncActiveFurnitureToFirebase(false);
+    showFurnitureToast('🧹 已清除路線，定位針保留');
 });
 
 document.getElementById('btnFurnitureClearPins')?.addEventListener('click', async () => {

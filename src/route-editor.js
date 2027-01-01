@@ -7867,6 +7867,37 @@ if (btnManualSave) {
         }
     }
 
+    // v5.37：手繪自動捲動地圖（維持中心）——手指畫出中央區後，地圖反向移動把筆尖拉回中央附近，
+    // 往左畫地圖往右移、往上畫地圖往下移；手指停在邊緣不動也會持續捲動並延伸筆畫，不用停下來移地圖。
+    let autoPanFinger = null;
+    let autoPanRafId = null;
+    function stopManualDrawAutoPan() {
+        autoPanFinger = null;
+        if (autoPanRafId !== null) { cancelAnimationFrame(autoPanRafId); autoPanRafId = null; }
+    }
+    function manualDrawAutoPanStep() {
+        autoPanRafId = null;
+        if (!autoPanFinger || !isManualDrawingMode || manualDrawToolMode !== 'freehand' || !isManualFreehandStrokeActive) return;
+        const rect = canvasContainer.getBoundingClientRect();
+        const dx = autoPanFinger.x - (rect.left + rect.width / 2);
+        const dy = autoPanFinger.y - (rect.top + rect.height / 2);
+        const deadX = rect.width * 0.16;
+        const deadY = rect.height * 0.16;
+        const excessX = Math.sign(dx) * Math.max(0, Math.abs(dx) - deadX);
+        const excessY = Math.sign(dy) * Math.max(0, Math.abs(dy) - deadY);
+        if (excessX !== 0 || excessY !== 0) {
+            const clampPan = v => Math.max(-16, Math.min(16, v * 0.14));
+            try { map.panBy([clampPan(excessX), clampPan(excessY)], { duration: 0 }); } catch (e) {}
+            // 地圖在手指下移動後，筆尖座標跟著延伸，線不會斷
+            pushStrokePoint(clientXYToLngLat(autoPanFinger.x, autoPanFinger.y));
+        }
+        autoPanRafId = requestAnimationFrame(manualDrawAutoPanStep);
+    }
+    function updateManualDrawAutoPanFinger(clientX, clientY) {
+        autoPanFinger = { x: clientX, y: clientY };
+        if (autoPanRafId === null) autoPanRafId = requestAnimationFrame(manualDrawAutoPanStep);
+    }
+
     // 明確四態手勢狀態機：'idle' | 'pendingSingle' | 'drawing' | 'multiTouchGesture'
     let manualFreehandGestureState = 'idle';
     let pendingManualTouch = null;
@@ -7887,6 +7918,7 @@ if (btnManualSave) {
     }
 
     function enterManualMultiTouchNav(rawEvent) {
+        stopManualDrawAutoPan();
         manualFreehandGestureState = 'multiTouchGesture';
         clearPendingManualTouch();
         // 立即中斷畫線並回溯清除前幾十毫秒內可能誤產生的起手點與暫存橘線
@@ -7977,6 +8009,7 @@ if (btnManualSave) {
         if (e.cancelable) e.preventDefault();
 
         pushStrokePoint(clientXYToLngLat(touch.clientX, touch.clientY));
+        updateManualDrawAutoPanFinger(touch.clientX, touch.clientY);
     }, { passive: false, capture: true });
 
     const handleManualTouchRelease = (e) => {
@@ -8001,6 +8034,7 @@ if (btnManualSave) {
         }
 
         if (remaining === 0) {
+            stopManualDrawAutoPan();
             manualFreehandGestureState = 'idle';
             clearPendingManualTouch();
             if (isManualFreehandStrokeActive) {
@@ -8019,6 +8053,7 @@ if (btnManualSave) {
 
     const handleManualTouchCancel = (e) => {
         const remaining = e.touches ? e.touches.length : 0;
+        stopManualDrawAutoPan();
         clearPendingManualTouch();
         if (isManualFreehandStrokeActive) {
             cancelActiveManualFreehandStroke();
@@ -8052,9 +8087,11 @@ if (btnManualSave) {
         if (!isManualDrawingMode || manualDrawToolMode !== 'freehand' || !isManualFreehandStrokeActive) return;
         e.preventDefault();
         pushStrokePoint(clientXYToLngLat(e.clientX, e.clientY));
+        updateManualDrawAutoPanFinger(e.clientX, e.clientY);
     });
 
     window.addEventListener('mouseup', () => {
+        stopManualDrawAutoPan();
         if (!isManualDrawingMode || manualDrawToolMode !== 'freehand' || !isManualFreehandStrokeActive) return;
         commitManualFreehandStroke();
     });

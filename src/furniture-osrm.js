@@ -291,7 +291,7 @@ function showCommunityLongPressHint() {
     communityLongPressHintTimer = setTimeout(() => {
         hintEl.style.display = 'none';
         communityLongPressHintTimer = null;
-    }, 4500);
+    }, 10000);
 }
 window.showCommunityLongPressHint = showCommunityLongPressHint;
 

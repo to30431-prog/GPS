@@ -1532,6 +1532,22 @@ async function fetchFurnitureOsrmSegmentGeometry(lng1, lat1, lng2, lat2, options
         return { coords: routeB.coords, usedOsrm: true, endHeading: routeB.endHeading };
     }
 
+    // v5.35：雙軌都失敗多半是手機網路／OSRM 逾時，不要直接畫直線穿建築。
+    // 用最單純的參數再重試 2 次（間隔遞增），真的算不出才退直線保底並標記失敗段。
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        await new Promise(r => setTimeout(r, 700 * attempt));
+        try {
+            const retryUrl = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&radiuses=${snapRadius};${snapRadius}`;
+            const res = await fetchWithTimeout(retryUrl, {}, 10000);
+            if (!res.ok) continue;
+            const data = await res.json();
+            const parsed = parseFurnitureOsrmRoutePayload(data, lng1, lat1, validHeading);
+            if (parsed) {
+                return { coords: parsed.coords, usedOsrm: true, endHeading: parsed.endHeading };
+            }
+        } catch (e) {}
+    }
+
     return {
         coords: [[lng1, lat1], [lng2, lat2]],
         usedOsrm: false,
@@ -1612,6 +1628,7 @@ async function resolveVehicleOriginForFurnitureOsrm() {
 
 // 家具模式多點分段 OSRM 雙軌距離比對規劃（維持原本分段拆解架構，每段獨立進行「路徑A 順向不迴轉 vs 路徑B 允許迴轉保底」之 400 公尺繞路門檻決策）：
 async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
+    window.lastFurnitureOsrmFailedSegments = [];
     if (!Array.isArray(waypoints) || waypoints.length < 2) {
         return (waypoints || []).map(w => [w.lng, w.lat]);
     }
@@ -1639,14 +1656,16 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
 
     // 依序逐段拆解計算：每段皆攜帶前一段抵達時的真實車頭航向 rollingHeading，並執行「路徑A (continue_straight=true + bearings) vs 路徑B (無強制直行)」雙軌 400 公尺門檻比對
     const combinedCoords = [];
+    const failedSegments = [];
     let rollingHeading = validHeading;
     for (let i = 0; i < waypoints.length - 1; i++) {
         const pA = waypoints[i];
         const pB = waypoints[i + 1];
-        const { coords, endHeading } = await fetchFurnitureOsrmSegmentGeometry(pA.lng, pA.lat, pB.lng, pB.lat, {
+        const { coords, endHeading, usedOsrm } = await fetchFurnitureOsrmSegmentGeometry(pA.lng, pA.lat, pB.lng, pB.lat, {
             startHeading: rollingHeading,
             originUnrestricted: (i === 0)
         });
+        if (!usedOsrm) failedSegments.push(i);
         if (typeof endHeading === 'number' && !isNaN(endHeading)) {
             rollingHeading = endHeading;
         }
@@ -1660,6 +1679,8 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
             combinedCoords.push(pt);
         }
     }
+    // v5.35：記錄算路失敗改直線的段號，串接完成時提醒使用者重串，不默默畫穿建築的假路
+    window.lastFurnitureOsrmFailedSegments = failedSegments;
     return combinedCoords;
 }
 
@@ -2094,7 +2115,10 @@ async function executeFurnitureOsrmConnect(options = {}) {
 
         renderAllFurnitureMapElements();
         await syncActiveFurnitureToFirebase(false);
-        showFurnitureToast(
+        const failedSegs = Array.isArray(window.lastFurnitureOsrmFailedSegments) ? window.lastFurnitureOsrmFailedSegments : [];
+        if (failedSegs.length > 0) {
+            showFurnitureToast(`⚠️ 有 ${failedSegs.length} 段算路失敗暫以直線連接（第 ${failedSegs.map(i => i + 1).join('、')} 段），請再按一次串接重算`, 6000);
+        } else showFurnitureToast(
             shouldSortNearestNeighbor
                 ? (sortResult.usedGpsOrigin
                     ? `⚡ 已從車輛 GPS 起點完成 OSRM ${sortResult.usedOsrmTable ? '距離矩陣 + 2-opt' : '備援'} 順排與沿路串接（共 ${furnitureActiveData.distanceKm} km）`

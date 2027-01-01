@@ -7653,6 +7653,12 @@ function exitManualDrawModeToMain() {
     if (manualDrawTopBanner) manualDrawTopBanner.classList.add('hidden');
     if (manualDrawUI) manualDrawUI.classList.add('hidden');
     backToMain();
+    // 試用版：從社區/家具模式進手繪，取消後自動回到原模式，選好的針原封不動
+    if (window.manualDrawReturnVariant && typeof setFurnitureModeActive === 'function') {
+        const v = window.manualDrawReturnVariant;
+        window.manualDrawReturnVariant = null;
+        setTimeout(() => setFurnitureModeActive(true, { variant: v }), 60);
+    }
 }
 
 if (startManualDrawBtn) {

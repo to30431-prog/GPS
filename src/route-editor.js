@@ -7881,12 +7881,12 @@ if (btnManualSave) {
         const rect = canvasContainer.getBoundingClientRect();
         const dx = autoPanFinger.x - (rect.left + rect.width / 2);
         const dy = autoPanFinger.y - (rect.top + rect.height / 2);
-        const deadX = rect.width * 0.16;
-        const deadY = rect.height * 0.16;
+        const deadX = rect.width * 0.30;
+        const deadY = rect.height * 0.30;
         const excessX = Math.sign(dx) * Math.max(0, Math.abs(dx) - deadX);
         const excessY = Math.sign(dy) * Math.max(0, Math.abs(dy) - deadY);
         if (excessX !== 0 || excessY !== 0) {
-            const clampPan = v => Math.max(-16, Math.min(16, v * 0.14));
+            const clampPan = v => Math.max(-5, Math.min(5, v * 0.045));
             try { map.panBy([clampPan(excessX), clampPan(excessY)], { duration: 0 }); } catch (e) {}
             // 地圖在手指下移動後，筆尖座標跟著延伸，線不會斷
             pushStrokePoint(clientXYToLngLat(autoPanFinger.x, autoPanFinger.y));

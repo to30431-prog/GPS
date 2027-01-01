@@ -6916,6 +6916,23 @@ let manualDrawToolMode = 'freehand'; // 'freehand'（✏️ 手繪自由路線�
 let manualP2pAutoSnapRoad = true;    // 點到點拉線「🧲 自動馬路貼齊」開關（預設開啟）
 let manualDrawMusicActive = true;    // 預設「🟢 音樂收運（畫綠線）」
 let manualDrawSteps = [];            // 儲存每一筆手繪線段或點到點區段，支援「↩️ 復原」與「🗑️ 重畫」
+let manualDrawReferencePins = [];    // v5.36：照針手繪的參考插針（慕斯先插、使用者照針畫線，存檔時變標籤＋語音）
+let manualDrawRefMarkers = [];
+function clearManualDrawReferencePins() {
+    manualDrawRefMarkers.forEach(m => { try { m.remove(); } catch (e) {} });
+    manualDrawRefMarkers = [];
+}
+function renderManualDrawReferencePins() {
+    clearManualDrawReferencePins();
+    manualDrawReferencePins.forEach((pin, i) => {
+        const el = document.createElement('div');
+        el.style.cssText = 'pointer-events:none;background:#7c3aed;color:#fff;font-weight:900;font-size:11px;padding:2px 7px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35);white-space:nowrap;';
+        el.textContent = `#${i + 1} ${pin.label || ''}`;
+        const marker = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] })
+            .setLngLat([pin.lng, pin.lat]).addTo(map);
+        manualDrawRefMarkers.push(marker);
+    });
+}
 let isManualDrawFetching = false;
 let manualDrawActionSeq = 0;
 let isManualFreehandStrokeActive = false;
@@ -7539,7 +7556,31 @@ function buildManualRouteRecordObject(routeName, authorName) {
     const freshIdentity = generateUniqueRouteIdentity(savedRoutes);
     const uniqueName = resolveUniqueNewRouteName(routeName, savedRoutes, '新路線');
 
+    // v5.36：照針手繪存檔，參考插針變成文字標籤＋語音提醒（貼到手繪線上最近的點）
+    const refTextLabels = manualDrawReferencePins.map((pin, i) => ({
+        id: `tlbl_draw_${nowId}_${i}`,
+        lat: pin.lat, lng: pin.lng,
+        text: pin.label || `點位 ${i + 1}`,
+        style: 'red-white'
+    }));
+    const refVoiceEvents = manualDrawReferencePins.map(pin => {
+        let bestIdx = 0, bestDist = Infinity;
+        points.forEach((pt, idx) => {
+            const d = getDistanceKm(pin.lng, pin.lat, pt.lng, pt.lat);
+            if (d < bestDist) { bestDist = d; bestIdx = idx; }
+        });
+        const bp = points[bestIdx];
+        return {
+            type: 'alert', note: pin.label || '',
+            lng: bp.lng, lat: bp.lat,
+            ptIdx: bestIdx, pointIndex: bestIdx,
+            bearing: bp.bearing || 0,
+            createdAt: nowId, played: false, prePlayed: false
+        };
+    }).filter(ev => ev.note);
+
     return {
+        textLabels: refTextLabels,
         id: freshIdentity.id,
         originId: freshIdentity.originId,
         routeId: freshIdentity.routeId,
@@ -7554,14 +7595,17 @@ function buildManualRouteRecordObject(routeName, authorName) {
         distance: totalDistKm.toFixed(2),
         timeStr: `${mins}m ${secs}s`,
         points: points,
-        events: events,
+        events: [...events, ...refVoiceEvents],
         alerts: [],
         warnings: []
     };
 }
 
-function enterManualDrawMode() {
+function enterManualDrawMode(referencePins = []) {
     if (isRecording) return;
+    manualDrawReferencePins = Array.isArray(referencePins)
+        ? referencePins.filter(p => p && isFinite(p.lng) && isFinite(p.lat)).map(p => ({ lng: Number(p.lng), lat: Number(p.lat), label: String(p.label || '').trim() }))
+        : [];
     isManualDrawingMode = true;
     manualDrawMusicActive = true;
     manualDrawSteps = [];
@@ -7587,6 +7631,10 @@ function enterManualDrawMode() {
     updateRouteLayers([]);
     map.getSource('bg-route')?.setData(emptyGeoJSON());
     renderManualDrawPreview();
+    renderManualDrawReferencePins();
+    if (manualDrawReferencePins.length > 0 && manualDrawPromptText) {
+        manualDrawPromptText.textContent = `✏️ 照著紫色插針（共 ${manualDrawReferencePins.length} 支）手指拖曳畫出你實際要跑的路線，畫完按儲存，針會變成標籤與語音提醒`;
+    }
 
     window.history.pushState({ pwa: true }, '');
 }
@@ -7594,6 +7642,8 @@ function enterManualDrawMode() {
 function exitManualDrawModeToMain() {
     // 先關閉手繪模式旗標，再取消筆畫並完整還原 MapLibre 所有預設觸控手勢（dragPan / touchZoomRotate / scrollZoom / dragRotate）
     isManualDrawingMode = false;
+    clearManualDrawReferencePins();
+    manualDrawReferencePins = [];
     cancelActiveManualFreehandStroke();
     manualDrawSteps = [];
     isManualDrawFetching = false;
@@ -7749,6 +7799,8 @@ if (btnManualSave) {
         // 退出手繪模式並進入該路線預覽詳情頁（完整還原 MapLibre 互動開關與清空暫存圖層）
         isManualDrawingMode = false;
         manualDrawSteps = [];
+        clearManualDrawReferencePins();
+        manualDrawReferencePins = [];
         isManualDrawFetching = false;
         manualDrawActionSeq++;
         updateFreehandTempLayer([]);

@@ -2149,6 +2149,18 @@ document.getElementById('btnFurnitureSmartSortConnect')?.addEventListener('click
     executeFurnitureOsrmConnect({ sortNearestNeighbor: true });
 });
 
+// v5.36：照針手繪存路線——慕斯先插針，使用者自己照針手繪實際跑法，存成路線（不算路、不畫假路）
+document.getElementById('btnFurnitureDrawSaveRoute')?.addEventListener('click', () => {
+    const pins = Array.isArray(furnitureActiveData?.pins) ? furnitureActiveData.pins.filter(p => p && isFinite(p.lng) && isFinite(p.lat)) : [];
+    if (pins.length === 0) {
+        showFurnitureToast('⚠️ 目前沒有插針，先插針（或請慕斯插）再照針手繪');
+        return;
+    }
+    const snapshot = pins.map(p => ({ lng: Number(p.lng), lat: Number(p.lat), label: String(p.label || '').trim() }));
+    setFurnitureModeActive(false);
+    if (typeof enterManualDrawMode === 'function') enterManualDrawMode(snapshot);
+});
+
 // ==========================================
 // ✍️ 串聯方式 2：手動拉線串（依序點選插針 A ➔ B ➔ C，立即透過 OSRM 雙軌道路規則自動依附實際道路最短路徑）
 // ==========================================

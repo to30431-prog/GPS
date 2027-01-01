@@ -518,6 +518,9 @@ function updateFurniturePanelUI() {
             connectControls.style.bottom = '122px'; // v5.00：剛好在「存路線庫」那排上面
             connectControls.style.zIndex = '70';
             connectControls.style.marginTop = '0';
+            connectControls.style.alignItems = 'flex-end';
+            const drawBtn = document.getElementById('btnFurnitureDrawSaveRoute');
+            if (drawBtn) drawBtn.innerHTML = '<span>✏️ 手繪</span>';
             if (manualConnectBtn && manualConnectBtn.parentElement) {
                 manualConnectBtn.parentElement.style.flexDirection = 'column';
                 manualConnectBtn.parentElement.style.alignItems = 'flex-end';
@@ -530,6 +533,9 @@ function updateFurniturePanelUI() {
             connectControls.style.bottom = '';
             connectControls.style.zIndex = '';
             connectControls.style.marginTop = '';
+            connectControls.style.alignItems = '';
+            const drawBtn2 = document.getElementById('btnFurnitureDrawSaveRoute');
+            if (drawBtn2) drawBtn2.innerHTML = '<span>✏️ 照針手繪存路線</span>';
             if (manualConnectBtn && manualConnectBtn.parentElement) {
                 manualConnectBtn.parentElement.style.flexDirection = '';
                 manualConnectBtn.parentElement.style.alignItems = '';
@@ -563,7 +569,7 @@ async function refreshFurnitureRouteAfterPinDragged() {
 
     try {
         const origin = await resolveVehicleOriginForFurnitureOsrm();
-        if (!isFurnitureModeContextCurrent(modeCtx)) return;
+        if (myGen !== furnitureOsrmConnectGen || !isFurnitureModeContextCurrent(modeCtx)) return;
         const waypoints = [];
         const p0 = furnitureActiveData.pins[0];
         const distOriginToFirstM = getDistanceKm(origin.lng, origin.lat, p0.lng, p0.lat) * 1000;
@@ -1652,7 +1658,7 @@ async function resolveVehicleOriginForFurnitureOsrm() {
 }
 
 // 家具模式多點分段 OSRM 雙軌距離比對規劃（維持原本分段拆解架構，每段獨立進行「路徑A 順向不迴轉 vs 路徑B 允許迴轉保底」之 400 公尺繞路門檻決策）：
-async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
+async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null, connectGen = null) {
     window.lastFurnitureOsrmFailedSegments = [];
     if (!Array.isArray(waypoints) || waypoints.length < 2) {
         return (waypoints || []).map(w => [w.lng, w.lat]);
@@ -1684,6 +1690,7 @@ async function fetchOsrmMultiWaypointRoute(waypoints, originHeading = null) {
     const failedSegments = [];
     let rollingHeading = validHeading;
     for (let i = 0; i < waypoints.length - 1; i++) {
+        if (connectGen !== null && connectGen !== furnitureOsrmConnectGen) return [];
         const pA = waypoints[i];
         const pB = waypoints[i + 1];
         const { coords, endHeading, usedOsrm } = await fetchFurnitureOsrmSegmentGeometry(pA.lng, pA.lat, pB.lng, pB.lat, {
@@ -2066,6 +2073,21 @@ async function sortFurniturePinsWithOsrmTable(pins, origin = null) {
 }
 
 let isFurnitureOsrmBusy = false;
+let furnitureOsrmConnectGen = 0;
+let furnitureOsrmConnectSnapshot = null;
+function cancelFurnitureOsrmConnect() {
+    if (!isFurnitureOsrmBusy) return;
+    furnitureOsrmConnectGen++;
+    if (furnitureOsrmConnectSnapshot) {
+        furnitureActiveData.pins = furnitureOsrmConnectSnapshot.pins;
+        furnitureActiveData.routeCoords = furnitureOsrmConnectSnapshot.routeCoords;
+        furnitureActiveData.distanceKm = furnitureOsrmConnectSnapshot.distanceKm;
+        furnitureOsrmConnectSnapshot = null;
+    }
+    isFurnitureOsrmBusy = false;
+    renderAllFurnitureMapElements();
+    showFurnitureToast('🛑 已取消串接，針和原本路線保留');
+}
 
 async function executeFurnitureOsrmConnect(options = {}) {
     const shouldSortNearestNeighbor = Boolean(options?.sortNearestNeighbor);
@@ -2077,26 +2099,31 @@ async function executeFurnitureOsrmConnect(options = {}) {
     }
 
     isFurnitureOsrmBusy = true;
+    const myGen = ++furnitureOsrmConnectGen;
+    furnitureOsrmConnectSnapshot = {
+        pins: [...furnitureActiveData.pins],
+        routeCoords: [...(furnitureActiveData.routeCoords || [])],
+        distanceKm: furnitureActiveData.distanceKm
+    };
     const modeCtx = captureFurnitureModeContext();
     const autoBtn = document.getElementById('btnFurnitureAutoOsrmConnect');
     const sortBtn = document.getElementById('btnFurnitureSmartSortConnect');
     const origAutoHtml = autoBtn ? autoBtn.innerHTML : '';
     const origSortHtml = sortBtn ? sortBtn.innerHTML : '';
 
-    if (autoBtn) autoBtn.disabled = true;
-    if (sortBtn) sortBtn.disabled = true;
-
+    if (autoBtn) autoBtn.disabled = shouldSortNearestNeighbor;
+    if (sortBtn) sortBtn.disabled = !shouldSortNearestNeighbor;
     if (shouldSortNearestNeighbor) {
-        if (sortBtn) sortBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>順排中...</span>';
-        showFurnitureToast('⚡ 正在以車輛 GPS 為起點計算 OSRM 道路距離矩陣與 2-opt 順排...');
+        if (sortBtn) sortBtn.innerHTML = '<span>🛑 取消串接</span>';
+        showFurnitureToast('⚡ 順排串接中，按「取消串接」可停止');
     } else {
-        if (autoBtn) autoBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>沿路串聯中...</span>';
-        showFurnitureToast('🤖 維持目前點位順序，進行 OSRM 順向 vs 400m 繞路門檻雙軌串接...');
+        if (autoBtn) autoBtn.innerHTML = '<span>🛑 取消串接</span>';
+        showFurnitureToast('🤖 沿路串接中，按「取消串接」可停止');
     }
 
     try {
         const origin = await resolveVehicleOriginForFurnitureOsrm();
-        if (!isFurnitureModeContextCurrent(modeCtx)) return;
+        if (myGen !== furnitureOsrmConnectGen || !isFurnitureModeContextCurrent(modeCtx)) return;
         const hasGpsOrigin = Boolean(
             origin &&
             typeof origin.lng === 'number' &&
@@ -2108,7 +2135,7 @@ async function executeFurnitureOsrmConnect(options = {}) {
         // 僅在使用者主動點擊「⚡ 順排」時才重新排列 furnitureActiveData.pins；未點擊時完全維持原本手動順序
         if (shouldSortNearestNeighbor && furnitureActiveData.pins.length >= 2) {
             sortResult = await sortFurniturePinsWithOsrmTable(furnitureActiveData.pins, origin);
-            if (!isFurnitureModeContextCurrent(modeCtx)) return;
+            if (myGen !== furnitureOsrmConnectGen || !isFurnitureModeContextCurrent(modeCtx)) return;
             furnitureActiveData.pins = sortResult.sortedPins;
             renderAllFurnitureMapElements();
         }
@@ -2128,8 +2155,8 @@ async function executeFurnitureOsrmConnect(options = {}) {
             waypoints.push({ lng: p.lng, lat: p.lat, isOrigin: false });
         });
 
-        const combinedCoords = await fetchOsrmMultiWaypointRoute(waypoints, origin.heading);
-        if (!isFurnitureModeContextCurrent(modeCtx)) return;
+        const combinedCoords = await fetchOsrmMultiWaypointRoute(waypoints, origin.heading, myGen);
+        if (myGen !== furnitureOsrmConnectGen || !isFurnitureModeContextCurrent(modeCtx)) return;
 
         furnitureActiveData.routeCoords = combinedCoords;
         furnitureActiveData.distanceKm = computeCoordsDistanceKm(combinedCoords);
@@ -2151,8 +2178,11 @@ async function executeFurnitureOsrmConnect(options = {}) {
                 : `✅ 已依目前順序完成 OSRM 雙軌路線串接（共 ${furnitureActiveData.distanceKm} km）`
         );
     } finally {
-        isFurnitureOsrmBusy = false;
-        if (isFurnitureModeContextCurrent(modeCtx)) {
+        if (myGen === furnitureOsrmConnectGen) {
+            isFurnitureOsrmBusy = false;
+            furnitureOsrmConnectSnapshot = null;
+        }
+        if (myGen === furnitureOsrmConnectGen && isFurnitureModeContextCurrent(modeCtx)) {
             const hasPins = Array.isArray(furnitureActiveData.pins) && furnitureActiveData.pins.length >= 1;
             if (autoBtn) {
                 autoBtn.innerHTML = origAutoHtml;
@@ -2167,10 +2197,12 @@ async function executeFurnitureOsrmConnect(options = {}) {
 }
 
 document.getElementById('btnFurnitureAutoOsrmConnect')?.addEventListener('click', () => {
+    if (isFurnitureOsrmBusy) { cancelFurnitureOsrmConnect(); return; }
     executeFurnitureOsrmConnect({ sortNearestNeighbor: false });
 });
 
 document.getElementById('btnFurnitureSmartSortConnect')?.addEventListener('click', () => {
+    if (isFurnitureOsrmBusy) { cancelFurnitureOsrmConnect(); return; }
     executeFurnitureOsrmConnect({ sortNearestNeighbor: true });
 });
 
@@ -2182,6 +2214,7 @@ document.getElementById('btnFurnitureDrawSaveRoute')?.addEventListener('click', 
         return;
     }
     const snapshot = pins.map(p => ({ lng: Number(p.lng), lat: Number(p.lat), label: String(p.label || '').trim() }));
+    window.manualDrawReturnVariant = furnitureModeVariant;
     setFurnitureModeActive(false);
     if (typeof enterManualDrawMode === 'function') enterManualDrawMode(snapshot);
 });

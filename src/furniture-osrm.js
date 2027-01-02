@@ -1341,7 +1341,24 @@ function showFurnitureSearchPreviewPin(lng, lat, label) {
 
     function renderSearchResults(items, queryText) {
         resultsPanel.innerHTML = '';
-        if (!Array.isArray(items) || items.length === 0) {
+        // 試用版：先列符合的社區大樓，點了飛過去插針
+        const buildingHits = Object.values(typeof pinsLayerGroup === 'object' && pinsLayerGroup ? pinsLayerGroup : {})
+            .map(e => e && e.data).filter(d => d && d.pinType === 'building' && String(d.title || '').includes(queryText)).slice(0, 8);
+        buildingHits.forEach(d => {
+            const row = document.createElement('div');
+            row.className = 'p-2.5 hover:bg-orange-50 flex items-center justify-between gap-2 cursor-pointer transition-colors';
+            row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-xs font-black text-gray-900 truncate">🏢 ${String(d.title).replace(/</g,'&lt;')}</div><div class="text-[10px] font-bold text-orange-500 truncate">社區大樓 · 點了飛過去插針</div></div>`;
+            row.addEventListener('click', (e) => {
+                e.stopPropagation();
+                resultsPanel.classList.add('hidden');
+                inputEl.value = ''; clearBtn?.classList.add('hidden');
+                setCameraFollow(false);
+                map.flyTo({ center: [Number(d.lng), Number(d.lat)], zoom: 17.5, duration: 600 });
+                handleFurnitureBuildingPinClick(d);
+            });
+            resultsPanel.appendChild(row);
+        });
+        if ((!Array.isArray(items) || items.length === 0) && buildingHits.length === 0) {
             resultsPanel.innerHTML = `
                 <div class="p-3 text-xs font-bold text-gray-500 text-center">
                     找不到「${queryText}」相關地址，可直接移動地圖點擊插針
@@ -1350,8 +1367,7 @@ function showFurnitureSearchPreviewPin(lng, lat, label) {
             resultsPanel.classList.remove('hidden');
             return;
         }
-
-        items.forEach(item => {
+        if (Array.isArray(items)) items.forEach(item => {
             const lng = Number(parseFloat(item.lon).toFixed(6));
             const lat = Number(parseFloat(item.lat).toFixed(6));
             if (isNaN(lng) || isNaN(lat)) return;

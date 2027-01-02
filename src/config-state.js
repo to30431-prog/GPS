@@ -6,10 +6,10 @@
 // ==========================================
 // 🛡️ 裝置角色自動授權與全域版本常數設定
 // ==========================================
-const APP_VERSION = 'v5.48';
+const APP_VERSION = 'v5.49';
 window.APP_VERSION = APP_VERSION;
 
-// 確保畫面上所有版本號膠囊同步顯示為 v5.48
+// 確保畫面上所有版本號膠囊同步顯示為 v5.49
 const appVersionBadgeEl = document.getElementById('appVersionBadge');
 if (appVersionBadgeEl) {
     appVersionBadgeEl.textContent = APP_VERSION;
@@ -763,7 +763,7 @@ async function releaseScreenWakeLockIfIdle(forceRelease = false) {
         window.ApproachNav?.isAnyNavActive?.() ||
         window.ApproachNav?.isActive?.()
     );
-    if (!forceRelease && (isBlackScreenActive || isRecording || followWatchId !== null || isApproachOrFreeNavActive)) return;
+    if (!forceRelease && (isBlackScreenActive || isRecording || followWatchId !== null || isApproachOrFreeNavActive || (typeof isFollowingCamera !== 'undefined' && isFollowingCamera))) return;
     try {
         if (wakeLock) {
             await wakeLock.release();
@@ -780,6 +780,7 @@ document.addEventListener('visibilitychange', () => {
     const shouldKeepAwake = Boolean(
         isBlackScreenActive ||
         isRecording ||
+        (typeof isFollowingCamera !== 'undefined' && isFollowingCamera) ||
         followWatchId !== null ||
         window.ApproachNav?.isAnyNavActive?.() ||
         window.ApproachNav?.isActive?.()

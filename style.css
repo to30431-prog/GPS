@@ -1205,6 +1205,9 @@ input, textarea {
 #routeDetailUI {
     bottom: calc(0.625rem + env(safe-area-inset-bottom, 0px)) !important;
 }
+#editRouteBar {
+    bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)) !important;
+}
 #tacticalTimePanel {
     padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)) !important;
 }

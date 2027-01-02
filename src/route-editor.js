@@ -697,39 +697,46 @@ function renderLocalCategoryManagerList() {
         `;
         row.dataset.catName = catName;
         row.classList.add('cat-manager-row');
-        // 試用版：跟路線庫一樣，握把上下拖拽排序
+        // 試用版：跟路線庫一樣，握把上下拖拽排序（浮動複本＋放開才換位）
         const handle = row.querySelector('.cat-drag-handle');
         handle.addEventListener('pointerdown', (e) => {
             e.preventDefault();
             try { handle.setPointerCapture(e.pointerId); } catch (err) {}
-            const startY = e.clientY;
-            row.style.position = 'relative'; row.style.zIndex = '5';
-            row.style.boxShadow = '0 10px 24px rgba(0,0,0,.22)';
+            const rows = [...listEl.querySelectorAll('.cat-manager-row')];
+            const startIdx = rows.indexOf(row);
+            const rect = row.getBoundingClientRect();
+            const grabDy = e.clientY - rect.top;
+            const floatEl = row.cloneNode(true);
+            floatEl.style.cssText += `;position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;z-index:9999;pointer-events:none;box-shadow:0 14px 30px rgba(0,0,0,.28);transform:scale(1.02);margin:0;`;
+            document.body.appendChild(floatEl);
+            row.style.opacity = '0.25';
             if (typeof vibrate === 'function') vibrate(20);
-            let grabOffset = startY - row.getBoundingClientRect().top;
+            let targetIdx = startIdx;
             const onMove = (ev) => {
                 ev.preventDefault();
-                const rows = [...listEl.querySelectorAll('.cat-manager-row')];
-                const myIdx = rows.indexOf(row);
-                // 先依手指位置換位，再把列貼回手指（避免位移疊加飛走）
-                rows.forEach((sib, i) => {
-                    if (sib === row) return;
-                    const r = sib.getBoundingClientRect();
-                    const mid = r.top + r.height / 2;
-                    if (i > myIdx && ev.clientY > mid) listEl.insertBefore(row, sib.nextSibling);
-                    if (i < myIdx && ev.clientY < mid) listEl.insertBefore(row, sib);
+                floatEl.style.top = `${ev.clientY - grabDy}px`;
+                const others = rows.filter(r => r !== row);
+                targetIdx = others.length;
+                for (let i = 0; i < others.length; i++) {
+                    const r = others[i].getBoundingClientRect();
+                    if (ev.clientY < r.top + r.height / 2) { targetIdx = i; break; }
+                }
+                others.forEach((r, i) => {
+                    r.style.transform = i >= targetIdx && targetIdx <= startIdx ? `translateY(${rect.height + 8}px)` : (i < targetIdx && targetIdx > startIdx ? `translateY(-${rect.height + 8}px)` : '');
+                    r.style.transition = 'transform .15s';
                 });
-                const dy = ev.clientY - grabOffset - row.getBoundingClientRect().top + (row.style.transform ? 0 : 0);
-                const baseTop = row.getBoundingClientRect().top - (parseFloat((row.style.transform.match(/translate3d\(0, (-?\d+)px/) || [0,0])[1]) || 0);
-                row.style.transform = `translate3d(0, ${Math.round(ev.clientY - grabOffset - baseTop)}px, 0) scale(1.02)`;
             };
             const onEnd = () => {
                 handle.removeEventListener('pointermove', onMove);
                 handle.removeEventListener('pointerup', onEnd);
                 handle.removeEventListener('pointercancel', onEnd);
-                row.style.transform = ''; row.style.zIndex = ''; row.style.boxShadow = '';
-                const newOrder = [...listEl.querySelectorAll('.cat-manager-row')].map(r => r.dataset.catName).filter(Boolean);
-                if (newOrder.length) saveLocalRouteCategories(newOrder);
+                floatEl.remove();
+                row.style.opacity = '';
+                rows.forEach(r => { r.style.transform = ''; r.style.transition = ''; });
+                const names = rows.map(r => r.dataset.catName);
+                const [moved] = names.splice(startIdx, 1);
+                names.splice(targetIdx, 0, moved);
+                saveLocalRouteCategories(names.filter(Boolean));
                 renderLocalCategoryManagerList();
                 renderLocalRouteCategoryTabs();
             };

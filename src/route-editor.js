@@ -635,57 +635,10 @@ function renderLocalRouteCategoryTabs() {
             : 'route-lib-cat-tab px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap flex-shrink-0 flex items-center gap-1 bg-white text-gray-600 border border-gray-200 hover:bg-gray-100 active:scale-95 transition-all';
         btn.innerHTML = `<span>${escapeLocalCatHtml(catName)}</span><span class="route-lib-cat-count text-[10px] font-black px-1.5 py-0.2 rounded-full ${isActive ? 'bg-white/25 text-white' : 'bg-gray-100 text-gray-500'}">${counts[catName] || 0}</span>`;
         btn.onclick = () => {
-            if (btn.dataset.justDragged) return;
             if (activeLocalRouteCategory === catName) return;
             activeLocalRouteCategory = catName;
             renderHistoryList();
         };
-        // 試用版：長按拖曳移動分類順序（全部／未分類固定）
-        if (catName !== LOCAL_ROUTE_CATEGORY_ALL && catName !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
-            btn.style.touchAction = 'none'; btn.style.userSelect = 'none'; btn.style.webkitUserSelect = 'none';
-            let pressTimer = null, dragging = false, startX = 0;
-            btn.addEventListener('pointerdown', (e) => {
-                startX = e.clientX;
-                try { btn.setPointerCapture(e.pointerId); } catch (err) {}
-                pressTimer = setTimeout(() => {
-                    dragging = true;
-                    btn.style.transform = 'scale(1.12)';
-                    btn.style.zIndex = '5'; btn.style.position = 'relative';
-                    btn.style.boxShadow = '0 8px 20px rgba(0,0,0,.25)';
-                    if (typeof vibrate === 'function') vibrate(30);
-                }, 450);
-            });
-            btn.addEventListener('pointermove', (e) => {
-                if (!dragging) { if (Math.abs(e.clientX - startX) > 12) clearTimeout(pressTimer); return; }
-                e.preventDefault();
-                const dx = e.clientX - startX;
-                btn.style.transform = `translateX(${dx}px) scale(1.12)`;
-                const siblings = [...tabsContainer.querySelectorAll('.route-lib-cat-tab')];
-                const myIdx = siblings.indexOf(btn);
-                siblings.forEach((sib, i) => {
-                    if (sib === btn) return;
-                    const r = sib.getBoundingClientRect(), br = btn.getBoundingClientRect();
-                    const center = r.left + r.width / 2;
-                    if (dx > 0 && i > myIdx && br.right > center) tabsContainer.insertBefore(btn, sib.nextSibling);
-                    if (dx < 0 && i < myIdx && br.left < center) tabsContainer.insertBefore(btn, sib);
-                });
-            });
-            const endDrag = () => {
-                clearTimeout(pressTimer);
-                if (!dragging) return;
-                dragging = false;
-                btn.style.transform = ''; btn.style.zIndex = ''; btn.style.boxShadow = '';
-                btn.dataset.justDragged = '1';
-                setTimeout(() => delete btn.dataset.justDragged, 350);
-                const newOrder = [...tabsContainer.querySelectorAll('.route-lib-cat-tab')]
-                    .map(b => b.querySelector('span')?.textContent?.trim())
-                    .filter(n => n && n !== LOCAL_ROUTE_CATEGORY_ALL && n !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED);
-                if (newOrder.length) saveLocalRouteCategories(newOrder);
-                renderLocalRouteCategoryTabs();
-            };
-            btn.addEventListener('pointerup', endDrag);
-            btn.addEventListener('pointercancel', endDrag);
-        }
         tabsContainer.appendChild(btn);
     });
 }
@@ -728,7 +681,7 @@ function renderLocalCategoryManagerList() {
         return;
     }
 
-    categories.forEach(catName => {
+    categories.forEach((catName, catIdx) => {
         const routeCount = counts[catName] || 0;
         const row = document.createElement('div');
         row.className = 'flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-gray-200 shadow-sm';
@@ -737,8 +690,23 @@ function renderLocalCategoryManagerList() {
                 <span class="text-xs font-black text-gray-800 truncate">${escapeLocalCatHtml(catName)}</span>
                 <span class="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">${routeCount} 條路線</span>
             </div>
-            <button type="button" class="del-local-cat-btn text-red-500 hover:text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg text-[11px] font-black active:scale-95 transition-all whitespace-nowrap flex-shrink-0">刪除</button>
+            <div class="flex items-center gap-1 flex-shrink-0">
+                <button type="button" class="move-cat-up-btn bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg text-[11px] font-black active:scale-95 ${catIdx === 0 ? 'opacity-30' : ''}">⬆️</button>
+                <button type="button" class="move-cat-down-btn bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg text-[11px] font-black active:scale-95 ${catIdx === categories.length - 1 ? 'opacity-30' : ''}">⬇️</button>
+                <button type="button" class="del-local-cat-btn text-red-500 hover:text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg text-[11px] font-black active:scale-95 transition-all whitespace-nowrap">刪除</button>
+            </div>
         `;
+        const moveCat = (dir) => {
+            const cats = loadLocalRouteCategories();
+            const i = cats.indexOf(catName), j = i + dir;
+            if (i < 0 || j < 0 || j >= cats.length) return;
+            [cats[i], cats[j]] = [cats[j], cats[i]];
+            saveLocalRouteCategories(cats);
+            renderLocalCategoryManagerList();
+            renderLocalRouteCategoryTabs();
+        };
+        row.querySelector('.move-cat-up-btn').onclick = () => moveCat(-1);
+        row.querySelector('.move-cat-down-btn').onclick = () => moveCat(1);
         const delBtn = row.querySelector('.del-local-cat-btn');
         if (delBtn) {
             delBtn.onclick = () => {

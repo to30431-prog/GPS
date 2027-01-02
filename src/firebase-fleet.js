@@ -274,6 +274,7 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
         brushStrokes: Array.isArray(brushStrokes) ? brushStrokes : [],
         customPins: Array.isArray(customPins) ? customPins : [],
         textLabels: Array.isArray(textLabels) ? textLabels : [],
+        stickers: Array.isArray(routeObj?.stickers) ? routeObj.stickers : [],
         daySegments: Array.isArray(daySegments) ? daySegments : [],
         autoChainConfig: (autoChainConfig && typeof autoChainConfig === 'object') ? autoChainConfig : null
     };
@@ -385,6 +386,7 @@ async function postGasSaveRoute(routeObj, bucket = 'shared', overwrite = false) 
         brushStrokes: Array.isArray(routeObj.brushStrokes) ? routeObj.brushStrokes : [],
         customPins: Array.isArray(routeObj.customPins) ? routeObj.customPins : [],
         textLabels: Array.isArray(routeObj.textLabels) ? routeObj.textLabels : [],
+        stickers: Array.isArray(routeObj.stickers) ? routeObj.stickers : [],
         daySegments: Array.isArray(routeObj.daySegments) ? routeObj.daySegments : [],
         branchSchedules: Array.isArray(routeObj.daySegments) ? routeObj.daySegments : [],
         autoChainConfig: routeObj.autoChainConfig ? JSON.parse(JSON.stringify(routeObj.autoChainConfig)) : null,
@@ -1130,6 +1132,7 @@ async function uploadRouteToCloud(routeIdx, btnEl) {
             brushStrokes: Array.isArray(r.brushStrokes) ? r.brushStrokes : [],
             customPins: Array.isArray(r.customPins) ? r.customPins : [],
             textLabels: Array.isArray(r.textLabels) ? r.textLabels : [],
+            stickers: Array.isArray(r.stickers) ? r.stickers : [],
             daySegments: Array.isArray(r.daySegments) ? r.daySegments : [],
             autoChainConfig: r.autoChainConfig ? JSON.parse(JSON.stringify(r.autoChainConfig)) : null
         };
@@ -1528,6 +1531,7 @@ function previewPendingRoute(pendingIdx) {
         brushStrokes: JSON.parse(JSON.stringify(pr.brushStrokes || [])),
         customPins: JSON.parse(JSON.stringify(pr.customPins || [])),
         textLabels: JSON.parse(JSON.stringify(pr.textLabels || [])),
+            stickers: JSON.parse(JSON.stringify(pr.stickers || [])),
         daySegments: JSON.parse(JSON.stringify(pr.daySegments || [])),
         autoChainConfig: pr.autoChainConfig ? JSON.parse(JSON.stringify(pr.autoChainConfig)) : null
     };
@@ -2029,6 +2033,7 @@ function cloneCloudRouteForLocal(cr, existingLocal = null) {
         brushStrokes: JSON.parse(JSON.stringify(cr.brushStrokes || [])),
         customPins: JSON.parse(JSON.stringify(cr.customPins || [])),
         textLabels: JSON.parse(JSON.stringify(cr.textLabels || [])),
+            stickers: JSON.parse(JSON.stringify(cr.stickers || [])),
         daySegments: JSON.parse(JSON.stringify(cr.daySegments || [])),
         autoChainConfig: cr.autoChainConfig ? JSON.parse(JSON.stringify(cr.autoChainConfig)) : null
     };

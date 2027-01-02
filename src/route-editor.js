@@ -716,9 +716,11 @@ function renderLocalCategoryManagerList() {
             floatEl.style.height = `${Math.round(rect.height)}px`;
             floatEl.style.transform = 'translate3d(0, 0, 0) scale(1.015)';
             floatEl.style.background = '#ffffff';
+            floatEl.style.zIndex = '100010';
             document.body.appendChild(floatEl);
             const indicatorEl = document.createElement('div');
             indicatorEl.className = 'route-card-drop-indicator';
+            indicatorEl.style.zIndex = '100009';
             document.body.appendChild(indicatorEl);
             row.classList.add('route-card-drag-ghost');
             if (typeof vibrate === 'function') vibrate(20);

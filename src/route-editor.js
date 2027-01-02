@@ -699,9 +699,10 @@ function renderLocalCategoryManagerList() {
         row.classList.add('cat-manager-row');
         // 試用版：照路線庫拖曳引擎（浮動複本＋幽靈原位＋藍色指示線，放開才換位）
         const handle = row.querySelector('.cat-drag-handle');
-        handle.addEventListener('pointerdown', (e) => {
+        row.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('.del-local-cat-btn')) return;
             e.preventDefault();
-            try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+            try { row.setPointerCapture(e.pointerId); } catch (err) {}
             const rows = [...listEl.querySelectorAll('.cat-manager-row')];
             const startIdx = rows.indexOf(row);
             const rect = row.getBoundingClientRect();
@@ -714,7 +715,8 @@ function renderLocalCategoryManagerList() {
             floatEl.style.top = `${Math.round(rect.top)}px`;
             floatEl.style.width = `${Math.round(rect.width)}px`;
             floatEl.style.height = `${Math.round(rect.height)}px`;
-            floatEl.style.transform = 'translate3d(0, 0, 0) scale(1.015)';
+            floatEl.style.transform = 'translate3d(0, -4px, 0) scale(1.04)';
+            floatEl.style.boxShadow = '0 22px 44px rgba(37,99,235,.38), 0 0 0 3px #2563eb';
             floatEl.style.background = '#ffffff';
             floatEl.style.zIndex = '100010';
             document.body.appendChild(floatEl);
@@ -727,7 +729,7 @@ function renderLocalCategoryManagerList() {
             let targetIdx = startIdx;
             const update = (clientY) => {
                 const dy = clientY - startY;
-                floatEl.style.transform = `translate3d(0, ${Math.round(dy)}px, 0) scale(1.015)`;
+                floatEl.style.transform = `translate3d(0, ${Math.round(dy - 4)}px, 0) scale(1.04)`;
                 const others = rows.filter(r => r !== row);
                 targetIdx = others.length;
                 let indY = others.length ? others[others.length-1].getBoundingClientRect().bottom : rect.bottom;
@@ -741,9 +743,9 @@ function renderLocalCategoryManagerList() {
             update(startY);
             const onMove = (ev) => { ev.preventDefault(); update(ev.clientY); };
             const onEnd = () => {
-                handle.removeEventListener('pointermove', onMove);
-                handle.removeEventListener('pointerup', onEnd);
-                handle.removeEventListener('pointercancel', onEnd);
+                row.removeEventListener('pointermove', onMove);
+                row.removeEventListener('pointerup', onEnd);
+                row.removeEventListener('pointercancel', onEnd);
                 floatEl.remove(); indicatorEl.remove();
                 row.classList.remove('route-card-drag-ghost', 'route-card-drag-unlocked');
                 const names = rows.map(r => r.dataset.catName);
@@ -753,9 +755,9 @@ function renderLocalCategoryManagerList() {
                 renderLocalCategoryManagerList();
                 renderLocalRouteCategoryTabs();
             };
-            handle.addEventListener('pointermove', onMove);
-            handle.addEventListener('pointerup', onEnd);
-            handle.addEventListener('pointercancel', onEnd);
+            row.addEventListener('pointermove', onMove);
+            row.addEventListener('pointerup', onEnd);
+            row.addEventListener('pointercancel', onEnd);
         });
         const delBtn = row.querySelector('.del-local-cat-btn');
         if (delBtn) {

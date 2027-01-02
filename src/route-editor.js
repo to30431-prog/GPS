@@ -691,22 +691,50 @@ function renderLocalCategoryManagerList() {
                 <span class="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">${routeCount} 條路線</span>
             </div>
             <div class="flex items-center gap-1 flex-shrink-0">
-                <button type="button" class="move-cat-up-btn bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg text-[11px] font-black active:scale-95 ${catIdx === 0 ? 'opacity-30' : ''}">⬆️</button>
-                <button type="button" class="move-cat-down-btn bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg text-[11px] font-black active:scale-95 ${catIdx === categories.length - 1 ? 'opacity-30' : ''}">⬇️</button>
+                <div class="cat-drag-handle text-red-400 w-8 h-9 flex items-center justify-center cursor-grab active:cursor-grabbing" title="拖曳排序" style="touch-action:none;"><i class="fa-solid fa-grip-vertical text-base pointer-events-none"></i></div>
                 <button type="button" class="del-local-cat-btn text-red-500 hover:text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg text-[11px] font-black active:scale-95 transition-all whitespace-nowrap">刪除</button>
             </div>
         `;
-        const moveCat = (dir) => {
-            const cats = loadLocalRouteCategories();
-            const i = cats.indexOf(catName), j = i + dir;
-            if (i < 0 || j < 0 || j >= cats.length) return;
-            [cats[i], cats[j]] = [cats[j], cats[i]];
-            saveLocalRouteCategories(cats);
-            renderLocalCategoryManagerList();
-            renderLocalRouteCategoryTabs();
-        };
-        row.querySelector('.move-cat-up-btn').onclick = () => moveCat(-1);
-        row.querySelector('.move-cat-down-btn').onclick = () => moveCat(1);
+        row.dataset.catName = catName;
+        row.classList.add('cat-manager-row');
+        // 試用版：跟路線庫一樣，握把上下拖拽排序
+        const handle = row.querySelector('.cat-drag-handle');
+        handle.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+            const startY = e.clientY;
+            row.style.position = 'relative'; row.style.zIndex = '5';
+            row.style.boxShadow = '0 10px 24px rgba(0,0,0,.22)';
+            if (typeof vibrate === 'function') vibrate(20);
+            const onMove = (ev) => {
+                ev.preventDefault();
+                const dy = ev.clientY - startY;
+                row.style.transform = `translate3d(0, ${Math.round(dy)}px, 0) scale(1.02)`;
+                const rows = [...listEl.querySelectorAll('.cat-manager-row')];
+                const myIdx = rows.indexOf(row);
+                const br = row.getBoundingClientRect();
+                rows.forEach((sib, i) => {
+                    if (sib === row) return;
+                    const r = sib.getBoundingClientRect();
+                    const mid = r.top + r.height / 2;
+                    if (dy > 0 && i > myIdx && br.bottom > mid) listEl.insertBefore(row, sib.nextSibling);
+                    if (dy < 0 && i < myIdx && br.top < mid) listEl.insertBefore(row, sib);
+                });
+            };
+            const onEnd = () => {
+                handle.removeEventListener('pointermove', onMove);
+                handle.removeEventListener('pointerup', onEnd);
+                handle.removeEventListener('pointercancel', onEnd);
+                row.style.transform = ''; row.style.zIndex = ''; row.style.boxShadow = '';
+                const newOrder = [...listEl.querySelectorAll('.cat-manager-row')].map(r => r.dataset.catName).filter(Boolean);
+                if (newOrder.length) saveLocalRouteCategories(newOrder);
+                renderLocalCategoryManagerList();
+                renderLocalRouteCategoryTabs();
+            };
+            handle.addEventListener('pointermove', onMove);
+            handle.addEventListener('pointerup', onEnd);
+            handle.addEventListener('pointercancel', onEnd);
+        });
         const delBtn = row.querySelector('.del-local-cat-btn');
         if (delBtn) {
             delBtn.onclick = () => {

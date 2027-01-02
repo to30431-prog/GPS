@@ -739,6 +739,12 @@ function renderLocalCategoryManagerList() {
                 }
                 indicatorEl.style.width = `${Math.round(rect.width)}px`;
                 indicatorEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(indY)}px, 0)`;
+                // 插入點上下分開，露出放開後會固定的位置
+                const gap = Math.round(rect.height / 2) + 6;
+                others.forEach((r, i) => {
+                    r.style.transition = 'transform .18s ease';
+                    r.style.transform = i < targetIdx ? `translateY(-${gap}px)` : `translateY(${gap}px)`;
+                });
             };
             update(startY);
             const onMove = (ev) => { ev.preventDefault(); update(ev.clientY); };
@@ -748,6 +754,7 @@ function renderLocalCategoryManagerList() {
                 row.removeEventListener('pointercancel', onEnd);
                 floatEl.remove(); indicatorEl.remove();
                 row.classList.remove('route-card-drag-ghost', 'route-card-drag-unlocked');
+                rows.forEach(r => { r.style.transform = ''; r.style.transition = ''; });
                 const names = rows.map(r => r.dataset.catName);
                 const [moved] = names.splice(startIdx, 1);
                 names.splice(targetIdx, 0, moved);

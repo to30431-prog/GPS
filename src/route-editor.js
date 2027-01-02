@@ -707,7 +707,7 @@ function renderLocalCategoryManagerList() {
             const rect = row.getBoundingClientRect();
             const grabDy = e.clientY - rect.top;
             const floatEl = row.cloneNode(true);
-            floatEl.style.cssText += `;position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;z-index:9999;pointer-events:none;box-shadow:0 14px 30px rgba(0,0,0,.28);transform:scale(1.02);margin:0;`;
+            floatEl.style.cssText += `;opacity:1;background:#ffffff;position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;z-index:9999;pointer-events:none;box-shadow:0 14px 30px rgba(0,0,0,.28);transform:scale(1.02);margin:0;`;
             document.body.appendChild(floatEl);
             row.style.opacity = '0.25';
             if (typeof vibrate === 'function') vibrate(20);

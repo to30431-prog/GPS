@@ -635,10 +635,55 @@ function renderLocalRouteCategoryTabs() {
             : 'route-lib-cat-tab px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap flex-shrink-0 flex items-center gap-1 bg-white text-gray-600 border border-gray-200 hover:bg-gray-100 active:scale-95 transition-all';
         btn.innerHTML = `<span>${escapeLocalCatHtml(catName)}</span><span class="route-lib-cat-count text-[10px] font-black px-1.5 py-0.2 rounded-full ${isActive ? 'bg-white/25 text-white' : 'bg-gray-100 text-gray-500'}">${counts[catName] || 0}</span>`;
         btn.onclick = () => {
+            if (btn.dataset.justDragged) return;
             if (activeLocalRouteCategory === catName) return;
             activeLocalRouteCategory = catName;
             renderHistoryList();
         };
+        // 試用版：長按拖曳移動分類順序（全部／未分類固定）
+        if (catName !== LOCAL_ROUTE_CATEGORY_ALL && catName !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
+            btn.style.touchAction = 'pan-x';
+            let pressTimer = null, dragging = false, startX = 0;
+            btn.addEventListener('pointerdown', (e) => {
+                startX = e.clientX;
+                pressTimer = setTimeout(() => {
+                    dragging = true;
+                    btn.style.transform = 'scale(1.12)';
+                    btn.style.zIndex = '5'; btn.style.position = 'relative';
+                    btn.style.boxShadow = '0 8px 20px rgba(0,0,0,.25)';
+                    if (typeof vibrate === 'function') vibrate(30);
+                }, 450);
+            });
+            btn.addEventListener('pointermove', (e) => {
+                if (!dragging) { if (Math.abs(e.clientX - startX) > 12) clearTimeout(pressTimer); return; }
+                const dx = e.clientX - startX;
+                btn.style.transform = `translateX(${dx}px) scale(1.12)`;
+                const siblings = [...tabsContainer.querySelectorAll('.route-lib-cat-tab')];
+                const myIdx = siblings.indexOf(btn);
+                siblings.forEach((sib, i) => {
+                    if (sib === btn) return;
+                    const r = sib.getBoundingClientRect(), br = btn.getBoundingClientRect();
+                    const center = r.left + r.width / 2;
+                    if (dx > 0 && i > myIdx && br.right > center) tabsContainer.insertBefore(btn, sib.nextSibling);
+                    if (dx < 0 && i < myIdx && br.left < center) tabsContainer.insertBefore(btn, sib);
+                });
+            });
+            const endDrag = () => {
+                clearTimeout(pressTimer);
+                if (!dragging) return;
+                dragging = false;
+                btn.style.transform = ''; btn.style.zIndex = ''; btn.style.boxShadow = '';
+                btn.dataset.justDragged = '1';
+                setTimeout(() => delete btn.dataset.justDragged, 350);
+                const newOrder = [...tabsContainer.querySelectorAll('.route-lib-cat-tab')]
+                    .map(b => b.querySelector('span')?.textContent?.trim())
+                    .filter(n => n && n !== LOCAL_ROUTE_CATEGORY_ALL && n !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED);
+                if (newOrder.length) saveLocalRouteCategories(newOrder);
+                renderLocalRouteCategoryTabs();
+            };
+            btn.addEventListener('pointerup', endDrag);
+            btn.addEventListener('pointercancel', endDrag);
+        }
         tabsContainer.appendChild(btn);
     });
 }

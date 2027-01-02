@@ -642,10 +642,11 @@ function renderLocalRouteCategoryTabs() {
         };
         // 試用版：長按拖曳移動分類順序（全部／未分類固定）
         if (catName !== LOCAL_ROUTE_CATEGORY_ALL && catName !== LOCAL_ROUTE_CATEGORY_UNCATEGORIZED) {
-            btn.style.touchAction = 'pan-x';
+            btn.style.touchAction = 'none'; btn.style.userSelect = 'none'; btn.style.webkitUserSelect = 'none';
             let pressTimer = null, dragging = false, startX = 0;
             btn.addEventListener('pointerdown', (e) => {
                 startX = e.clientX;
+                try { btn.setPointerCapture(e.pointerId); } catch (err) {}
                 pressTimer = setTimeout(() => {
                     dragging = true;
                     btn.style.transform = 'scale(1.12)';
@@ -656,6 +657,7 @@ function renderLocalRouteCategoryTabs() {
             });
             btn.addEventListener('pointermove', (e) => {
                 if (!dragging) { if (Math.abs(e.clientX - startX) > 12) clearTimeout(pressTimer); return; }
+                e.preventDefault();
                 const dx = e.clientX - startX;
                 btn.style.transform = `translateX(${dx}px) scale(1.12)`;
                 const siblings = [...tabsContainer.querySelectorAll('.route-lib-cat-tab')];

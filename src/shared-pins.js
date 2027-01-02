@@ -1206,6 +1206,39 @@ function openViewMapPinModal(pin) {
         }
     }
 
+    let btnMoveBuildingPin = document.getElementById('btnMoveBuildingPin');
+    if (!btnMoveBuildingPin && btnEditMapPinTitle && btnEditMapPinTitle.parentNode) {
+        btnMoveBuildingPin = document.createElement('button');
+        btnMoveBuildingPin.id = 'btnMoveBuildingPin';
+        btnMoveBuildingPin.type = 'button';
+        btnMoveBuildingPin.className = btnEditMapPinTitle.className;
+        btnMoveBuildingPin.innerHTML = '📍 移動位置';
+        btnEditMapPinTitle.parentNode.insertBefore(btnMoveBuildingPin, btnEditMapPinTitle.nextSibling);
+        btnMoveBuildingPin.onclick = () => {
+            const targetPin = activeViewingMapPin ? { ...activeViewingMapPin } : null;
+            if (!targetPin || !targetPin.id) return;
+            closeViewMapPinModal();
+            if (typeof showNavAlert === 'function') showNavAlert('📍', `點地圖新位置，「${targetPin.title || '社區'}」就會移過去`, 'bg-orange-600');
+            map.once('click', async (e) => {
+                const now = Date.now();
+                const updated = { ...targetPin, lat: e.lngLat.lat, lng: e.lngLat.lng, updatedAt: now };
+                try {
+                    const res = await fetchWithTimeout(`${MAP_PINS_BASE_URL}/${encodeURIComponent(targetPin.id)}.json`, {
+                        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updated)
+                    }, 8000);
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    upsertPinMarkerOnMap(targetPin.id, updated);
+                    upsertPinInLocalCache(targetPin.id, updated, now);
+                    await touchCloudMapPinsMetaUpdatedAt(now);
+                    if (typeof showNavAlert === 'function') showNavAlert('✅', `「${targetPin.title || '社區'}」已移到新位置`, 'bg-emerald-600');
+                } catch (err) {
+                    alert('❌ 移動失敗（網路不穩），請再試一次');
+                }
+            });
+        };
+    }
+    if (btnMoveBuildingPin) btnMoveBuildingPin.classList.toggle('hidden', !(isBuilding && hasBuildingAuth));
+
     syncDistanceGuideButtonUI(pin);
 
     if (viewMapPinModal) {

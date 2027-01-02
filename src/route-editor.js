@@ -681,7 +681,7 @@ function renderLocalCategoryManagerList() {
         return;
     }
 
-    categories.forEach(catName => {
+    categories.forEach((catName, catIdx) => {
         const routeCount = counts[catName] || 0;
         const row = document.createElement('div');
         row.className = 'flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-gray-200 shadow-sm';
@@ -690,8 +690,82 @@ function renderLocalCategoryManagerList() {
                 <span class="text-xs font-black text-gray-800 truncate">${escapeLocalCatHtml(catName)}</span>
                 <span class="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">${routeCount} 條路線</span>
             </div>
-            <button type="button" class="del-local-cat-btn text-red-500 hover:text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg text-[11px] font-black active:scale-95 transition-all whitespace-nowrap flex-shrink-0">刪除</button>
+            <div class="flex items-center gap-1 flex-shrink-0">
+                <div class="cat-drag-handle text-red-400 w-8 h-9 flex items-center justify-center cursor-grab active:cursor-grabbing" title="拖曳排序" style="touch-action:none;"><i class="fa-solid fa-grip-vertical text-base pointer-events-none"></i></div>
+                <button type="button" class="del-local-cat-btn text-red-500 hover:text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg text-[11px] font-black active:scale-95 transition-all whitespace-nowrap">刪除</button>
+            </div>
         `;
+        row.dataset.catName = catName;
+        row.classList.add('cat-manager-row');
+        // 分類拖曳排序：照路線庫拖曳引擎（浮動複本＋幽靈原位＋藍色指示線，放開才換位）
+        const handle = row.querySelector('.cat-drag-handle');
+        row.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('.del-local-cat-btn')) return;
+            e.preventDefault();
+            try { row.setPointerCapture(e.pointerId); } catch (err) {}
+            const rows = [...listEl.querySelectorAll('.cat-manager-row')];
+            const startIdx = rows.indexOf(row);
+            const rect = row.getBoundingClientRect();
+            const startY = e.clientY;
+            const floatEl = row.cloneNode(true);
+            floatEl.classList.remove('route-card-drag-ghost');
+            floatEl.classList.add('route-card-drag-fallback', 'route-card-drag-unlocked');
+            floatEl.style.position = 'fixed';
+            floatEl.style.left = `${Math.round(rect.left)}px`;
+            floatEl.style.top = `${Math.round(rect.top)}px`;
+            floatEl.style.width = `${Math.round(rect.width)}px`;
+            floatEl.style.height = `${Math.round(rect.height)}px`;
+            floatEl.style.transform = 'translate3d(0, -4px, 0) scale(1.04)';
+            floatEl.style.boxShadow = '0 22px 44px rgba(37,99,235,.38), 0 0 0 3px #2563eb';
+            floatEl.style.background = '#ffffff';
+            floatEl.style.zIndex = '100010';
+            document.body.appendChild(floatEl);
+            const indicatorEl = document.createElement('div');
+            indicatorEl.className = 'route-card-drop-indicator';
+            indicatorEl.style.zIndex = '100009';
+            document.body.appendChild(indicatorEl);
+            row.classList.add('route-card-drag-ghost');
+            if (typeof vibrate === 'function') vibrate(20);
+            let targetIdx = startIdx;
+            const update = (clientY) => {
+                const dy = clientY - startY;
+                floatEl.style.transform = `translate3d(0, ${Math.round(dy - 4)}px, 0) scale(1.04)`;
+                const others = rows.filter(r => r !== row);
+                targetIdx = others.length;
+                let indY = others.length ? others[others.length-1].getBoundingClientRect().bottom : rect.bottom;
+                for (let i = 0; i < others.length; i++) {
+                    const r = others[i].getBoundingClientRect();
+                    if (clientY < r.top + r.height / 2) { targetIdx = i; indY = r.top - 4; break; }
+                }
+                indicatorEl.style.width = `${Math.round(rect.width)}px`;
+                indicatorEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(indY)}px, 0)`;
+                // 插入點上下分開，露出放開後會固定的位置
+                const gap = Math.round(rect.height / 2) + 6;
+                others.forEach((r, i) => {
+                    r.style.transition = 'transform .18s ease';
+                    r.style.transform = i < targetIdx ? `translateY(-${gap}px)` : `translateY(${gap}px)`;
+                });
+            };
+            update(startY);
+            const onMove = (ev) => { ev.preventDefault(); update(ev.clientY); };
+            const onEnd = () => {
+                row.removeEventListener('pointermove', onMove);
+                row.removeEventListener('pointerup', onEnd);
+                row.removeEventListener('pointercancel', onEnd);
+                floatEl.remove(); indicatorEl.remove();
+                row.classList.remove('route-card-drag-ghost', 'route-card-drag-unlocked');
+                rows.forEach(r => { r.style.transform = ''; r.style.transition = ''; });
+                const names = rows.map(r => r.dataset.catName);
+                const [moved] = names.splice(startIdx, 1);
+                names.splice(targetIdx, 0, moved);
+                saveLocalRouteCategories(names.filter(Boolean));
+                renderLocalCategoryManagerList();
+                renderLocalRouteCategoryTabs();
+            };
+            row.addEventListener('pointermove', onMove);
+            row.addEventListener('pointerup', onEnd);
+            row.addEventListener('pointercancel', onEnd);
+        });
         const delBtn = row.querySelector('.del-local-cat-btn');
         if (delBtn) {
             delBtn.onclick = () => {
@@ -7653,7 +7727,7 @@ function exitManualDrawModeToMain() {
     if (manualDrawTopBanner) manualDrawTopBanner.classList.add('hidden');
     if (manualDrawUI) manualDrawUI.classList.add('hidden');
     backToMain();
-    // 試用版：從社區/家具模式進手繪，取消後自動回到原模式，選好的針原封不動
+    // 從社區/家具模式進手繪，取消後自動回到原模式，選好的針原封不動
     if (window.manualDrawReturnVariant && typeof setFurnitureModeActive === 'function') {
         const v = window.manualDrawReturnVariant;
         window.manualDrawReturnVariant = null;

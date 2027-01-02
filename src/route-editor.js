@@ -6201,6 +6201,11 @@ function stickerSVG(type) {
 function ensureStickerPalette() {
     let pal = document.getElementById('stickerPalette');
     if (pal) return pal;
+    document.addEventListener('click', (e) => {
+        if (e.target.closest('#btnConfirmExitEdit, #btnChoiceSaveUpgrade, #btnChoiceSaveAsNew, #btnExitRouteEdit, #btnBackToLibrary')) {
+            document.getElementById('stickerPalette')?.classList.add('hidden');
+        }
+    }, true);
     pal = document.createElement('div');
     pal.id = 'stickerPalette';
     pal.className = 'hidden fixed z-[100000] flex flex-col gap-1.5 overflow-y-auto py-1';

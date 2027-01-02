@@ -2435,7 +2435,8 @@ function canAutoPullBack() {
     if (routeDetailEl && !routeDetailEl.classList.contains('hidden')) return false;
     const isFollowNavActive = (typeof followWatchId !== 'undefined' && followWatchId !== null);
     const isApproachNavActive = Boolean(window.ApproachNav?.isAnyNavActive?.());
-    return isFollowNavActive || isApproachNavActive || isRouteReplayActive();
+    // 待機跟隨中也要追蹤自己（使用者 2027-01-02：沒導航沒錄製也要跟）
+    return true;
 }
 window.canAutoPullBack = canAutoPullBack;
 

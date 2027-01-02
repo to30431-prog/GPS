@@ -1341,7 +1341,24 @@ function showFurnitureSearchPreviewPin(lng, lat, label) {
 
     function renderSearchResults(items, queryText) {
         resultsPanel.innerHTML = '';
-        if (!Array.isArray(items) || items.length === 0) {
+        // 試用版：先列符合的社區大樓，點了飛過去插針
+        const buildingHits = Object.values(typeof pinsLayerGroup === 'object' && pinsLayerGroup ? pinsLayerGroup : {})
+            .map(e => e && e.data).filter(d => d && d.pinType === 'building' && String(d.title || '').includes(queryText)).slice(0, 8);
+        buildingHits.forEach(d => {
+            const row = document.createElement('div');
+            row.className = 'p-2.5 hover:bg-orange-50 flex items-center justify-between gap-2 cursor-pointer transition-colors';
+            row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-xs font-black text-gray-900 truncate">🏢 ${String(d.title).replace(/</g,'&lt;')}</div><div class="text-[10px] font-bold text-orange-500 truncate">社區大樓 · 點了飛過去插針</div></div>`;
+            row.addEventListener('click', (e) => {
+                e.stopPropagation();
+                resultsPanel.classList.add('hidden');
+                inputEl.value = ''; clearBtn?.classList.add('hidden');
+                setCameraFollow(false);
+                map.flyTo({ center: [Number(d.lng), Number(d.lat)], zoom: 17.5, duration: 600 });
+                handleFurnitureBuildingPinClick(d);
+            });
+            resultsPanel.appendChild(row);
+        });
+        if ((!Array.isArray(items) || items.length === 0) && buildingHits.length === 0) {
             resultsPanel.innerHTML = `
                 <div class="p-3 text-xs font-bold text-gray-500 text-center">
                     找不到「${queryText}」相關地址，可直接移動地圖點擊插針
@@ -1350,8 +1367,7 @@ function showFurnitureSearchPreviewPin(lng, lat, label) {
             resultsPanel.classList.remove('hidden');
             return;
         }
-
-        items.forEach(item => {
+        if (Array.isArray(items)) items.forEach(item => {
             const lng = Number(parseFloat(item.lon).toFixed(6));
             const lat = Number(parseFloat(item.lat).toFixed(6));
             if (isNaN(lng) || isNaN(lat)) return;
@@ -4264,47 +4280,3 @@ document.getElementById('btnExitFurnitureMode')?.addEventListener('click', (e) =
 // v5.01：一般模式一進來就避讓社區標籤
 syncLabelDeclutterMode();
 scheduleCommunityLabelDeclutter();
-
-
-// 試用版：社區搜尋——放大鏡按鈕，點了才跳出輸入框
-(function setupCommunitySearch() {
-    const wrap = document.createElement('div');
-    wrap.id = 'communitySearchWrap';
-    wrap.style.cssText = 'position:fixed;top:118px;right:12px;z-index:75;display:none;text-align:right;';
-    wrap.innerHTML = '<button id="communitySearchBtn" type="button" title="搜尋社區" style="width:44px;height:44px;border-radius:14px;border:2px solid #fb923c;background:rgba(255,255,255,.96);font-size:19px;box-shadow:0 6px 18px rgba(0,0,0,.18);">🔍</button>'
-        + '<div id="communitySearchBox" style="display:none;margin-top:6px;width:min(78vw,300px);">'
-        + '<input id="communitySearchInput" type="text" placeholder="搜尋社區名稱" autocomplete="off" style="width:100%;padding:9px 14px;border-radius:999px;border:2px solid #fb923c;background:rgba(255,255,255,.97);font-weight:800;font-size:13px;box-shadow:0 6px 18px rgba(0,0,0,.18);outline:none;">'
-        + '<div id="communitySearchResults" style="margin-top:6px;background:rgba(255,255,255,.97);border-radius:14px;box-shadow:0 10px 24px rgba(0,0,0,.2);overflow:hidden;display:none;max-height:46vh;overflow-y:auto;text-align:left;"></div></div>';
-    document.body.appendChild(wrap);
-    const btn = wrap.querySelector('#communitySearchBtn');
-    const box = wrap.querySelector('#communitySearchBox');
-    const input = wrap.querySelector('#communitySearchInput');
-    const results = wrap.querySelector('#communitySearchResults');
-    btn.addEventListener('click', () => {
-        const open = box.style.display === 'none';
-        box.style.display = open ? 'block' : 'none';
-        if (open) input.focus(); else { input.value=''; results.style.display='none'; }
-    });
-    input.addEventListener('input', () => {
-        const q = input.value.trim();
-        if (!q) { results.style.display = 'none'; results.innerHTML = ''; return; }
-        const hits = Object.values(typeof pinsLayerGroup === 'object' && pinsLayerGroup ? pinsLayerGroup : {})
-            .map(e => e && e.data).filter(d => d && d.pinType === 'building' && String(d.title || '').includes(q))
-            .slice(0, 12);
-        results.innerHTML = hits.length
-            ? hits.map((d, i) => `<button type="button" data-i="${i}" style="display:block;width:100%;text-align:left;padding:10px 14px;font-weight:800;font-size:13px;border-bottom:1px solid #f1f5f9;background:#fff;">🏢 ${String(d.title).replace(/</g,'&lt;')}</button>`).join('')
-            : '<div style="padding:10px 14px;font-weight:700;font-size:12px;color:#64748b;">找不到這個社區</div>';
-        results.style.display = 'block';
-        results.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-            const d = hits[Number(b.dataset.i)];
-            box.style.display = 'none'; input.value = ''; input.blur();
-            if (typeof map !== 'undefined' && map) map.flyTo({ center: [Number(d.lng), Number(d.lat)], zoom: Math.max(map.getZoom(), 17), duration: 700 });
-            handleFurnitureBuildingPinClick(d);
-        }));
-    });
-    setInterval(() => {
-        const show = Boolean(typeof isFurnitureModeActive !== 'undefined' && isFurnitureModeActive && isCommunityModeVariant());
-        wrap.style.display = show ? 'block' : 'none';
-        if (!show) box.style.display = 'none';
-    }, 600);
-})();

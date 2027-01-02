@@ -697,7 +697,7 @@ function renderLocalCategoryManagerList() {
         `;
         row.dataset.catName = catName;
         row.classList.add('cat-manager-row');
-        // 試用版：照路線庫拖曳引擎（浮動複本＋幽靈原位＋藍色指示線，放開才換位）
+        // 分類拖曳排序：照路線庫拖曳引擎（浮動複本＋幽靈原位＋藍色指示線，放開才換位）
         const handle = row.querySelector('.cat-drag-handle');
         row.addEventListener('pointerdown', (e) => {
             if (e.target.closest('.del-local-cat-btn')) return;
@@ -6201,6 +6201,11 @@ function stickerSVG(type) {
 function ensureStickerPalette() {
     let pal = document.getElementById('stickerPalette');
     if (pal) return pal;
+    document.addEventListener('click', (e) => {
+        if (e.target.closest('#btnConfirmExitEdit, #btnChoiceSaveUpgrade, #btnChoiceSaveAsNew, #btnExitRouteEdit, #btnBackToLibrary')) {
+            document.getElementById('stickerPalette')?.classList.add('hidden');
+        }
+    }, true);
     pal = document.createElement('div');
     pal.id = 'stickerPalette';
     pal.className = 'hidden fixed z-[100000] flex flex-col gap-1.5 overflow-y-auto py-1';
@@ -7727,7 +7732,7 @@ function exitManualDrawModeToMain() {
     if (manualDrawTopBanner) manualDrawTopBanner.classList.add('hidden');
     if (manualDrawUI) manualDrawUI.classList.add('hidden');
     backToMain();
-    // 試用版：從社區/家具模式進手繪，取消後自動回到原模式，選好的針原封不動
+    // 從社區/家具模式進手繪，取消後自動回到原模式，選好的針原封不動
     if (window.manualDrawReturnVariant && typeof setFurnitureModeActive === 'function') {
         const v = window.manualDrawReturnVariant;
         window.manualDrawReturnVariant = null;

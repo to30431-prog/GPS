@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v5.54';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v5.54';
+const CACHE_VERSION = 'v5.55';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v5.55';
 const CACHE_ASSETS = [
   './',
   './index.html',
@@ -153,4 +153,4 @@ self.addEventListener('fetch', function(event) {
     );
 });
 
-// v5.54 redeploy trigger
+// v5.55 redeploy trigger

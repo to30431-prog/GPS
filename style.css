@@ -1208,6 +1208,9 @@ input, textarea {
 #editRouteBar {
     bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)) !important;
 }
+@supports (-webkit-touch-callout: none) {
+    #editRouteBar { bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)) !important; }
+}
 #tacticalTimePanel {
     padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)) !important;
 }

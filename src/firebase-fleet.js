@@ -7,7 +7,7 @@
 const FIREBASE_BASE_URL = 'https://route-warehouse-default-rtdb.asia-southeast1.firebasedatabase.app';
 const GAS_CLOUD_ROUTES_URL = 'https://script.google.com/macros/s/AKfycbyxFjY5-8e0ZLfX3nMV_C0N3Xf6XIF1YT8Ade5rmupRXNCDkmmCeg2jY1w9o_F8aCf8/exec';
 window.GAS_WEB_APP_URL = GAS_CLOUD_ROUTES_URL;
-const GAS_ROUTES_GET_TIMEOUT_MS = 15000;
+const GAS_ROUTES_GET_TIMEOUT_MS = 30000;
 const GAS_ROUTES_POST_TIMEOUT_MS = 20000;
 
 const cloudRoutesModal = document.getElementById('cloudRoutesModal');
@@ -274,7 +274,7 @@ function normalizeGasRouteRecord(rawItem, fallbackKey = '') {
         brushStrokes: Array.isArray(brushStrokes) ? brushStrokes : [],
         customPins: Array.isArray(customPins) ? customPins : [],
         textLabels: Array.isArray(textLabels) ? textLabels : [],
-        stickers: Array.isArray(routeObj?.stickers) ? routeObj.stickers : [],
+        stickers: Array.isArray(src.stickers) ? src.stickers : [],
         daySegments: Array.isArray(daySegments) ? daySegments : [],
         autoChainConfig: (autoChainConfig && typeof autoChainConfig === 'object') ? autoChainConfig : null
     };

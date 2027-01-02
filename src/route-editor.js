@@ -697,7 +697,7 @@ function renderLocalCategoryManagerList() {
         `;
         row.dataset.catName = catName;
         row.classList.add('cat-manager-row');
-        // 試用版：跟路線庫一樣，握把上下拖拽排序（浮動複本＋放開才換位）
+        // 試用版：照路線庫拖曳引擎（浮動複本＋幽靈原位＋藍色指示線，放開才換位）
         const handle = row.querySelector('.cat-drag-handle');
         handle.addEventListener('pointerdown', (e) => {
             e.preventDefault();
@@ -705,34 +705,45 @@ function renderLocalCategoryManagerList() {
             const rows = [...listEl.querySelectorAll('.cat-manager-row')];
             const startIdx = rows.indexOf(row);
             const rect = row.getBoundingClientRect();
-            const grabDy = e.clientY - rect.top;
+            const startY = e.clientY;
             const floatEl = row.cloneNode(true);
-            floatEl.style.cssText += `;opacity:1;background:#ffffff;position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;z-index:9999;pointer-events:none;box-shadow:0 14px 30px rgba(0,0,0,.28);transform:scale(1.02);margin:0;`;
+            floatEl.classList.remove('route-card-drag-ghost');
+            floatEl.classList.add('route-card-drag-fallback', 'route-card-drag-unlocked');
+            floatEl.style.position = 'fixed';
+            floatEl.style.left = `${Math.round(rect.left)}px`;
+            floatEl.style.top = `${Math.round(rect.top)}px`;
+            floatEl.style.width = `${Math.round(rect.width)}px`;
+            floatEl.style.height = `${Math.round(rect.height)}px`;
+            floatEl.style.transform = 'translate3d(0, 0, 0) scale(1.015)';
+            floatEl.style.background = '#ffffff';
             document.body.appendChild(floatEl);
-            row.style.opacity = '0.25';
+            const indicatorEl = document.createElement('div');
+            indicatorEl.className = 'route-card-drop-indicator';
+            document.body.appendChild(indicatorEl);
+            row.classList.add('route-card-drag-ghost');
             if (typeof vibrate === 'function') vibrate(20);
             let targetIdx = startIdx;
-            const onMove = (ev) => {
-                ev.preventDefault();
-                floatEl.style.top = `${ev.clientY - grabDy}px`;
+            const update = (clientY) => {
+                const dy = clientY - startY;
+                floatEl.style.transform = `translate3d(0, ${Math.round(dy)}px, 0) scale(1.015)`;
                 const others = rows.filter(r => r !== row);
                 targetIdx = others.length;
+                let indY = others.length ? others[others.length-1].getBoundingClientRect().bottom : rect.bottom;
                 for (let i = 0; i < others.length; i++) {
                     const r = others[i].getBoundingClientRect();
-                    if (ev.clientY < r.top + r.height / 2) { targetIdx = i; break; }
+                    if (clientY < r.top + r.height / 2) { targetIdx = i; indY = r.top - 4; break; }
                 }
-                others.forEach((r, i) => {
-                    r.style.transform = i >= targetIdx && targetIdx <= startIdx ? `translateY(${rect.height + 8}px)` : (i < targetIdx && targetIdx > startIdx ? `translateY(-${rect.height + 8}px)` : '');
-                    r.style.transition = 'transform .15s';
-                });
+                indicatorEl.style.width = `${Math.round(rect.width)}px`;
+                indicatorEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(indY)}px, 0)`;
             };
+            update(startY);
+            const onMove = (ev) => { ev.preventDefault(); update(ev.clientY); };
             const onEnd = () => {
                 handle.removeEventListener('pointermove', onMove);
                 handle.removeEventListener('pointerup', onEnd);
                 handle.removeEventListener('pointercancel', onEnd);
-                floatEl.remove();
-                row.style.opacity = '';
-                rows.forEach(r => { r.style.transform = ''; r.style.transition = ''; });
+                floatEl.remove(); indicatorEl.remove();
+                row.classList.remove('route-card-drag-ghost', 'route-card-drag-unlocked');
                 const names = rows.map(r => r.dataset.catName);
                 const [moved] = names.splice(startIdx, 1);
                 names.splice(targetIdx, 0, moved);

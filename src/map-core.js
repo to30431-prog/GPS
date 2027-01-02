@@ -2514,6 +2514,9 @@ function scheduleCameraFollowAutoResume() {
 
 function setCameraFollow(follow) {
     isFollowingCamera = Boolean(follow);
+    // 試用版：跟隨中＝追蹤＋螢幕常亮；自由看放掉常亮
+    if (isFollowingCamera) { if (typeof requestScreenWakeLock === 'function') requestScreenWakeLock(); }
+    else if (typeof releaseScreenWakeLockIfIdle === 'function') releaseScreenWakeLockIfIdle();
     isTemporarilyPanning = false;
     clearTemporaryPanResumeTimer();
     const btn = document.getElementById('locateBtn');

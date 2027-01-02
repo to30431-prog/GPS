@@ -706,20 +706,22 @@ function renderLocalCategoryManagerList() {
             row.style.position = 'relative'; row.style.zIndex = '5';
             row.style.boxShadow = '0 10px 24px rgba(0,0,0,.22)';
             if (typeof vibrate === 'function') vibrate(20);
+            let grabOffset = startY - row.getBoundingClientRect().top;
             const onMove = (ev) => {
                 ev.preventDefault();
-                const dy = ev.clientY - startY;
-                row.style.transform = `translate3d(0, ${Math.round(dy)}px, 0) scale(1.02)`;
                 const rows = [...listEl.querySelectorAll('.cat-manager-row')];
                 const myIdx = rows.indexOf(row);
-                const br = row.getBoundingClientRect();
+                // 先依手指位置換位，再把列貼回手指（避免位移疊加飛走）
                 rows.forEach((sib, i) => {
                     if (sib === row) return;
                     const r = sib.getBoundingClientRect();
                     const mid = r.top + r.height / 2;
-                    if (dy > 0 && i > myIdx && br.bottom > mid) listEl.insertBefore(row, sib.nextSibling);
-                    if (dy < 0 && i < myIdx && br.top < mid) listEl.insertBefore(row, sib);
+                    if (i > myIdx && ev.clientY > mid) listEl.insertBefore(row, sib.nextSibling);
+                    if (i < myIdx && ev.clientY < mid) listEl.insertBefore(row, sib);
                 });
+                const dy = ev.clientY - grabOffset - row.getBoundingClientRect().top + (row.style.transform ? 0 : 0);
+                const baseTop = row.getBoundingClientRect().top - (parseFloat((row.style.transform.match(/translate3d\(0, (-?\d+)px/) || [0,0])[1]) || 0);
+                row.style.transform = `translate3d(0, ${Math.round(ev.clientY - grabOffset - baseTop)}px, 0) scale(1.02)`;
             };
             const onEnd = () => {
                 handle.removeEventListener('pointermove', onMove);

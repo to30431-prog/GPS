@@ -1616,15 +1616,6 @@ window.BuildingPinManager = {
         }
         return isBuildingPinsVisible;
     },
-    setVisibleTemporary(visible) {
-        // v4.98：社區模式進出用，只改當下顯示、不寫 localStorage，保留使用者原本開關偏好
-        isBuildingPinsVisible = Boolean(visible);
-        applyBuildingPinsVisibilityState();
-        if (typeof renderMapLayerMenuOptions === 'function') {
-            renderMapLayerMenuOptions();
-        }
-        return isBuildingPinsVisible;
-    },
     toggle() {
         const next = !isBuildingPinsVisible;
         this.setVisible(next);

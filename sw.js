@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v5.54-試用版';
-const TILE_CACHE_NAME = 'yingge-map-tiles-v5.54-試用版';
+const CACHE_VERSION = 'v5.56-試用版';
+const TILE_CACHE_NAME = 'yingge-map-tiles-v5.56-試用版';
 const CACHE_ASSETS = [
   './',
   './index.html',
@@ -153,4 +153,4 @@ self.addEventListener('fetch', function(event) {
     );
 });
 
-// v5.54-試用版 redeploy trigger
+// v5.56-試用版 redeploy trigger
